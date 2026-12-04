@@ -1733,7 +1733,95 @@ function bekleyenUrunler() {
  * Yönetici ekranı: rafa bekleyen ürünler. `depoNo` ve `metin` (stok kodu, ad, barkod) süzer; ozet süzgeçten bağımsız depo bazında toplamdır.
  * Dönen: { urunler: [{ depo, depoAd, productId, urunKod, urunAd, birim, gelen, rafa, bekleyen, enEski, belgeSayisi }], ozet: { urun, adet, depolar } }.
  */
+/**
+ * Bekleyen malın depoda durup durmadığı (İsmail 2026-12-04: "1800+ bekleyen var, hangisi gerçek iş?"). Rafta olmayan Vega stoku
+ * = max(0, Vega stoku − raf stoku). Bekleyenin bu kadarı depoda durur, rafa kaldırılabilir (`isVar`); kalanı (`cikmis`) depoda yok:
+ * rafa konmadan satılmış, başka yere gönderilmiş ya da hiç gelmemiş. Ürün bazlıdır: aynı ürün başka belgeden rafa kalkmadan
+ * depoda duruyorsa ayırt edilmez.
+ */
+function bekleyenAyir(x, rafStok) {
+  const vega = Math.max(0, vegaStok(x.productId, x.depo));
+  const raf = Number(rafStok.get(`${x.depo}|${x.productId}`) || 0);
+  const rafsiz = Math.max(0, yuvarla(vega - raf));
+  const isVar = yuvarla(Math.min(x.bekleyen, rafsiz));
+  return { vega: yuvarla(vega), raf: yuvarla(raf), isVar, cikmis: yuvarla(x.bekleyen - isVar) };
+}
+
+function rafStoklari() {
+  const m = new Map();
+  for (const r of db.all('SELECT depo, product_id, SUM(qty) AS q FROM location WHERE qty>0 GROUP BY depo, product_id')) {
+    const k = `${depoCoz(r.depo)}|${r.product_id}`;
+    m.set(k, (m.get(k) || 0) + Number(r.q));
+  }
+  return m;
+}
+
+const YAS = [['bugun', 0, 0], ['g1_3', 1, 3], ['g4_7', 4, 7], ['g8', 8, Infinity]];
+
+/**
+ * Mal kabul özeti (yönetici ekranı): depo başına bekleyen, depoda olan / olmayan ayrımı, depoda olanın yaşı;
+ * kişi başına rafa kaldırma (bugün, dün, son 7 gün); depoda olup en uzun bekleyen ürünler.
+ */
+function kabulOzet({ depoNo = null, enEskiSayi = 30 } = {}) {
+  const rafStok = rafStoklari();
+  const gunBasi = new Date();
+  gunBasi.setHours(0, 0, 0, 0);
+  const bugun = gunBasi.getTime();
+  const yasGun = (ts) => Math.max(0, Math.ceil((bugun - ts) / 86400000));
+  const depolarM = new Map();
+  const eskiler = [];
+  for (const x of bekleyenUrunler().values()) {
+    if (x.bekleyen <= EPS || (depoNo !== null && x.depo !== depoNo)) continue;
+    const a = bekleyenAyir(x, rafStok);
+    let d = depolarM.get(x.depo);
+    if (!d) {
+      depolarM.set(x.depo, (d = {
+        depo: x.depo, depoAd: depoAdi(x.depo), bekleyen: { urun: 0, adet: 0 }, isVar: { urun: 0, adet: 0 }, cikmis: { urun: 0, adet: 0 },
+        yas: Object.fromEntries(YAS.map(([k]) => [k, { urun: 0, adet: 0 }])),
+      }));
+    }
+    const ekle = (o, q) => { o.urun++; o.adet = yuvarla(o.adet + q); };
+    ekle(d.bekleyen, x.bekleyen);
+    if (a.cikmis > EPS) ekle(d.cikmis, a.cikmis);
+    if (a.isVar > EPS) {
+      ekle(d.isVar, a.isVar);
+      const g = yasGun(x.enEski);
+      ekle(d.yas[YAS.find(([, en, ek]) => g >= en && g <= ek)[0]], a.isVar);
+      eskiler.push({ x, a, g });
+    }
+  }
+  eskiler.sort((p, q) => p.x.enEski - q.x.enEski || q.a.isVar - p.a.isVar);
+  // Kişi başına rafa kaldırma (SIPARIS SATIS dahil, geri alınanlar hariç). Toybelen dahil bütün depolar; depo seçiliyse o depo.
+  const kisiler = new Map();
+  const dun = bugun - 86400000;
+  const hafta = bugun - 6 * 86400000;
+  for (const m of db.all(
+    `SELECT depo, product_id, delta, user, ts FROM movement WHERE kind = 'PUTAWAY' AND geri_at IS NULL AND delta > 0 AND ts >= ?`,
+    hafta,
+  )) {
+    if (depoNo !== null && depoCoz(m.depo) !== depoNo) continue;
+    const ad = m.user || '?';
+    let k = kisiler.get(ad);
+    if (!k) kisiler.set(ad, (k = { user: ad, bugun: { adet: 0, urun: new Set() }, dun: { adet: 0, urun: new Set() }, hafta: { adet: 0, urun: new Set() }, son: 0 }));
+    const yaz = (o) => { o.adet = yuvarla(o.adet + Number(m.delta)); o.urun.add(`${m.depo}|${m.product_id}`); };
+    yaz(k.hafta);
+    if (m.ts >= bugun) yaz(k.bugun);
+    else if (m.ts >= dun) yaz(k.dun);
+    k.son = Math.max(k.son, m.ts);
+  }
+  const duz = (o) => ({ adet: o.adet, urun: o.urun.size });
+  return {
+    depolar: [...depolarM.values()].sort((p, q) => p.depo - q.depo),
+    kisiler: [...kisiler.values()].map((k) => ({ user: k.user, bugun: duz(k.bugun), dun: duz(k.dun), hafta: duz(k.hafta), son: k.son })).sort((p, q) => q.hafta.adet - p.hafta.adet),
+    enEski: eskiler.slice(0, enEskiSayi).map(({ x, a, g }) => {
+      const p = urun(x.productId);
+      return { depo: x.depo, depoAd: depoAdi(x.depo), productId: x.productId, urunKod: p ? p.code : x.productId, urunAd: p ? p.name : '', birim: p?.unit || '', bekleyen: x.bekleyen, ...a, enEski: x.enEski, gun: g };
+    }),
+  };
+}
+
 function bekleyenListe({ depoNo = null, metin = '', limit = 1000 } = {}) {
+  const rafStok = rafStoklari();
   const tum = [...bekleyenUrunler().values()].filter((x) => x.bekleyen > EPS);
   const depolar = new Map();
   for (const x of tum) {
@@ -1751,7 +1839,7 @@ function bekleyenListe({ depoNo = null, metin = '', limit = 1000 } = {}) {
     .slice(0, limit)
     .map(({ x, p }) => ({
       depo: x.depo, depoAd: depoAdi(x.depo), productId: x.productId, urunKod: p ? p.code : x.productId, urunAd: p ? p.name : '', birim: p?.unit || '',
-      gelen: x.gelen, rafa: x.rafa, bekleyen: x.bekleyen, enEski: x.enEski, belgeSayisi: x.belgeler.size,
+      gelen: x.gelen, rafa: x.rafa, bekleyen: x.bekleyen, enEski: x.enEski, belgeSayisi: x.belgeler.size, ...bekleyenAyir(x, rafStok),
     }));
   return {
     urunler: liste,
@@ -3101,6 +3189,7 @@ module.exports = {
   rafKoduGecerli,
   ozelRaflar,
   belgesizDepolar,
+  kabulOzet,
   sayimDepolari,
   sayimIzle,
   ozelRafMi,

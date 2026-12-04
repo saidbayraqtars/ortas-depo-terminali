@@ -691,6 +691,7 @@ function yoneticiApi() {
 
   // Depolar arası transfer (transfer.js)
   r.get('/transfer', sar(() => transfer.liste()));
+  r.get('/transfer/takip', sar(() => transfer.takip()));
   r.post('/transfer/yenile', sar(async () => {
     await transfer.yenile();
     return transfer.liste();
@@ -818,6 +819,7 @@ function yoneticiApi() {
       .map(({ lines, ...b }) => b);
   }));
   // Rafa bekleyen ürünler (ürün bazlı, belge aranmaz): depo ve metin süzgeci.
+  r.get('/kabul-ozet', sar((req) => depo.kabulOzet({ depoNo: depo.depoSuzgec(req.query.depo) })));
   r.get('/bekleyen', sar((req) => depo.bekleyenListe({ depoNo: depo.depoSuzgec(req.query.depo), metin: req.query.q || '', limit: Math.min(5000, Number(req.query.limit) || 1000) })));
   // Rafa kaldırılan ürünler (ürün bazlı): `bas` ms, yoksa milat.
   r.get('/kaldirilan', sar((req) => depo.kaldirilanListe({ depoNo: depo.depoSuzgec(req.query.depo), metin: req.query.q || '', bas: req.query.bas, limit: Math.min(5000, Number(req.query.limit) || 2000) })));

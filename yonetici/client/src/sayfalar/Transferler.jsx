@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { GeriAl } from './VegaYazimlari.jsx';
-import { Alan, api, Btn, Durum, Icon, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Ara, Btn, Durum, Icon, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
 
 const DURUM = {
   BEKLIYOR: ['Vega\'ya yazılacak', 'b-warn'],
@@ -258,9 +258,127 @@ function UrunKapat({ u, yukle }) {
   );
 }
 
+// ---- Takip: gönderilip yerine oturmamış mal, ürün başına "nerede kaldı, kimde kaldı" (İsmail 2026-12-04) ----
+
+const ASAMA = {
+  YOLDA: { ad: 'Teslim alınmadı', kart: 'Teslim alınmadı', ipucu: 'Gönderildi, alan depoda Gönderim Kabul yapılmadı', rozet: 'b-err' },
+  EKSIK: { ad: 'Eksik geldi', kart: 'Eksik geldi', ipucu: 'Teslim alırken eksik sayıldı, çözülmedi', rozet: 'b-warn' },
+  RAF: { ad: 'Rafa kaldırılmadı', kart: 'Rafa kaldırılmadı', ipucu: 'Teslim alındı, rafa konmadı', rozet: 'b-info' },
+};
+
+const gunYazi = (g) => (g == null ? '—' : g === 0 ? 'bugün' : `${g} gün`);
+const tarihKisa = (ts) => (ts ? new Date(ts).toLocaleDateString('tr-TR') : '');
+
+/** Satırın "neden" cümlesi: kim ne yaptı, ne yapılmadı. */
+function neden(x) {
+  if (x.asama === 'YOLDA') {
+    return (
+      <>
+        <b>{x.toAd}</b> deposunda teslim alınmadı.
+        <div className="muted small">{x.gonderen ? <>Gönderen: <b>{x.gonderen}</b> (terminal)</> : "Gönderim Vega'da girilmiş"}</div>
+      </>
+    );
+  }
+  if (x.asama === 'EKSIK') {
+    return (
+      <>
+        <b>{x.kim || '?'}</b> teslim alırken {miktar(x.miktar)} eksik saydı.
+        <div className="muted small">Gönderilen {miktar(x.gonderilen)} · alınan {miktar(x.alinan)} · eksik çözülmedi (Eksik / fazla sekmesi)</div>
+      </>
+    );
+  }
+  return (
+    <>
+      <b>{x.kim || '?'}</b> {tarihKisa(x.ts)} teslim aldı, rafa kaldırılmadı.
+      <div className="muted small">Alınan {miktar(x.alinan)}{x.rafa > 0 ? ` · rafa kaldırılan ${miktar(x.rafa)}` : ''} · {x.toAd} deposunda{x.fazla ? ' · onaylanan fazla' : ''}</div>
+    </>
+  );
+}
+
+function Takip() {
+  const { veri, hata, yukleniyor } = useVeri('/transfer/takip');
+  const [asama, setAsama] = useState('');
+  const [yon, setYon] = useState('');
+  const [metin, setMetin] = useState('');
+  if (!veri) return <Durum yukleniyor={yukleniyor} hata={hata} />;
+  const yonAnahtar = (x) => `${x.kaynak}>${x.hedef}`;
+  const yonler = [];
+  for (const x of veri.satirlar) if (!yonler.some(([k]) => k === yonAnahtar(x))) yonler.push([yonAnahtar(x), `${x.fromAd} → ${x.toAd}`]);
+  const yonlu = veri.satirlar.filter((x) => !yon || yonAnahtar(x) === yon);
+  const q = metin.trim().toLocaleLowerCase('tr');
+  const liste = yonlu
+    .filter((x) => !asama || x.asama === asama)
+    .filter((x) => !q || [x.kod, x.ad, x.belge, x.kim, x.gonderen].some((s) => String(s || '').toLocaleLowerCase('tr').includes(q)));
+  const say = (a) => {
+    const l = yonlu.filter((x) => x.asama === a);
+    return { urun: l.length, adet: l.reduce((t, x) => t + x.miktar, 0) };
+  };
+  // Kimde kaldı: teslim alan kişi (eksik + rafa kaldırılmadı) başına ürün sayısı.
+  const kisiler = new Map();
+  for (const x of yonlu) if (x.asama !== 'YOLDA' && x.kim) kisiler.set(x.kim, (kisiler.get(x.kim) || 0) + 1);
+  return (
+    <>
+      <div className="grid g3" style={{ padding: '0 16px 12px' }}>
+        {Object.entries(ASAMA).map(([k, a]) => {
+          const s = say(k);
+          const secili = asama === k;
+          return (
+            <button
+              key={k}
+              type="button"
+              className={`card stat ${s.urun && k !== 'RAF' ? 'warn' : ''}`}
+              style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', outline: secili ? '2px solid var(--bar)' : 'none' }}
+              onClick={() => setAsama(secili ? '' : k)}
+            >
+              <span className="k">{a.kart}</span>
+              <span className="v">{s.urun} <span style={{ fontSize: 14, fontWeight: 500 }}>ürün</span></span>
+              <span className="s">{miktar(s.adet)} adet · {a.ipucu}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="toolbar" style={{ paddingTop: 0 }}>
+        {yonler.length > 1 && <Secim deger={yon} degis={setYon} secenekler={[['', 'Hepsi'], ...yonler]} />}
+        <Ara deger={metin} degis={setMetin} yer="Ürün, gönderim no ya da kişi" />
+        <div className="grow" />
+        {asama && <Btn size="sm" onClick={() => setAsama('')}>Hepsini göster</Btn>}
+      </div>
+      {kisiler.size > 0 && (
+        <div className="chip-list" style={{ padding: '0 16px 12px', alignItems: 'center' }}>
+          <span className="muted small">Teslim alıp bitirmeyen:</span>
+          {[...kisiler].sort((a, b) => b[1] - a[1]).map(([k, n]) => (
+            <button key={k} type="button" className="chip" style={{ border: 0, cursor: 'pointer' }} onClick={() => setMetin(metin === k ? '' : k)}>{k} · {n} ürün</button>
+          ))}
+        </div>
+      )}
+      {liste.length === 0 ? (
+        <div className="empty">{veri.satirlar.length ? 'Bu süzgece uyan ürün yok.' : 'Takılan mal yok: gönderilenlerin hepsi teslim alınmış ve rafa kaldırılmış.'}</div>
+      ) : (
+        <div className="tbl-wrap">
+          <table className="tbl">
+            <thead><tr><th>Nerede kaldı</th><th>Ürün</th><th className="num">Adet</th><th>Gönderim</th><th>Neden</th><th className="num">Bekliyor</th></tr></thead>
+            <tbody>
+              {liste.map((x, i) => (
+                <tr key={`${x.asama}|${x.belge}|${x.productId}|${i}`}>
+                  <td><Rozet tur={ASAMA[x.asama].rozet}>{ASAMA[x.asama].ad}</Rozet></td>
+                  <td><div className="name">{x.ad}</div><div className="code">{x.kod}</div></td>
+                  <td className="num"><b>{miktar(x.miktar)}</b> <span className="muted small">{x.birim}</span></td>
+                  <td><span className="mono">{x.belge || '—'}</span><div className="muted small">{x.fromAd} → {x.toAd}{x.asama === 'YOLDA' && x.ts ? ` · ${tarihKisa(x.ts)}` : ''}</div></td>
+                  <td style={{ whiteSpace: 'normal' }}>{neden(x)}</td>
+                  <td className="num" style={x.gun >= 3 ? { color: 'var(--err)', fontWeight: 600 } : undefined}>{gunYazi(x.gun)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function Transferler() {
   const { toast } = useApp();
-  const [sekme, setSekme] = useState('fark');
+  const [sekme, setSekme] = useState('takip');
   const { veri, hata, yukleniyor, yukle } = useVeri('/transfer');
   const [mesgul, setMesgul] = useState(false);
   const yenile = async () => {
@@ -316,11 +434,19 @@ export default function Transferler() {
                 <Secim
                   deger={sekme}
                   degis={setSekme}
-                  secenekler={[['fark', `Eksik / fazla${acikFark + bekleyenFazla ? ` (${acikFark + bekleyenFazla})` : ''}`], ['islem', 'Gönderim ve kabuller'], ['urun', `Kabul bekleyen ürünler (${veri.acikUrunler.length})`], ['acik', `Yoldaki gönderimler (${veri.acik.length})`]]}
+                  secenekler={[['takip', 'Takip'], ['fark', `Eksik / fazla${acikFark + bekleyenFazla ? ` (${acikFark + bekleyenFazla})` : ''}`], ['islem', 'Gönderim ve kabuller'], ['urun', `Kabul bekleyen ürünler (${veri.acikUrunler.length})`], ['acik', `Yoldaki gönderimler (${veri.acik.length})`]]}
                 />
                 <div className="grow" />
                 {veri.yoldaAd && <span className="muted">Yoldaki depo: {veri.yoldaAd}</span>}
               </div>
+              {sekme === 'takip' && (
+                <>
+                  <div className="muted small" style={{ padding: '0 16px 10px' }}>
+                    Gönderilip yerine oturmamış mal, ürün başına: teslim alınmadı, eksik geldi ya da teslim alınıp rafa kaldırılmadı. En uzun bekleyen üstte.
+                  </div>
+                  <Takip />
+                </>
+              )}
               {sekme === 'fark' && (
                 <>
                   <div className="muted small" style={{ padding: '0 16px 10px' }}>

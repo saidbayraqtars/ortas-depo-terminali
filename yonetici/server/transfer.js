@@ -708,6 +708,66 @@ function liste(limit = 200) {
   };
 }
 
+/**
+ * Transfer takibi (yönetici ekranı, İsmail 2026-12-04: "1'den Toybelen'e gitmiş, hangi ürün neden teslim alınmamış ya da rafa
+ * kaldırılmamış, tek ekranda görüp çalışana sorayım"). Gönderilip yerine oturmamış mal, ürün başına tek satır ve aşama:
+ *   YOLDA — gönderim Vega'da var, alan depoda Gönderim Kabul ile teslim alınmadı (açık gönderim satırı, `gorunum.sevkler`),
+ *   EKSIK — teslim alınırken eksik sayıldı, eksik çözülmedi (transfer_fark ACIK),
+ *   RAF   — teslim alındı ama rafa kaldırılmadı. Rafa kaldırma ürün bazlı olduğu için Mal kabul ile aynı dağıtım kullanılır
+ *           (`belgelerDagitimli`: en eski belgeden başlayarak); TRF- belgeleri (terminal kabulü, onaylanan fazla) alınır.
+ * `gonderen`: gönderimi terminalden yapan kişi (Vega fişi programın yazdığıysa); Vega'da elle girilen gönderimde null.
+ * `kim`: teslim alan kişi (EKSIK, RAF). Sıra: en uzun bekleyen önce.
+ */
+function takip() {
+  const ad = (d) => depo().depoAdi(d);
+  const simdi = now();
+  const gun = (ts) => (ts ? Math.max(0, Math.floor((simdi - ts) / 86400000)) : null);
+  const urunBilgi = (pid) => {
+    const u = depo().urun(pid);
+    return { productId: String(pid), kod: u?.code || String(pid), ad: u?.name || '', birim: u?.unit || '' };
+  };
+  const gonderen = new Map();
+  for (const t of db.all("SELECT vega_ind, user FROM transfer WHERE kind='SEND' AND durum<>'GERI' AND vega_ind IS NOT NULL")) gonderen.set(Number(t.vega_ind), t.user);
+  const satirlar = [];
+  for (const s of gorunum.sevkler) {
+    const ts = s.tarih?.getTime?.() || null;
+    for (const l of s.satirlar) {
+      satirlar.push({
+        asama: 'YOLDA', kaynak: s.kaynak, hedef: s.hedef, ...urunBilgi(l.productId),
+        miktar: l.open, gonderilen: l.sent, belge: s.no, ts, gun: gun(ts), gonderen: gonderen.get(Number(s.ind)) || null, kim: null,
+      });
+    }
+  }
+  for (const f of db.all("SELECT * FROM transfer_fark WHERE durum='ACIK' ORDER BY created_at")) {
+    satirlar.push({
+      asama: 'EKSIK', kaynak: f.from_depo, hedef: f.to_depo, ...urunBilgi(f.product_id),
+      miktar: f.eksik, gonderilen: f.sent, alinan: f.received, belge: f.sevk_no || (f.sevk_ind ? String(f.sevk_ind) : ''), ts: f.created_at, gun: gun(f.created_at), kim: f.user || null,
+    });
+  }
+  const kabuller = new Map(db.all("SELECT id, kind, from_depo, to_depo, sevk_no, belge_no, user, created_at FROM transfer WHERE kind IN ('RECEIVE','FAZLA') AND durum<>'GERI'").map((t) => [`TRF-${t.id}`, t]));
+  for (const r of depo().belgelerDagitimli()) {
+    if (!r.acik) continue;
+    const t = kabuller.get(r.id);
+    if (!t) continue;
+    for (const l of r.lines) {
+      const kalan = yuvarla(l.accepted - l.shelved);
+      if (kalan <= EPS) continue;
+      satirlar.push({
+        asama: 'RAF', kaynak: t.from_depo, hedef: t.to_depo, ...urunBilgi(l.productId),
+        miktar: kalan, alinan: l.accepted, rafa: yuvarla(l.shelved),
+        belge: String(t.belge_no || (t.sevk_no && t.sevk_no !== 'Toplu kabul' ? t.sevk_no : '') || '').trim(),
+        fazla: t.kind === 'FAZLA', ts: t.created_at, gun: gun(t.created_at), kim: t.user || null,
+      });
+    }
+  }
+  satirlar.sort((a, b) => (a.ts || 0) - (b.ts || 0) || (a.kod < b.kod ? -1 : a.kod > b.kod ? 1 : 0));
+  return {
+    okunma: gorunum.at || null,
+    cift: cift() || [],
+    satirlar: satirlar.map((x) => ({ ...x, fromAd: ad(x.kaynak), toAd: ad(x.hedef) })),
+  };
+}
+
 function yenidenDene(id) {
   const t = db.get("SELECT id FROM transfer WHERE id=? AND durum IN ('HATA','BEKLIYOR')", String(id));
   if (!t) return false;
@@ -935,7 +995,7 @@ module.exports = {
   acikKapat,
   urunKapat,
   geriAl,
-  uygula, yaz, yaziciTetikle, yenile, terminalGorunumu, programKabulBelgeleri, liste, yenidenDene, farkCoz, farkAc, fazlaOnayla, fazlaReddet, tekrarIste,
+  uygula, yaz, yaziciTetikle, yenile, terminalGorunumu, programKabulBelgeleri, liste, takip, yenidenDene, farkCoz, farkAc, fazlaOnayla, fazlaReddet, tekrarIste,
   yoldaDepo, tumDepolar, cift,
   // Testler için
   _gorunum: (g) => { if (g) gorunum = { ...gorunum, ...g }; return gorunum; },
