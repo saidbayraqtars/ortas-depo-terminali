@@ -54,7 +54,8 @@
     ]}
   ],
   "counts": [
-    {"id": "C7", "no": "SAY-0007", "title": "Koridor A", "blind": true}
+    {"id": "C7", "no": "SAY-0007", "title": "Koridor A", "blind": true},
+    {"id": "C8", "no": "SAY-0008", "title": "Zincir", "blind": true, "shelfless": true}
   ],
   "users": [
     {"username": "ismail", "name": "İsmail", "demoPin": "1234"},

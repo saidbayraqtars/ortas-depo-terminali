@@ -1087,6 +1087,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
             (it.getString(0) + "|" + it.getString(1)) to it.getLong(2)
         }.toMap()
 
+    /** Satırın ("raf|ürün") açıldığı (ilk okutulduğu) an; rafsız sayım listesi bununla sıralanır, +/- satırı yerinden oynatmaz. */
+    fun countLineFirstTimes(sessionId: String): Map<String, Long> =
+        query("SELECT shelf, product_id, first_at FROM count_line WHERE session_id=? AND first_at IS NOT NULL", sessionId) {
+            (it.getString(0) + "|" + it.getString(1)) to it.getLong(2)
+        }.toMap()
+
     /**
      * Rafların sayım zamanı: başlangıç = raf açılışı (yoksa en erken okutma), bitiş = en geç okutma. Anı hiç olmayan raf listede
      * yoktur (sunucu o rafı eskisi gibi okutulana eşitler).

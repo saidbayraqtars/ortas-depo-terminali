@@ -4,7 +4,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -80,6 +83,12 @@ fun DepoTheme(content: @Composable () -> Unit) {
             labelLarge = base.copy(fontWeight = FontWeight.SemiBold),
             titleMedium = base.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
         ),
-        content = content,
-    )
+    ) {
+        // 2.5.3 (İsmail, 2026-12-18): el terminalinde her şey iri, ürün adı sığmıyordu. Bütün arayüz %10 küçük çizilir.
+        val d = LocalDensity.current
+        CompositionLocalProvider(LocalDensity provides Density(d.density * UI_SCALE, d.fontScale), content = content)
+    }
 }
+
+/** Arayüz ölçeği: 1 = Android'in varsayılanı. */
+private const val UI_SCALE = 0.9f

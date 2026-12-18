@@ -600,12 +600,14 @@ class Repo(val db: Db, val prefs: Prefs) {
      * saymaya devam edilip yeniden gönderilebilir.
      */
     private fun submitShelfless(session: CountSession, user: String) {
-        val counted = db.countLines(session.id).filter { it.qty > 0 }
+        // Aynı ürün ayrı okutma gruplarında birden çok satır olabilir (#RAFSIZ, #RAFSIZ#2 …); sunucuya ürün başına toplam gider.
+        val all = db.countLines(session.id).filter { it.shelf.startsWith(SHELFLESS) && it.qty > 0 }
         val times = db.countLineTimes(session.id)
+        val counted = all.groupBy { it.product.id }.values.map { g -> g.first().copy(shelf = SHELFLESS, qty = g.sumOf { it.qty }) }
         val lines = JSONArray()
-        counted.forEach {
-            val o = JSONObject().put("shelf", SHELFLESS).put("productId", it.product.id).put("system", 0).put("counted", it.qty)
-            times[it.shelf + "|" + it.product.id]?.let { at -> o.put("at", at) }
+        counted.forEach { c ->
+            val o = JSONObject().put("shelf", SHELFLESS).put("productId", c.product.id).put("system", 0).put("counted", c.qty)
+            all.filter { it.product.id == c.product.id }.mapNotNull { times[it.shelf + "|" + it.product.id] }.maxOrNull()?.let { at -> o.put("at", at) }
             lines.put(o)
         }
         val w = db.writableDatabase
