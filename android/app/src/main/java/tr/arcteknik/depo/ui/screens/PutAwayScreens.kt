@@ -261,6 +261,8 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
     var tab by remember { mutableStateOf(0) }
     var confirm by remember { mutableStateOf(false) }
     var leaveAsk by remember { mutableStateOf(false) }
+    // "Tek rafa düşürülecek" ürün okutuldu: raflarıyla bir pencere açılır; çalışan tekilleştiremiyorsa buradan bildirir.
+    var singleAsk by remember { mutableStateOf<Pair<Product, List<tr.arcteknik.depo.data.Db.SingleShelfRow>>?>(null) }
     // Belge depo bazlı: raflar ve öneri belgenin deposundan.
     // Ortak liste (BEK-<depo>) bütün bekleyenler bitince listeden kalkabilir; depo kimliği belge numarasındadır.
     val rd = receipt?.depot ?: receiptId.takeIf { it.startsWith("BEK-") }?.removePrefix("BEK-")?.toIntOrNull() ?: db.depot
@@ -322,10 +324,14 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
         val suggested = suggestedShelf(vm, p.id, rd)
         val target = shelf ?: suggested ?: return vm.error("${p.name}: önce rafı okutun (kayıtlı rafı yok)")
         val firstOnShelf = cart.cartQty(p.id, target) <= 1e-9
+        // Tek rafa düşürülecek ürün (yönetici listesi): ürün ilk okutulduğunda raflarıyla uyarılır, her +1'de yinelenmez.
+        val single = if (cart.cartQty(p.id) <= 1e-9) db.singleShelfRows(p.id, rd) else null
         val n = cart.bump(p.id, target)
         tick++
         showRestored = false
         val total = cart.cartQty(p.id)
+        // Pencere öteki uyarıdan (belgeden fazla, başka raf) bağımsız açılır; o uyarılar bandda yine görünür.
+        if (single != null) singleAsk = p to single
         when {
             // Belgede kalandan fazlası da okutulur (mal fiziken rafa konur); uyarı verilir. Belgesiz depoda uyarı yok.
             !freeDepot && total - remaining(p.id) > 1e-9 -> vm.error("${p.name}: belgede ${fmt(remaining(p.id))} kalmıştı, ${fmt(total)} okutuldu")
@@ -427,6 +433,17 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
         }
     }
 
+    singleAsk?.let { (p, rows) ->
+        SingleShelfDialog(
+            p.name, rows, p.unit,
+            onClose = { singleAsk = null },
+            onSkip = { reason ->
+                vm.repo.skipSingleShelf(p, reason, vm.userName, rd)
+                singleAsk = null
+                vm.ok("${p.name}: tekilleştirilemiyor olarak bildirildi")
+            },
+        )
+    }
     if (leaveAsk) {
         LeaveDocDialog(
             title = "Belgeyi yarım mı bırakıyorsunuz?",
@@ -485,6 +502,9 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
     val free = remember(version) { db.unshelved(productId, d) }
     val onShelves = remember(version) { db.shelvedTotal(productId, d) }
     val elsewhere = remember(version) { db.pendingElsewhere(productId, d) }
+    // Yönetici "tek rafa düşürülecek" dediyse ve ürünün hâlâ birden fazla raf adresi varsa uyarı.
+    val single = remember(version) { db.singleShelfRows(productId, d) }
+    var skipAsk by remember { mutableStateOf(false) }
     // Belgeye bağlı olmayan depo (Ortaş: Toybelen): Vega stoku tutulamıyor, kayıtsız mal da rafa konuyor; sınır yok, yalnız uyarı.
     val freeDepot = db.isFreePutAway(d)
     val limit = pending + free
@@ -563,6 +583,17 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
                 Num("Rafta", fmt(onShelves), modifier = Modifier.weight(1f))
             }
         }
+        single?.let { SingleShelfNotice(it, product.unit) { skipAsk = true } }
+        if (skipAsk && product != null) {
+            SingleShelfReasonDialog(
+                onClose = { skipAsk = false },
+                onReason = { reason ->
+                    vm.repo.skipSingleShelf(product, reason, vm.userName, d)
+                    skipAsk = false
+                    vm.ok("${product.name}: tekilleştirilemiyor olarak bildirildi")
+                },
+            )
+        }
         if (available <= 0) {
             Notice(
                 "Bu depoda rafa kaldırılacak stok yok: Vega stoku (${fmt(product.vegaStock)}) raflardakinden fazla değil ve açık belge yok. " +
@@ -596,6 +627,83 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
     conflict?.let { (current, scanned) ->
         ShelfConflictDialog(vm, product, current, scanned, d, { shelf = it; conflict = null }, { conflict = null })
     }
+}
+
+/** "Tekilleştirilemiyor" nedenleri: terminalde yazı yazmak zor, çalışan listeden seçer. Metin sunucuya ve yönetici ekranına aynen gider. */
+private val SINGLE_SHELF_REASONS = listOf(
+    "Tek rafa sığmıyor",
+    "Ürün iki ayrı yerde kullanılıyor",
+    "Raf adresi yanlış, yönetici baksın",
+    "Başka neden",
+)
+
+/**
+ * "Tek rafa düşürülecek" uyarısı: ürünün birden fazla raf adresi var, mal tek rafta toplanacak. Raflar adetleriyle sıralanır;
+ * hangisinde toplanacağına çalışan karar verir (program raf seçmez). Tek rafa indirilemiyorsa [onSkip] ile bildirilir.
+ */
+@Composable
+private fun SingleShelfNotice(rows: List<tr.arcteknik.depo.data.Db.SingleShelfRow>, unit: String, onSkip: () -> Unit) {
+    Notice(
+        "Bu ürünün ${rows.size} rafı var. Tek rafta toplayın; hangi rafın kalacağına siz karar verin.\n" +
+            rows.joinToString("\n") { "${it.shelf} · ${fmt(it.qty)} ${unit.lowercase()}${if (it.address) "" else " · adresi yok"}" },
+        Tone.Warn, title = "Tek rafa düşürülecek", icon = Ic.Warning,
+    )
+    SecondaryButton("Tekilleştirilemiyor", onSkip, Modifier.fillMaxWidth().focusProperties { canFocus = false })
+}
+
+@Composable
+private fun SingleShelfList(rows: List<tr.arcteknik.depo.data.Db.SingleShelfRow>, unit: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        rows.forEach { r ->
+            Text(
+                "${r.shelf} · ${fmt(r.qty)} ${unit.lowercase()}${if (r.address) "" else " · adresi yok"}",
+                fontSize = 14.sp, fontWeight = FontWeight.Medium, color = C.WarnText,
+            )
+        }
+    }
+}
+
+/** Belge okuturken ürün "tek rafa düşürülecek" listesindeyse açılan pencere: raflar, "Tamam" ve "Tekilleştirilemiyor". */
+@Composable
+private fun SingleShelfDialog(
+    name: String, rows: List<tr.arcteknik.depo.data.Db.SingleShelfRow>, unit: String,
+    onClose: () -> Unit, onSkip: (String) -> Unit,
+) {
+    var reasons by remember { mutableStateOf(false) }
+    if (reasons) {
+        SingleShelfReasonDialog(onClose = { reasons = false }, onReason = onSkip)
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Tek rafa düşürülecek", fontWeight = FontWeight.Bold, color = C.WarnText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Bu ürünün ${rows.size} rafı var. Tek rafta toplayın; hangi rafın kalacağına siz karar verin.", fontSize = 14.sp)
+                SingleShelfList(rows, unit)
+            }
+        },
+        confirmButton = { TextButton(onClose, Modifier.focusProperties { canFocus = false }) { Text("Tamam", fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton({ reasons = true }, Modifier.focusProperties { canFocus = false }) { Text("Tekilleştirilemiyor") } },
+    )
+}
+
+/** Tekilleştirilemiyor nedeni seçilir; seçim sunucuya bildirilir ve uyarı susar. */
+@Composable
+private fun SingleShelfReasonDialog(onClose: () -> Unit, onReason: (String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Neden tekilleştirilemiyor?", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SINGLE_SHELF_REASONS.forEach { r -> SecondaryButton(r, { onReason(r) }, Modifier.fillMaxWidth().focusProperties { canFocus = false }) }
+                Hint("Yönetici nedeni görür; ürünün uyarısı bu cihazda kalkar.")
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClose, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç") } },
+    )
 }
 
 /**

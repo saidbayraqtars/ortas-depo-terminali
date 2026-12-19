@@ -916,6 +916,47 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
 
     fun isSpecialShelf(code: String): Boolean = specialShelves.isNotEmpty() && code.trim().uppercase() in specialShelves
 
+    /** Tek rafa düşürülecek bir ürünün rafları: [address] ürünün raf adresi mi (değilse yalnız rafta stoğu var). */
+    data class SingleShelfRow(val shelf: String, val qty: Double, val address: Boolean)
+
+    private class SingleShelfList(val depot: Int, val exclude: List<String>, val products: Set<String>)
+
+    @Volatile private var singleShelf: SingleShelfList? = null
+
+    /** Bu cihazda "tekilleştirilemiyor" denen ürünler (Prefs.tekRafAtlanan): sunucu başlıktan düşürene dek uyarı vermez. */
+    @Volatile var singleShelfSkipped: Set<String> = emptySet()
+
+    /** Sunucunun `tekRaf` bölümü (`{depot, exclude, products}`); boş metin ya da bozuk JSON listeyi kapatır. */
+    fun setSingleShelf(json: String) {
+        singleShelf = runCatching {
+            if (json.isBlank()) return@runCatching null
+            val o = org.json.JSONObject(json)
+            val ex = o.optJSONArray("exclude")
+            val pr = o.optJSONArray("products")
+            SingleShelfList(
+                o.optInt("depot", 0),
+                (0 until (ex?.length() ?: 0)).map { ex!!.getString(it).trim().uppercase() }.filter { it.isNotEmpty() },
+                (0 until (pr?.length() ?: 0)).map { pr!!.getString(it) }.toSet(),
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Ürün "tek rafa düşürülecek" listesinde ve çalışılan depoda hâlâ birden fazla raf adresi varsa rafları (adresli olanlar,
+     * ardından adressiz stoklu raflar) adetleriyle verir; yoksa null. Adres sayısı yerel veriden hesaplanır: çalışan adresi
+     * silip eşitleme gelmeden uyarı da susar. Hariç önekli raflar (Toybelen'in TK rafları) sayılmaz.
+     */
+    fun singleShelfRows(productId: String, d: Int = depot): List<SingleShelfRow>? {
+        val s = singleShelf ?: return null
+        if (s.depot != d || productId !in s.products || productId in singleShelfSkipped) return null
+        val counted = { shelf: String -> s.exclude.isEmpty() || Kapsam.icinde(shelf.uppercase(), s.exclude.map { "-$it" }) }
+        val homes = homeShelves(productId, d).filter(counted)
+        if (homes.size < 2) return null
+        val stock = locationsOf(productId, d).filter { counted(it.shelf) }.associate { it.shelf to it.qty }
+        return (homes.map { SingleShelfRow(it, stock[it] ?: 0.0, true) } +
+            stock.filterKeys { it !in homes }.map { SingleShelfRow(it.key, it.value, false) }).sortedWith(compareBy(Kapsam.order) { it.shelf })
+    }
+
     /** Rafa Kaldır'ın belgeye bağlı olmadığı depolar (sunucunun `freePutAwayDepots`'u; Ortaş: 108 Toybelen). */
     @Volatile var freePutAwayDepots: Set<Int> = emptySet()
 

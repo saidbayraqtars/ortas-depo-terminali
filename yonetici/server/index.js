@@ -26,6 +26,7 @@ const transfer = require('./transfer');
 const kilit = require('./kilit');
 const yetki = require('./yetki');
 const bekleme = require('./bekleme');
+const tekraf = require('./tekraf');
 
 const SURUM = require('../package.json').version;
 let yedekYedekKlasor = null; // ayardaki klasör kullanılamazsa
@@ -446,6 +447,7 @@ function yoneticiApi() {
           rafUrun: db.get('SELECT COUNT(DISTINCT product_id) AS n FROM location WHERE qty>0').n,
           bekleyenUrun: bek.urun,
           bekleyenAdet: bek.adet,
+          tekRaf: tekraf.terminalGorunumu()?.products.length || 0,
           acikSayim: db.get("SELECT COUNT(*) AS n FROM count_session WHERE status='OPEN'").n,
           onayBekleyen: db.get("SELECT COUNT(*) AS n FROM count_session WHERE status='CLOSED'").n,
           kullanici: db.get('SELECT COUNT(*) AS n FROM app_user WHERE active=1').n,
@@ -704,6 +706,13 @@ function yoneticiApi() {
   r.post('/transfer/:id/geri-al', sar(async (req) => ({ ok: true, ...(await transfer.geriAl(req.params.id, 'yönetici', req.body?.not)) })));
   // Yönetici: terminalden yapılan rafa kaldırmayı geri alır (raf stoku düşer, belgede kalan geri gelir). Ayrıntı: depo.rafaKaldirmaGeriAl.
   r.post('/hareket/:id/geri-al', sar((req) => ({ ok: true, ...depo.rafaKaldirmaGeriAl(req.params.id, 'yönetici', req.body?.not) })));
+
+  // Tek rafa düşürülecek ürünler: liste, kodları yapıştırarak ekleme, kaldırma. Terminalde Rafa Kaldır uyarısı verir (tekraf.js).
+  r.get('/tek-raf', sar(() => tekraf.liste()));
+  r.post('/tek-raf', sar((req) => tekraf.ekle(req.body?.kodlar, 'yönetici', req.body?.not)));
+  r.post('/tek-raf/kaldir', sar((req) => tekraf.kaldir(req.body?.idler)));
+  r.post('/tek-raf/yeniden-ac', sar((req) => tekraf.yenidenAc(req.body?.idler)));
+  r.post('/tek-raf/tamamlananlari-temizle', sar(() => tekraf.tamamlananlariTemizle()));
 
   // Sanal bekleme depoları (106, 109 → Merkez). Açmak raf kayıtlarını taşıdığı için önce yedek alınır.
   r.get('/bekleme', sar(() => bekleme.rapor()));

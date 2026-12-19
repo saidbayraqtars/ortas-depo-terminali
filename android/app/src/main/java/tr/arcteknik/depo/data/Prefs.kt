@@ -96,6 +96,22 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putStringSet("specialShelves", v.toSet()).apply()
 
     /**
+     * Tek rafa düşürülecek ürünler (sunucunun `tekRaf`'ı): `{depot, exclude, products}` JSON'u. Rafa Kaldır bu ürünlerde uyarı verir.
+     * Yalnız head parçasında gelir; sunucu eskiyse ya da açık kayıt yoksa alan hiç yoktur, boş kalır.
+     */
+    var tekRafJson: String
+        get() = sp.getString("tekRafJson", "") ?: ""
+        set(v) = sp.edit().putString("tekRafJson", v).apply()
+
+    /**
+     * Bu cihazda "tekilleştirilemiyor" denen ürünler: sunucu bildirimi işleyip başlıktan düşürene dek uyarı susar. Başlıkta artık
+     * olmayan kimlikler `applyMaster`ta atılır (sunucu işledi ya da yönetici kaydı sildi); yönetici yeniden açarsa uyarı döner.
+     */
+    var tekRafAtlanan: Set<String>
+        get() = sp.getStringSet("tekRafAtlanan", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("tekRafAtlanan", v.toSet()).apply()
+
+    /**
      * Rafa Kaldır'ın belgeye bağlı olmadığı depolar (Ortaş: 108 Toybelen): belgede olmayan ürün de okutulur (belgesiz kalkar),
      * belge seçmeden kaldırmada Vega stoku sınırı uygulanmaz. Ana veriyle gelir; sunucu eskiyse boş (eski davranış).
      */
@@ -109,6 +125,10 @@ class Prefs(context: Context) {
         specialShelves = (0 until (special?.length() ?: 0)).map { special!!.getString(it).trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
         val free = json.optJSONArray("freePutAwayDepots")
         freePutAwayDepots = (0 until (free?.length() ?: 0)).map { free!!.optInt(it) }.filter { it > 0 }.toSet()
+        val tekRaf = json.optJSONObject("tekRaf")
+        tekRafJson = tekRaf?.toString() ?: ""
+        val tekRafIds = tekRaf?.optJSONArray("products")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+        tekRafAtlanan = tekRafAtlanan.intersect(tekRafIds)
         // Yalnız head parçasında gelir; sunucu bilmiyorsa (eski) alan hiç yoktur.
         val tr = json.optJSONObject("transfer")
         transferJson = tr?.toString() ?: ""

@@ -6,6 +6,7 @@ import Urunler, { UrunDetay } from './sayfalar/Urunler.jsx';
 import Raflar, { RafDetay } from './sayfalar/Raflar.jsx';
 import Sayimlar, { SayimDetay } from './sayfalar/Sayimlar.jsx';
 import Bekleme from './sayfalar/Bekleme.jsx';
+import TekRaf from './sayfalar/TekRaf.jsx';
 import Transferler from './sayfalar/Transferler.jsx';
 import VegaYazimlari from './sayfalar/VegaYazimlari.jsx';
 import Hareketler from './sayfalar/Hareketler.jsx';
@@ -24,6 +25,7 @@ const MENU = [
   ['#', 'Stok'],
   ['/urunler', 'box', 'Ürün ve stok'],
   ['/raflar', 'layers', 'Raflar'],
+  ['/tek-raf', 'layers', 'Tek rafa düşür', (d) => d?.sayilar.tekRaf],
   ['/bekleme', 'calendar', 'Bekleme depoları'],
   ['#', 'Takip'],
   ['/hareketler', 'history', 'Hareketler'],
@@ -55,6 +57,8 @@ function Sayfa({ yol }) {
       return <SayimDetay id={p} />;
     case 'bekleme':
       return <Bekleme />;
+    case 'tek-raf':
+      return <TekRaf />;
     case 'transfer':
       return <Transferler />;
     case 'hareketler':

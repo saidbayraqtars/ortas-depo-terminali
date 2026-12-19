@@ -17,6 +17,8 @@ class Repo(val db: Db, val prefs: Prefs) {
         db.depot = prefs.depot
         db.specialShelves = prefs.specialShelves
         db.freePutAwayDepots = prefs.freePutAwayDepots
+        db.setSingleShelf(prefs.tekRafJson)
+        db.singleShelfSkipped = prefs.tekRafAtlanan
     }
 
     /** Ana veri (head) geldi: tercihler ve özel raflar güncellenir. */
@@ -24,6 +26,30 @@ class Repo(val db: Db, val prefs: Prefs) {
         prefs.applyMaster(head)
         db.specialShelves = prefs.specialShelves
         db.freePutAwayDepots = prefs.freePutAwayDepots
+        db.setSingleShelf(prefs.tekRafJson)
+        db.singleShelfSkipped = prefs.tekRafAtlanan
+    }
+
+    /**
+     * "Tek rafa düşürülecek" uyarısı verilen ürün tek rafa indirilemiyor: sunucuya bildirilir (yönetici ekranında nedenle görünür),
+     * uyarı bu cihazda hemen susar. Raf ve stoğa dokunulmaz.
+     */
+    fun skipSingleShelf(product: Product, reason: String, user: String, d: Int = db.depot) {
+        prefs.tekRafAtlanan = prefs.tekRafAtlanan + product.id
+        db.singleShelfSkipped = prefs.tekRafAtlanan
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            db.insertOp(w, op(
+                OpType.SINGLE_SHELF_SKIP,
+                JSONObject().put("productId", product.id).put("depot", d).put("reason", reason).put("user", user),
+                "Tekilleştirilemiyor|${product.code} · $reason",
+            ))
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+        changed()
     }
 
     /** Çalışılan depoyu değiştirir (transfer, sayım, sorgu bu depoda). */

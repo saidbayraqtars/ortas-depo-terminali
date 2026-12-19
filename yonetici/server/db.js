@@ -496,6 +496,24 @@ function migrate() {
     db.exec('CREATE INDEX IF NOT EXISTS ix_home_product ON product_home(product_id);');
     set('surum', '16');
   }
+  // "Tek rafa düşürülecek" listesi (tekraf.js). Şema sürüm sayacına bağlı DEĞİL: v3 hattı 17+ sürümlerini başka tablolara
+  // ayırdı; burada sayaç artırılsaydı v3'e geçişte onun tabloları yaratılmazdı. IF NOT EXISTS her açılışta güvenlidir.
+  db.exec(`CREATE TABLE IF NOT EXISTS tek_raf(
+    product_id TEXT PRIMARY KEY,
+    depo INTEGER NOT NULL,
+    added_at INTEGER NOT NULL,
+    added_by TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    skip_at INTEGER,
+    skip_by TEXT NOT NULL DEFAULT '',
+    skip_device TEXT NOT NULL DEFAULT '',
+    skip_reason TEXT NOT NULL DEFAULT ''
+  )`);
+  // "Tekilleştirilemiyor" sütunları tablonun ilk halinde yoktu (geliştirme sırasında açılmış veritabanları için eklenir).
+  const tekRafSutunlar = new Set(db.prepare('PRAGMA table_info(tek_raf)').all().map((c) => c.name));
+  for (const [ad, tanim] of [['skip_at', 'INTEGER'], ['skip_by', "TEXT NOT NULL DEFAULT ''"], ['skip_device', "TEXT NOT NULL DEFAULT ''"], ['skip_reason', "TEXT NOT NULL DEFAULT ''"]]) {
+    if (!tekRafSutunlar.has(ad)) db.exec(`ALTER TABLE tek_raf ADD COLUMN ${ad} ${tanim}`);
+  }
 }
 
 // Hazırlanmış sorgular saklanır: aynı sorgu (terminal isteği başına onlarca kez) her seferinde yeniden derlenmez.

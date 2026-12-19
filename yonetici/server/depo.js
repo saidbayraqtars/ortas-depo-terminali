@@ -1121,6 +1121,18 @@ function islemUygula(op, cihaz, kullanici, { saatFarki = null } = {}) {
       if (s.ok || s.kopya) log.bilgi(`Raf adresi silindi: ${shelf} · ürün ${pid} (${depoAdi(d)}${s.kopya ? ` + ${s.kopya} depodaki liste kopyası` : ''}) · ${device} · ${user}`);
       return;
     }
+    case 'SINGLE_SHELF_SKIP': {
+      // Rafa Kaldır'da "tek rafa düşürülecek" uyarısı verilen ürün tek rafa indirilemiyorsa çalışan bunu bildirir (tekraf.js).
+      // Ürün listede yoksa (yönetici kaydı kaldırmış) sessizce geçer; işlem kuyrukta takılı kalmasın.
+      const pid = String(p.productId || '');
+      if (!pid) throw new Ret('Eksik bilgi');
+      const d = depoCoz(p.depot);
+      yetkiDenetle(null, d);
+      if (require('./tekraf').tekillestirilemez(pid, { depo: d, neden: p.reason, kim: user, cihaz: device, zaman: h.fiili })) {
+        log.bilgi(`Tek rafa düşürülemiyor: ürün ${pid} (${depoAdi(d)}) · ${String(p.reason || '').slice(0, 80)} · ${device} · ${user}`);
+      }
+      return;
+    }
     case 'COUNT_SUBMIT':
       // Terminalde kendiliğinden açılan serbest sayım ayrı izin ister (yönetici açtığı sayıma gönderim `count`).
       if (String(p.sessionId || '').startsWith('LOCAL-')) yetkiDenetle('count_free');
@@ -2038,6 +2050,9 @@ function masterBas(bekleyenler, gonderilen) {
     // Depolar arası transfer: açık gönderimler ve hedef depo listesi (kapalıyken { on: false }).
     transfer: require('./transfer').terminalGorunumu(),
   };
+  // Tek rafa düşürülecek ürünler (tekraf.js): açık kayıt yoksa alan hiç gitmez.
+  const tekRaf = require('./tekraf').terminalGorunumu();
+  if (tekRaf) bas.tekRaf = tekRaf;
   const apk = require('./apk').bilgi();
   if (apk) bas.app = { versionName: apk.versionName, versionCode: apk.versionCode, path: '/apk' };
   return bas;
