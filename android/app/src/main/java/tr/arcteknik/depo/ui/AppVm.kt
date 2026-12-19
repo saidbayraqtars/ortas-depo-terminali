@@ -58,6 +58,7 @@ import tr.arcteknik.depo.ui.screens.SendDepotScreen
 import tr.arcteknik.depo.ui.screens.ReceiptListScreen
 import tr.arcteknik.depo.ui.screens.SettingsScreen
 import tr.arcteknik.depo.ui.screens.ShelfQueryScreen
+import tr.arcteknik.depo.ui.screens.SingleShelfListScreen
 import tr.arcteknik.depo.ui.screens.TransferScreen
 
 sealed interface Route {
@@ -67,6 +68,8 @@ sealed interface Route {
     data object Receipts : Route
     data class PutAway(val receiptId: String) : Route
     data class PutAwayProduct(val productId: String) : Route
+    /** Yöneticinin "tek rafa düşür" listesindeki ürünler (Rafa Kaldır izniyle açılır). */
+    data object SingleShelfList : Route
     data object Pick : Route
     data class ProductQuery(val scan: String? = null) : Route
     data class ShelfQuery(val shelf: String? = null) : Route
@@ -235,7 +238,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     /** Ekranı açmak için gereken izin; birden çoksa herhangi biri yeter. Kısıtsız ekran null. */
     private fun needed(r: Route): List<String>? = when (r) {
-        Route.Receipts, is Route.PutAway, is Route.PutAwayProduct -> listOf(Perm.PUTAWAY)
+        Route.Receipts, is Route.PutAway, is Route.PutAwayProduct, Route.SingleShelfList -> listOf(Perm.PUTAWAY)
         Route.Pick -> listOf(Perm.PICK)
         is Route.Transfer -> listOf(Perm.TRANSFER)
         Route.Counts -> listOf(Perm.COUNT, Perm.COUNT_FREE)
@@ -468,6 +471,7 @@ fun DepoApp(vm: AppVm) {
         Route.Receipts -> ReceiptListScreen(vm, online, version)
         is Route.PutAway -> PutAwayScreen(vm, online, version, r.receiptId)
         is Route.PutAwayProduct -> ProductPutAwayScreen(vm, online, version, r.productId)
+        Route.SingleShelfList -> SingleShelfListScreen(vm, online, version)
         Route.Pick -> PickScreen(vm, online, version)
         is Route.ProductQuery -> ProductQueryScreen(vm, online, version, r.scan)
         is Route.ShelfQuery -> ShelfQueryScreen(vm, online, version, r.shelf)

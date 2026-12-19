@@ -957,6 +957,34 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
             stock.filterKeys { it !in homes }.map { SingleShelfRow(it.key, it.value, false) }).sortedWith(compareBy(Kapsam.order) { it.shelf })
     }
 
+    /**
+     * Listedeki ürünlerden çalışılan depoda hâlâ birden fazla (hariç önekler dışında) raf adresi olanların kimlikleri.
+     * Tek sorguyla bütün adresler okunur: ana ekran her yenilenişte sayı için çağırır, ürün başına sorgu atmaz.
+     */
+    fun singleShelfCandidates(d: Int = depot): List<String> {
+        val s = singleShelf ?: return emptyList()
+        val ids = s.products - singleShelfSkipped
+        if (s.depot != d || ids.isEmpty()) return emptyList()
+        val prefixes = s.exclude.map { "-$it" }
+        val counted = { shelf: String -> s.exclude.isEmpty() || Kapsam.icinde(shelf.uppercase(), prefixes) }
+        val homes = HashMap<String, Int>()
+        query("SELECT product_id, shelf FROM home WHERE depot=?", d.toString()) { it.getString(0) to it.getString(1) }.forEach { (p, sh) ->
+            if (p in ids && shelfAllowed(sh) && counted(sh)) homes[p] = (homes[p] ?: 0) + 1
+        }
+        return homes.filterValues { it >= 2 }.keys.toList()
+    }
+
+    /** Ana ekranın ve Rafa Kaldır'ın uyarı sayısı: bugün hâlâ tek rafa düşürülmesi gereken ürün adedi. */
+    fun singleShelfCount(d: Int = depot): Int = singleShelfCandidates(d).size
+
+    /** "Tek rafa düşürülecek" ekranının listesi: ürün ve rafları; ürün koduna göre sıralı. */
+    fun singleShelfOverview(d: Int = depot): List<Pair<Product, List<SingleShelfRow>>> =
+        singleShelfCandidates(d).mapNotNull { id ->
+            val p = productById(id, d) ?: return@mapNotNull null
+            val rows = singleShelfRows(id, d) ?: return@mapNotNull null
+            p to rows
+        }.sortedBy { it.first.code }
+
     /** Rafa Kaldır'ın belgeye bağlı olmadığı depolar (sunucunun `freePutAwayDepots`'u; Ortaş: 108 Toybelen). */
     @Volatile var freePutAwayDepots: Set<Int> = emptySet()
 

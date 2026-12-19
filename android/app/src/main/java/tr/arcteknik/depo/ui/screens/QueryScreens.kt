@@ -48,7 +48,9 @@ import tr.arcteknik.depo.ui.LimitedList
 import tr.arcteknik.depo.ui.ProductScanField
 import tr.arcteknik.depo.ui.ScanField
 import tr.arcteknik.depo.ui.Screen
+import tr.arcteknik.depo.ui.Notice
 import tr.arcteknik.depo.ui.SecondaryButton
+import tr.arcteknik.depo.ui.Tone
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -62,6 +64,8 @@ fun ProductQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String
     val locs = remember(version, productId) { productId?.let { db.locationsOf(it) }.orEmpty() }
     val moves = remember(version, productId) { productId?.let { db.movements(it) }.orEmpty() }
     val homes = remember(version, productId) { productId?.let { db.homeShelves(it) }.orEmpty() }
+    // Yönetici "tek rafa düşür" listesine aldıysa ürün sorguda da uyarılır (kaydırmadan görünsün diye kartın üstünde).
+    val single = remember(version, productId) { productId?.let { db.singleShelfRows(it) } }
 
     var label by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<String?>(null) }
@@ -88,6 +92,14 @@ fun ProductQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String
             return@Screen
         }
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (single != null) {
+                Notice(
+                    "Bu ürünün ${single.size} rafı var. Tek rafta toplayın; hangi rafın kalacağına siz karar verin.\n" +
+                        single.joinToString("\n") { "${it.shelf} · ${fmt(it.qty)} ${product.unit.lowercase()}${if (it.address) "" else " · adresi yok"}" },
+                    Tone.Warn, title = "Tek rafa düşürülecek", icon = Ic.Warning,
+                )
+                if (vm.can(Perm.PUTAWAY)) SecondaryButton("Rafa Kaldır'da aç", { vm.go(Route.PutAwayProduct(product.id)) }, Modifier.fillMaxWidth())
+            }
             ProductCard(product, locs.sumOf { it.qty }, remember(version, productId) { db.pendingPutAway(product.id) }, limited = db.shelfScope.isNotEmpty())
             if (homes.isNotEmpty()) {
                 // Ürünün raf adresleri (zimmet): yanlış adres buradan hemen silinir; rafın kendisi ve raftaki miktar değişmez.

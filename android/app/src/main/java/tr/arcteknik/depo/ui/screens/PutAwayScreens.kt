@@ -138,6 +138,7 @@ fun ReceiptListScreen(vm: AppVm, online: Boolean, version: Int) {
             onTextChange = { typed = it },
         )
         MessageBar(vm.message?.first, vm.message?.second == true)
+        SingleShelfBanner(vm, version)
         if (query.isNotBlank() && typed.isBlank()) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.InfoBg).clickable { query = "" }.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -649,6 +650,82 @@ private fun SingleShelfNotice(rows: List<tr.arcteknik.depo.data.Db.SingleShelfRo
         Tone.Warn, title = "Tek rafa düşürülecek", icon = Ic.Warning,
     )
     SecondaryButton("Tekilleştirilemiyor", onSkip, Modifier.fillMaxWidth().focusProperties { canFocus = false })
+}
+
+/**
+ * "N ürün tek rafa düşürülecek" bandı (ana ekran ve Rafa Kaldır listesi): dokununca ürün listesi açılır.
+ * Liste yoksa (yönetici bir şey yüklememişse) ya da çalışılan depoda açık ürün kalmadıysa görünmez.
+ */
+@Composable
+fun SingleShelfBanner(vm: AppVm, version: Int) {
+    if (!vm.can(Perm.PUTAWAY)) return
+    val db = vm.repo.db
+    val count = remember(version, db.depot) { db.singleShelfCount() }
+    if (count <= 0) return
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.WarnBg).border(1.5.dp, C.Warn, RoundedCornerShape(10.dp))
+            .clickable { vm.go(Route.SingleShelfList) }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Ic.Warning, null, tint = C.Warn, modifier = Modifier.size(24.dp))
+        Column(Modifier.weight(1f)) {
+            Text("$count ürün tek rafa düşürülecek", color = C.WarnText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("Birden fazla rafı olan ürünler · listeyi görmek için dokunun", color = C.WarnText, fontSize = 12.sp)
+        }
+    }
+}
+
+/** Tek rafa düşürülecek ürünlerin listesi: ad, kod ve raflar adetleriyle; karta dokununca Rafa Kaldır ürün ekranı açılır. */
+@Composable
+fun SingleShelfListScreen(vm: AppVm, online: Boolean, version: Int) {
+    val db = vm.repo.db
+    var typed by remember { mutableStateOf("") }
+    var scanned by remember { mutableStateOf<Product?>(null) }
+    val all = remember(version, db.depot) { db.singleShelfOverview() }
+    val text = typed.trim()
+    val rows = remember(all, text, scanned) {
+        when {
+            scanned != null -> all.filter { it.first.id == scanned!!.id }
+            text.isEmpty() -> all
+            else -> all.filter { (p, r) -> p.code.contains(text, true) || p.name.contains(text, true) || r.any { it.shelf.contains(text, true) } }
+        }
+    }
+    Screen("Tek rafa düşürülecek", sub = "${db.depotName(db.depot)} · ${all.size} ürün", online = online, onBack = { vm.back() }, scroll = false) {
+        ProductScanField(
+            vm, "Ürün okutun ya da arayın", "Ürün adı, kodu ya da raf yazarak süzülür",
+            onProduct = { scanned = it; typed = ""; vm.feedback.ok() },
+            onTextChange = { typed = it; scanned = null },
+            showSearchLink = false, expects = "ürün",
+        )
+        MessageBar(vm.message?.first, vm.message?.second == true)
+        scanned?.let { p ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.InfoBg).clickable { scanned = null }.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (rows.isEmpty()) "${p.code}: listede değil ya da tek rafa indi" else p.code,
+                    Modifier.weight(1f), color = C.InfoText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                )
+                Text("Temizle", color = C.Info, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
+        if (all.isEmpty()) {
+            Notice("Tek rafa düşürülecek ürün kalmadı. Yönetici yeni liste yüklediğinde burada görünür.", Tone.Ok, icon = Ic.Inbox)
+            return@Screen
+        }
+        Hint("Hangi rafın kalacağına siz karar verin. Olmuyorsa ürünü açıp \"Tekilleştirilemiyor\" deyin.")
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(rows, key = { it.first.id }) { (p, r) ->
+                Card(onClick = { vm.go(Route.PutAwayProduct(p.id)) }) {
+                    Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    MonoText(p.code, size = 13, color = C.Muted)
+                    SingleShelfList(r, p.unit)
+                }
+            }
+        }
+    }
 }
 
 @Composable

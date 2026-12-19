@@ -109,6 +109,8 @@ fun HomeScreen(vm: AppVm, online: Boolean, version: Int) {
                     Text("Yeni sürüm ${vm.repo.prefs.updateName} hazır · indirmek için dokunun", color = C.InfoText, fontWeight = FontWeight.SemiBold)
                 }
             }
+            // Yönetici "tek rafa düşür" listesi yüklediyse ve çalışılan depoda açık ürün varsa uyarı bandı (dokununca liste).
+            SingleShelfBanner(vm, version)
             // Kullanıcının yetkisi olmayan işlemlerin kartı görünmez; boşalan yer yanındaki kartla dolar. Sorgu ve kuyruk herkese açık.
             val tiles = buildList<@Composable (Modifier) -> Unit> {
                 if (vm.can(Perm.PUTAWAY)) add { m -> Tile("Rafa Kaldır", if (halfReceipts > 0) "$halfReceipts belge yarım" else "Kabul edilen mal", Ic.Inbox, openReceipts, m, warn = halfReceipts > 0) { vm.go(Route.Receipts) } }
