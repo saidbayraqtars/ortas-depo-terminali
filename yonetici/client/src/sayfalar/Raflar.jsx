@@ -300,7 +300,7 @@ const SAYFA_BOYU = 200;
 
 export default function Raflar() {
   const { toast } = useApp();
-  const { depo, qs, cok } = useDepo();
+  const { depo, setDepo, depolar, ad, qs, cok } = useDepo();
   const { veri, hata, yukleniyor, yukle } = useVeri(`/raflar?x=1${qs}`, [qs], { enAz: 20000 });
   const [q, setQ] = useState('');
   const [bolge, setBolge] = useState('');
@@ -330,12 +330,18 @@ export default function Raflar() {
   const depoSutun = cok && !depo;
   return (
     <>
-      <SayfaBaslik baslik="Raflar" alt={veri ? `${veri.length} raf · ${veri.filter((r) => r.cesit).length} dolu` : ''}>
-        <Btn icon="export" onClick={() => indir(`/raflar.csv?x=1${qs}`, 'raflar.csv').catch((e) => toast(e.message, true))}>CSV</Btn>
-        <Btn icon="upload" onClick={() => setPencere('ice')}>Excel'den içe aktar</Btn>
-        <Btn icon="plus" onClick={() => setPencere('tek')}>Raf ekle</Btn>
-        <Btn kind="primary" icon="layers" onClick={() => setPencere('toplu')}>Toplu raf oluştur</Btn>
+      <SayfaBaslik baslik="Raflar" alt={depo ? `${ad(depo)} deposu` : cok ? 'bütün depolar' : 'raf adresleri'}>
+        <Btn icon="export" kisayol="X" onClick={() => indir(`/raflar.csv?x=1${qs}`, 'raflar.csv').catch((e) => toast(e.message, true))}>Excel</Btn>
+        <Btn icon="upload" kisayol="I" onClick={() => setPencere('ice')}>Excel'den aktar</Btn>
+        <Btn icon="barcode" kisayol="E" disabled={!secili.size} onClick={() => setPencere('etiket')}>Etiket bas{secili.size ? ` (${secili.size})` : ''}</Btn>
+        <Btn icon="layers" kisayol="T" onClick={() => setPencere('toplu')}>Toplu oluştur</Btn>
+        <Btn kind="accent" icon="plus" kisayol="N" onClick={() => setPencere('tek')}>Raf ekle</Btn>
       </SayfaBaslik>
+      {cok && (
+        <div style={{ marginBottom: 14 }}>
+          <Secim deger={depo} degis={setDepo} secenekler={[['', 'Hepsi'], ...depolar.map((d) => [String(d.ind), d.ad])]} />
+        </div>
+      )}
       <div className="card">
         <div className="toolbar">
           <Ara deger={q} degis={setQ} yer="Raf kodu ya da not" />
@@ -345,7 +351,7 @@ export default function Raflar() {
           </select>
           <Secim deger={dolu} degis={setDolu} secenekler={[['hepsi', 'Hepsi'], ['dolu', 'Dolu'], ['bos', 'Boş'], ['bekleyen', 'Sayılmayı bekleyen']]} />
           <div className="grow" />
-          <Btn icon="printer" disabled={!secili.size} onClick={() => setPencere('etiket')}>Etiket yazdır{secili.size ? ` (${secili.size})` : ''}</Btn>
+          {veri && <span className="muted">{veri.length} raf · {veri.filter((r) => r.cesit).length} dolu</span>}
         </div>
         <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && (veri?.length ? 'Eşleşen raf yok.' : 'Henüz raf yok. "Toplu raf oluştur" ya da "Excel\'den içe aktar" ile başlayın.')}>
           <div className="tbl-wrap tbl-scroll" style={{ maxHeight: 'calc(100vh - 240px)' }}>
@@ -354,7 +360,7 @@ export default function Raflar() {
                 <tr>
                   <th style={{ width: 36 }}><input type="checkbox" checked={hepsiSecili} onChange={tumunuSec} aria-label="Hepsini seç" /></th>
                   {depoSutun && <th>Depo</th>}
-                  <th>Raf</th><th>Bölge</th><th className="num">Ürün çeşidi</th><th className="num">Toplam miktar</th><th className="num" title="Rafa zimmetli ürün; parantez içi rafta hiç olmayan">Zimmetli</th><th>Son hareket</th><th>Not</th>
+                  <th>Raf</th><th className="num">Ürün çeşidi</th><th className="num" title="Rafa zimmetli ürün; parantez içi rafta hiç olmayan">Zimmetli</th><th>Not</th>
                 </tr>
               </thead>
               <tbody>
@@ -363,12 +369,9 @@ export default function Raflar() {
                     <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={secili.has(anahtar(r))} onChange={() => sec(anahtar(r))} /></td>
                     {depoSutun && <td className="muted">{r.depoAd}</td>}
                     <td className="mono" style={{ fontWeight: 600 }}>{r.code}</td>
-                    <td className="muted">{r.zone}</td>
-                    <td className="num">{r.cesit || ''}</td>
-                    <td className="num">{r.miktar ? miktar(r.miktar) : ''}</td>
+                    <td className="num" title={r.miktar ? `Toplam ${miktar(r.miktar)} adet${r.sonHareket ? ` · son hareket ${tarihSaat(r.sonHareket)}` : ''}` : ''}>{r.cesit || (r.ozel ? '—' : '')}</td>
                     <td className="num">{r.zimmet ? <>{r.zimmet}{r.bekleyen ? <span className="neg"> ({r.bekleyen})</span> : ''}</> : ''}</td>
-                    <td className="muted">{r.sonHareket ? tarihSaat(r.sonHareket) : ''}</td>
-                    <td className="muted">{r.note}{r.ozel && <Rozet tur="b-warn">özel raf · stok tutulmaz, Vega'ya adres yazılmaz</Rozet>}{r.source === 'TERMINAL' && <Rozet tur="b-info">terminalde açıldı</Rozet>}{r.source === 'IMPORT' && <Rozet tur="b-mute">Excel</Rozet>}{r.source === 'VEGA' && <Rozet tur="b-info">Vega kartı</Rozet>}</td>
+                    <td className="muted">{r.note}{r.ozel && <><Rozet tur="b-mute">Özel raf</Rozet> <span className="small">stok tutulmaz · Vega'ya adres yazılmaz</span> </>}{r.source === 'TERMINAL' && <Rozet tur="b-info">terminalde açıldı</Rozet>}{r.source === 'IMPORT' && <Rozet tur="b-mute">Excel</Rozet>}{r.source === 'VEGA' && <Rozet tur="b-info">Vega kartı</Rozet>}</td>
                   </tr>
                 ))}
               </tbody>

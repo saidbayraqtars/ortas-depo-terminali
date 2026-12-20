@@ -1123,4 +1123,125 @@ async function transferOku(cfg, { bas, alanlar, kaynaklar }) {
   return { sevkler: [...belgeler.values()], havuz: [...havuz.values()] };
 }
 
-module.exports = { sayimHareketleri, transferYaz, transferGeriAl, transferOku, kullanilanDepolar, dene, firmalar, donemler, depolar, donemCoz, hazirMi, goruntu, stokTani, BELGE_TURU, anlikStok, sayimYaz, sayimGeriAl, fisVarsayilanlari, PASIF_AD, kartAlanUzunluk, kartAlanYaz, kapat, oleTarih, rafIzi };
+
+// ---- Sipariş hazırlama (Aşama 5) -------------------------------------------------------------
+//
+// Okuma kuralları üç gerçek kopyada doğrulandı (2026-12-18: Ortaş F0101D0020, Cazgır F0122D0002, Özdemirkaya F0101D0017):
+// - Satış siparişi `TBLALSIPBASLIK` BELGETIPI=60; satırlar `TBLALSIPHAREKET` (EVRAKNO = başlık IND).
+// - Sevk edilen `TBLALSIPARISLINKS` (SIPARISNO, SIPARISLINE = satır IND, GIDEN). GIDEN satırın MIKTAR birimindedir
+//   (BIRIMMIKTAR değil). Satırdaki SEVKEDILENMIKTAR üç kopyada da hep 0: kullanılmaz.
+// - CONVERTED "en az bir kısmı sevk edildi" demektir, "kapandı" değil: Ortaş'ta 277, Cazgır'da 697 sipariş CONVERTED=1 iken
+//   kalanı var; Özdemirkaya CONVERTED'i hiç işaretlemiyor (sevk edilmiş 27 bin sipariş CONVERTED=0). Bu yüzden açık sipariş
+//   kalan miktardan bulunur (MIKTAR − GIDEN > 0); kısmi sevk edilenler `kismiDahil` ile ayrıca alınır (Ortaş'ta varsayılan kapalı).
+// - Depo satırdadır: Cazgır'da başlık DEPO 0, Özdemirkaya'da tek siparişin satırları başka depolarda. Satır DEPO 0 ise başlığınki.
+//   Bir sipariş birden çok depoya düşüyorsa her depo ayrı hazırlanır (ref'te depo var).
+// - Sevk belgesi türü firmaya göre değişir (Ortaş 21 fatura ve 33 çıkış fişi, Cazgır 27 irsaliye, Özdemirkaya 21); yazım ayrı dilim.
+// - Miktar kesirli olabilir (Cazgır, Özdemirkaya); Ortaş'ta hep tam sayı.
+
+/** LIKE için öneki kaçışla: % _ [ harf olarak aranır. */
+const likeOnek = (o) => String(o).replace(/[[%_]/g, '[$&]') + '%';
+
+/**
+ * Açık sipariş satırlarının SQL'i. Saf işlev: testte ve elle denemede (sqlcmd) aynı metin kullanılır.
+ * `kolon`: başlık tablosunda bulunan isteğe bağlı sütunlar (eski Vega sürümlerinde olmayabilir).
+ */
+function siparisSorgusu({ FD, onekAdet = 0, depoIds = [], kismiDahil = false, indAdet = 0, kolon = new Set() }) {
+  const tB = `${FD}TBLALSIPBASLIK`, tH = `${FD}TBLALSIPHAREKET`, tL = `${FD}TBLALSIPARISLINKS`;
+  const ops = (ad, ifade, yedek = 'NULL') => (kolon.has(ad) ? ifade : yedek);
+  const depoIfade = 'CASE WHEN ISNULL(H.DEPO,0)<>0 THEN H.DEPO ELSE B.DEPO END';
+  const sart = [
+    'B.BELGETIPI = 60',
+    'ISNULL(B.IPTAL,0) = 0',
+    'H.STOKNO >= 100',
+    'H.MIKTAR - ISNULL(G.GIDEN,0) > 0.0001',
+  ];
+  if (indAdet) sart.push(`B.IND IN (${Array.from({ length: indAdet }, (_, i) => `@i${i}`).join(',')})`);
+  else sart.push('B.TARIH >= @bas');
+  if (!kismiDahil) sart.push('ISNULL(B.CONVERTED,0) = 0');
+  if (onekAdet && !indAdet) sart.push(`(${Array.from({ length: onekAdet }, (_, i) => `B.BELGENO LIKE @o${i}`).join(' OR ')})`);
+  if (depoIds.length) sart.push(`${depoIfade} IN (${depoIds.join(',')})`);
+  return `
+    WITH G AS (SELECT SIPARISNO, SIPARISLINE, SUM(GIDEN) AS GIDEN FROM [${tL}] GROUP BY SIPARISNO, SIPARISLINE)
+    SELECT B.IND, B.BELGENO, B.TARIH, B.FIRMANO, B.FIRMAADI, ISNULL(B.CONVERTED,0) AS CONVERTED,
+           ${ops('ALTNOT', 'B.ALTNOT')} AS ALTNOT, ${ops('TESLIMTARIHI', 'B.TESLIMTARIHI')} AS TESLIMTARIHI,
+           H.IND AS SATIR, H.STOKNO, H.MALINCINSI, H.STOKKODU, H.MIKTAR, H.BIRIM, ${depoIfade} AS DEPO, ISNULL(G.GIDEN,0) AS GIDEN
+    FROM [${tB}] B
+    JOIN [${tH}] H ON H.EVRAKNO = B.IND
+    LEFT JOIN G ON G.SIPARISNO = B.IND AND G.SIPARISLINE = H.IND
+    WHERE ${sart.join('\n      AND ')}
+    ORDER BY B.TARIH, B.IND, ${ops('SATIRNO', 'H.SATIRNO', 'H.IND')}, H.IND`;
+}
+
+const yuvarla4 = (x) => Math.round(Number(x) * 10000) / 10000;
+
+/** Sorgu satırlarını (sipariş, depo) bazında siparişe toplar. */
+function siparisGrupla(FD, satirlar) {
+  const m = new Map();
+  for (const r of satirlar) {
+    const depo = Number(r.DEPO);
+    const ref = `${FD}:${r.IND}:${depo}`;
+    if (!m.has(ref)) {
+      m.set(ref, {
+        ref,
+        firmaDonem: FD,
+        ind: Number(r.IND),
+        no: String(r.BELGENO || '').trim(),
+        tarih: r.TARIH instanceof Date ? r.TARIH.getTime() : r.TARIH ? new Date(r.TARIH).getTime() : null,
+        cari: String(r.FIRMAADI || '').trim(),
+        cariNo: r.FIRMANO === null || r.FIRMANO === undefined ? null : String(r.FIRMANO),
+        depo,
+        aciklama: String(r.ALTNOT || '').trim(),
+        teslim: r.TESLIMTARIHI instanceof Date ? r.TESLIMTARIHI.getTime() : null,
+        kismi: Number(r.CONVERTED) === 1,
+        satirlar: [],
+      });
+    }
+    const istenen = yuvarla4(r.MIKTAR);
+    const giden = yuvarla4(r.GIDEN);
+    m.get(ref).satirlar.push({
+      ref: String(r.SATIR),
+      stokno: String(r.STOKNO),
+      ad: String(r.MALINCINSI || '').trim(),
+      kod: String(r.STOKKODU || '').trim(),
+      istenen,
+      giden,
+      kalan: yuvarla4(istenen - giden),
+      birim: String(r.BIRIM || '').trim(),
+    });
+  }
+  return [...m.values()];
+}
+
+/**
+ * Açık satış siparişleri. `onekler`: belge no önekleri (boş = hepsi), `gun`: son kaç gün, `depolar`: yalnız bu depolara düşen
+ * satırlar (boş = hepsi), `kismiDahil`: kısmi sevk edilmiş (CONVERTED=1) siparişlerin kalanı da gelsin. Satırı olmayan
+ * (tamamı sevk edilmiş) sipariş dönmez.
+ */
+async function siparisler(cfg, { onekler = [], gun = 30, depolar: dp = [], kismiDahil = false } = {}) {
+  const { p, FD } = await baglam(cfg.vega);
+  const tB = `${FD}TBLALSIPBASLIK`;
+  if (!(await tabloVar(p, tB)) || !(await tabloVar(p, `${FD}TBLALSIPHAREKET`)) || !(await tabloVar(p, `${FD}TBLALSIPARISLINKS`))) return [];
+  const kolon = await kolonlar(p, tB);
+  const ok = (onekler || []).map((o) => String(o).trim()).filter(Boolean);
+  const depoIds = (dp || []).map(Number).filter(Number.isInteger);
+  const req = p.request().input('bas', sql.DateTime, new Date(Date.now() - Math.max(1, Number(gun) || 30) * 86400000));
+  ok.forEach((o, i) => req.input(`o${i}`, sql.NVarChar(60), likeOnek(o)));
+  const r = await req.query(siparisSorgusu({ FD, onekAdet: ok.length, depoIds, kismiDahil, kolon }));
+  return siparisGrupla(FD, r.recordset);
+}
+
+/** Verilen siparişlerin (başlık IND) bugünkü açık satırları; kapanmış ya da iptal edilmişse o sipariş dönmez. */
+async function siparisSatirlari(cfg, { indler = [], kismiDahil = true } = {}) {
+  const ids = [...new Set((indler || []).map(Number).filter(Number.isInteger))].slice(0, 500);
+  if (!ids.length) return [];
+  const { p, FD } = await baglam(cfg.vega);
+  const tB = `${FD}TBLALSIPBASLIK`;
+  if (!(await tabloVar(p, tB))) return [];
+  const kolon = await kolonlar(p, tB);
+  const req = p.request();
+  ids.forEach((x, i) => req.input(`i${i}`, sql.Int, x));
+  const r = await req.query(siparisSorgusu({ FD, indAdet: ids.length, kismiDahil, kolon }));
+  return siparisGrupla(FD, r.recordset);
+}
+
+module.exports = { siparisler, siparisSatirlari, siparisSorgusu, siparisGrupla, likeOnek, sayimHareketleri, transferYaz, transferGeriAl, transferOku, kullanilanDepolar, dene, firmalar, donemler, depolar, donemCoz, hazirMi, goruntu, stokTani, BELGE_TURU, anlikStok, sayimYaz, sayimGeriAl, fisVarsayilanlari, PASIF_AD, kartAlanUzunluk, kartAlanYaz, kapat, oleTarih, rafIzi };

@@ -42,6 +42,11 @@ class Prefs(context: Context) {
         get() = sp.getString("lastUser", "") ?: ""
         set(v) = sp.edit().putString("lastUser", v).apply()
 
+    /** Son başarılı girişin zamanı; giriş ekranında "Son giriş bu terminalde 08:12" için. */
+    var lastLoginAt: Long
+        get() = sp.getLong("lastLoginAt", 0L)
+        set(v) = sp.edit().putLong("lastLoginAt", v).apply()
+
     var lastSync: Long
         get() = sp.getLong("lastSync", 0L)
         set(v) = sp.edit().putLong("lastSync", v).apply()
@@ -83,6 +88,11 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putString("transferJson", v).apply()
 
     /** Bu terminalde kabulü bitirilip sunucuya henüz işlenmemiş gönderimler; liste yenilenene kadar tekrar görünmesin. */
+    /** v3: ana veriyle gelen sipariş bölümü (ham JSON); sunucu bilmiyorsa boş. */
+    var ordersJson: String
+        get() = sp.getString("ordersJson", "") ?: ""
+        set(v) = sp.edit().putString("ordersJson", v).apply()
+
     var transferClosed: Set<String>
         get() = sp.getStringSet("transferClosed", emptySet()) ?: emptySet()
         set(v) = sp.edit().putStringSet("transferClosed", v.toSet()).apply()
@@ -96,6 +106,22 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putStringSet("specialShelves", v.toSet()).apply()
 
     /**
+     * Tek rafa düşürülecek ürünler (sunucunun `tekRaf`'ı): `{depot, exclude, products}` JSON'u. Rafa Kaldır bu ürünlerde uyarı verir.
+     * Yalnız head parçasında gelir; sunucu eskiyse ya da açık kayıt yoksa alan hiç yoktur, boş kalır.
+     */
+    var tekRafJson: String
+        get() = sp.getString("tekRafJson", "") ?: ""
+        set(v) = sp.edit().putString("tekRafJson", v).apply()
+
+    /**
+     * Bu cihazda "tekilleştirilemiyor" denen ürünler: sunucu bildirimi işleyip başlıktan düşürene dek uyarı susar. Başlıkta artık
+     * olmayan kimlikler `applyMaster`ta atılır (sunucu işledi ya da yönetici kaydı sildi); yönetici yeniden açarsa uyarı döner.
+     */
+    var tekRafAtlanan: Set<String>
+        get() = sp.getStringSet("tekRafAtlanan", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("tekRafAtlanan", v.toSet()).apply()
+
+    /**
      * Rafa Kaldır'ın belgeye bağlı olmadığı depolar (Ortaş: 108 Toybelen): belgede olmayan ürün de okutulur (belgesiz kalkar),
      * belge seçmeden kaldırmada Vega stoku sınırı uygulanmaz. Ana veriyle gelir; sunucu eskiyse boş (eski davranış).
      */
@@ -103,12 +129,34 @@ class Prefs(context: Context) {
         get() = (sp.getStringSet("freePutAwayDepots", emptySet()) ?: emptySet()).mapNotNull { it.toIntOrNull() }.toSet()
         set(v) = sp.edit().putStringSet("freePutAwayDepots", v.map { it.toString() }.toSet()).apply()
 
+    /**
+     * Terminal kolaylıkları (v3, yöneticide Ayarlar › Terminal kolaylıkları). Ana veride `terminal` nesnesiyle gelir;
+     * alan yoksa (eski sunucu) hepsi açık: son raflar (B1), ekran çerçevesi (B3), boşluk/tire yok sayan kod (B5).
+     */
+    var optRecentShelves: Boolean
+        get() = sp.getBoolean("optRecentShelves", true)
+        set(v) = sp.edit().putBoolean("optRecentShelves", v).apply()
+    var optScanFlash: Boolean
+        get() = sp.getBoolean("optScanFlash", true)
+        set(v) = sp.edit().putBoolean("optScanFlash", v).apply()
+    var optLooseCode: Boolean
+        get() = sp.getBoolean("optLooseCode", true)
+        set(v) = sp.edit().putBoolean("optLooseCode", v).apply()
+
     /** Ana veriyle gelen depo adı ve uygulama sürümü bilgisini saklar. */
     fun applyMaster(json: JSONObject) {
+        val term = json.optJSONObject("terminal")
+        optRecentShelves = term?.optBoolean("recentShelves", true) ?: true
+        optScanFlash = term?.optBoolean("scanFlash", true) ?: true
+        optLooseCode = term?.optBoolean("looseCode", true) ?: true
         val special = json.optJSONArray("specialShelves")
         specialShelves = (0 until (special?.length() ?: 0)).map { special!!.getString(it).trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
         val free = json.optJSONArray("freePutAwayDepots")
         freePutAwayDepots = (0 until (free?.length() ?: 0)).map { free!!.optInt(it) }.filter { it > 0 }.toSet()
+        val tekRaf = json.optJSONObject("tekRaf")
+        tekRafJson = tekRaf?.toString() ?: ""
+        val tekRafIds = tekRaf?.optJSONArray("products")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+        tekRafAtlanan = tekRafAtlanan.intersect(tekRafIds)
         // Yalnız head parçasında gelir; sunucu bilmiyorsa (eski) alan hiç yoktur.
         val tr = json.optJSONObject("transfer")
         transferJson = tr?.toString() ?: ""
@@ -118,6 +166,7 @@ class Prefs(context: Context) {
             for (i in 0 until (inc?.length() ?: 0)) ids += inc!!.getJSONObject(i).getString("id")
             transferClosed = transferClosed.filter { it in ids }.toSet()
         } else transferClosed = emptySet()
+        ordersJson = json.optJSONObject("orders")?.toString() ?: ""
         json.optString("warehouse").takeIf { it.isNotBlank() }?.let { warehouse = it }
         val app = json.optJSONObject("app")
         if (app != null) {

@@ -12,6 +12,9 @@ const MILAT = '2026-10-31';
 
 const DEFAULTS = {
   port: 5480,
+  // Veri kaynağı bağdaştırıcısı (kaynak/): hangi ERP/ön muhasebe yazılımından veri alınır ve ona yazılır. Bu sürümde yalnız 'vega';
+  // 'arcteknik' sonraki sürümde eklenecek. Kurulum sihirbazı ilk açılışta seçer.
+  kaynak: { tur: 'vega' },
   vega: {
     server: 'localhost',
     port: '',
@@ -56,6 +59,13 @@ const DEFAULTS = {
   // Özel raflar (Ortaş: "SIPARIS SATIS"): fiziksel raf değildir. Mal kabulden doğrudan sipariş hazırlığına giden mal bu barkodla
   // "rafa kaldırıldı" sayılır (rafa bekleyen düşer); rafta stok tutulmaz, ürüne raf adresi verilmez, Vega'ya bir şey yazılmaz.
   ozelRaflar: ['SIPARIS SATIS'],
+  // v3 terminal kolaylıkları (Ayarlar › Terminal kolaylıkları); hepsi açık gelir. sonRaflar: son kullanılan 2 raf düğme
+  // olarak (B1); cerceve: okutmada ekran kenarı yeşil/kırmızı yanar (B3); kodGevsek: ürün kodunda boşluk, tire, nokta yok sayılır (B5).
+  terminal: { sonRaflar: true, cerceve: true, kodGevsek: true },
+  // v3 sipariş hazırlama (Ayarlar › Sipariş hazırlama): hangi açık satış siparişleri okunur. onekler: belge no önekleri (boş =
+  // hepsi; Ortaş BYS-); gun: son kaç günün siparişi; kismiDahil: kısmen sevk edilmiş (Vega CONVERTED=1) siparişin kalanı da gelsin.
+  // Sipariş hazırlama 3.0.0'da kapalı gelir; yönetici Ayarlar › Sipariş hazırlama'dan açar.
+  siparis: { aktif: false, onekler: ['BYS-'], gun: 30, kismiDahil: false },
   // Rafa Kaldır'ın belgeye bağlı olmadığı depolar (Ortaş: 108 Toybelen; Batuhan isteği, 2026-11-20). Bu depolarda terminal
   // belgede olmayan ürünü de okutur (belgesiz kalkar) ve belge seçmeden kaldırmada Vega stoku sınırı uygulamaz (yalnız uyarır).
   // Toybelen'de Vega stoku tutulamıyor, rafçı yok; eldeki mal "sağdan soldan" rafa konuyor. Bedeli: sayımda rafta fazlalık çıkabilir.

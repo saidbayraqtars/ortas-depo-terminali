@@ -241,11 +241,24 @@ class Feedback(context: Context) {
         }
     }
 
-    fun ok() = play {
+    /** B3: ekran çerçevesi için (true = hata). Ana iş parçacığında çağrılır; AppVm bağlar. */
+    @Volatile var onFlash: ((Boolean) -> Unit)? = null
+
+    fun ok() {
+        onFlash?.invoke(false)
+        okSound()
+    }
+
+    private fun okSound() = play {
         tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
     }
 
-    fun error() = play {
+    fun error() {
+        onFlash?.invoke(true)
+        errorSound()
+    }
+
+    private fun errorSound() = play {
         tone?.startTone(ToneGenerator.TONE_SUP_ERROR, 300)
         if (Build.VERSION.SDK_INT >= 26) vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 120, 80, 120), -1))
     }

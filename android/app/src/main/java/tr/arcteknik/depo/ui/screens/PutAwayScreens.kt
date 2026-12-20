@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,6 +40,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import tr.arcteknik.depo.data.DraftData
 import tr.arcteknik.depo.data.DraftKind
 import tr.arcteknik.depo.data.Fuzzy
@@ -49,6 +53,12 @@ import tr.arcteknik.depo.data.ReceiptLine
 import tr.arcteknik.depo.data.Repo.Companion.fmt
 import tr.arcteknik.depo.data.TransferLine
 import tr.arcteknik.depo.ui.AppVm
+import tr.arcteknik.depo.ui.ActionRow
+import tr.arcteknik.depo.ui.LastScan
+import tr.arcteknik.depo.ui.LastScanBar
+import tr.arcteknik.depo.ui.ShelfCard
+import tr.arcteknik.depo.ui.ShelfChips
+import tr.arcteknik.depo.ui.StepTabs
 import tr.arcteknik.depo.ui.BasketBox
 import tr.arcteknik.depo.ui.BasketLink
 import tr.arcteknik.depo.ui.BasketRow
@@ -138,6 +148,7 @@ fun ReceiptListScreen(vm: AppVm, online: Boolean, version: Int) {
             onTextChange = { typed = it },
         )
         MessageBar(vm.message?.first, vm.message?.second == true)
+        SingleShelfBanner(vm, version)
         if (query.isNotBlank() && typed.isBlank()) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.InfoBg).clickable { query = "" }.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -179,11 +190,11 @@ fun ReceiptListScreen(vm: AppVm, online: Boolean, version: Int) {
                     } else {
                         val ratio = if (r.lineCount == 0) 0f else r.doneLines.toFloat() / r.lineCount
                         Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(C.LineSoft)) {
-                            Box(Modifier.fillMaxWidth(ratio).height(8.dp).background(C.Ok))
+                            Box(Modifier.fillMaxWidth(ratio).height(8.dp).background(C.Accent))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("${r.doneLines} / ${r.lineCount} kalem rafta", fontSize = 13.sp, color = C.Text2)
-                            if (r.lineCount > r.doneLines) Text("${r.lineCount - r.doneLines} bekliyor", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Warn)
+                            if (r.lineCount > r.doneLines) Text("${r.lineCount - r.doneLines} bekliyor", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Coral)
                         }
                     }
                 }
@@ -257,10 +268,13 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
         vm.repo.saveDraft(DraftKind.PUTAWAY, receiptId, DraftData(cart.map { TransferLine(it.productId, it.qty, it.shelf) }, shelf = shelf.orEmpty()), vm.userName)
     }
     var tick by remember { mutableStateOf(0) }
+    var last by remember { mutableStateOf<LastScan?>(null) }
     // 0 okunanlar (en son okutulan üstte), 1 belgede kalanlar.
     var tab by remember { mutableStateOf(0) }
     var confirm by remember { mutableStateOf(false) }
     var leaveAsk by remember { mutableStateOf(false) }
+    // "Tek rafa düşürülecek" ürün okutuldu: raflarıyla bir pencere açılır; çalışan tekilleştiremiyorsa buradan bildirir.
+    var singleAsk by remember { mutableStateOf<Pair<Product, List<tr.arcteknik.depo.data.Db.SingleShelfRow>>?>(null) }
     // Belge depo bazlı: raflar ve öneri belgenin deposundan.
     // Ortak liste (BEK-<depo>) bütün bekleyenler bitince listeden kalkabilir; depo kimliği belge numarasındadır.
     val rd = receipt?.depot ?: receiptId.takeIf { it.startsWith("BEK-") }?.removePrefix("BEK-")?.toIntOrNull() ?: db.depot
@@ -322,10 +336,15 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
         val suggested = suggestedShelf(vm, p.id, rd)
         val target = shelf ?: suggested ?: return vm.error("${p.name}: önce rafı okutun (kayıtlı rafı yok)")
         val firstOnShelf = cart.cartQty(p.id, target) <= 1e-9
+        // Tek rafa düşürülecek ürün (yönetici listesi): ürün ilk okutulduğunda raflarıyla uyarılır, her +1'de yinelenmez.
+        val single = if (cart.cartQty(p.id) <= 1e-9) db.singleShelfRows(p.id, rd) else null
         val n = cart.bump(p.id, target)
         tick++
+        last = LastScan(tick, p.name, p.id, target)
         showRestored = false
         val total = cart.cartQty(p.id)
+        // Pencere öteki uyarıdan (belgeden fazla, başka raf) bağımsız açılır; o uyarılar bandda yine görünür.
+        if (single != null) singleAsk = p to single
         when {
             // Belgede kalandan fazlası da okutulur (mal fiziken rafa konur); uyarı verilir. Belgesiz depoda uyarı yok.
             !freeDepot && total - remaining(p.id) > 1e-9 -> vm.error("${p.name}: belgede ${fmt(remaining(p.id))} kalmıştı, ${fmt(total)} okutuldu")
@@ -343,6 +362,7 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
         val s = code.trim().uppercase()
         if (db.putAwayShelfExists(s, rd)) {
             shelf = s
+            vm.noteShelf(s, rd)
             vm.ok(if (db.isSpecialShelf(s)) "Raf $s · doğrudan siparişe" else "Raf $s")
             return true
         }
@@ -354,27 +374,34 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
     }
 
     val over = if (freeDepot) emptyList() else lines.map { it.product.id }.distinct().filter { cart.cartQty(it) - remaining(it) > 1e-9 }
+    fun finish() {
+        if (over.isEmpty()) {
+            val left = commit()
+            vm.saved(if (left == 0) "Belge tamamlandı" else "Rafa kaldırıldı · $left kalem kaldı")
+            if (left == 0) vm.back()
+        } else confirm = true
+    }
     BackHandler(enabled = cart.isNotEmpty()) { leaveAsk = true }
     Screen(
-        receipt?.docNo ?: "Belge", sub = receipt?.let { listOf(it.depotName.takeIf { n -> n.isNotBlank() && db.depots().size > 1 }, it.supplier, "${it.doneLines} / ${it.lineCount}").filterNotNull().joinToString(" · ") },
-        online = online, onBack = { if (cart.isNotEmpty()) leaveAsk = true else vm.back() }, monoTitle = true, scroll = false,
-        footer = if (cart.isNotEmpty()) ({
-            PrimaryButton("Rafa kaldır · ${cart.size} kalem", {
-                if (over.isEmpty()) {
-                    val left = commit()
-                    vm.saved(if (left == 0) "Belge tamamlandı" else "Rafa kaldırıldı · $left kalem kaldı")
-                    if (left == 0) vm.back()
-                } else confirm = true
-            })
-        }) else null,
+        "Rafa Kaldır",
+        sub = receipt?.let { listOfNotNull(it.docNo, it.depotName.takeIf { n -> n.isNotBlank() && db.depots().size > 1 }, it.supplier.ifBlank { null }, "${it.doneLines} / ${it.lineCount}").joinToString(" · ") } ?: receiptId,
+        online = online, onBack = { if (cart.isNotEmpty()) leaveAsk = true else vm.back() }, scroll = false,
+        footer = {
+            // Yarım bırak: sepet zaten cihazda saklı (DraftSaver), çıkmak yeter.
+            ActionRow(
+                if (cart.isEmpty()) "Geri" else "Yarım bırak", { vm.back() },
+                "Rafa kaldır (${fmt(cart.sumOf { it.qty })})", ::finish, primaryEnabled = cart.isNotEmpty(),
+            )
+        },
     ) {
         DocUnlockedNotice(vm)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Hızlı özel raf (SIPARIS SATIS): en üstte küçük düğme; dokunmak etiketi okutmakla aynıdır, sonra ürünler okutulur, "Rafa kaldır" işler.
-            SpecialShelfChips(db.specialShelves.sorted(), shelf) { onShelf(it) }
+            // Hızlı raflar: SIPARIS SATIS (dokunmak etiketi okutmakla aynı) ve bu oturumda okutulan son raflar (B1).
+            ShelfChips(db.specialShelves.sorted(), vm.recentShelves(rd), shelf, { onShelf(it) })
+            shelf?.let { ShelfCard(if (db.isSpecialShelf(it)) "Özel raf · doğrudan siparişe" else "Raf", it, { shelf = null }) }
             ProductScanField(
-                vm, "Ürün okutun",
-                if (shelf == null) "Önce raf okutun" else "Raf $shelf · ${fmt(cart.sumOf { it.qty })} adet",
+                vm, if (shelf == null) "Raf okutun" else "Ürün okutun",
+                if (shelf == null) "Önce raf okutun" else "Ürünleri peş peşe okutun",
                 ::onProduct, onOther = ::onShelf, showSearchLink = false,
             )
             MessageBar(vm.message?.takeIf { it.second }?.first, true)
@@ -386,10 +413,11 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
                     val tot = cart.cartQty(c.productId)
                     BasketRow(
                         key = c.productId + "|" + c.shelf, name = p?.name ?: c.productId,
-                        detail = listOfNotNull(p?.code, "→ ${c.shelf}", "belgede ${fmt(rem)}").joinToString(" · "),
+                        detail = listOfNotNull(p?.code, if (c.shelf != shelf) "→ ${c.shelf}" else null, "belgede ${fmt(rem)}").joinToString(" · "),
                         count = fmt(c.qty), countColor = if (!freeDepot && tot - rem > 1e-9) C.Err else C.Ink,
-                        highlight = if (c === cart.last()) C.AccentBg else Color.Transparent,
+                        highlight = if (c === cart.last()) C.CoralBg else Color.Transparent,
                         onUndo = { cart.undo(c.productId, c.shelf) },
+                        onPlus = { cart.bump(c.productId, c.shelf); tick++ },
                     )
                 }
             } else {
@@ -404,9 +432,6 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
                 rows, scrollKey = tick * 4 + tab,
                 emptyHint = if (tab == 0) "Raf okutun, sonra ürünleri peş peşe okutun; okutulanlar burada listelenir." else "Belgede rafa kaldırılacak kalem kalmadı.",
                 modifier = Modifier.weight(1f),
-                tail = if (cart.isNotEmpty()) ({
-                    Hint("Yarım bırakmak için geri dönün: okutulanlar saklanır, belgeye dönünce kaldığınız yerden devam edersiniz.", Modifier.padding(vertical = 8.dp))
-                }) else null,
             ) {
                 if (showRestored && restored != null && cart.isNotEmpty()) {
                     Text(
@@ -414,19 +439,33 @@ fun PutAwayScreen(vm: AppVm, online: Boolean, version: Int, receiptId: String) {
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(end = 6.dp, bottom = 6.dp),
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Caption(shelf ?: "Raf yok", Modifier.weight(1f))
-                    if (shelf != null) BasketLink("Raf ✕") { shelf = null }
+                Row(Modifier.padding(end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(C.LineSoft).padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Segment("Okunan ${cart.map { it.productId }.distinct().size}", tab == 0, Modifier.weight(1f)) { tab = 0 }
+                        Segment("Kalan ${missing.size}", tab == 1, Modifier.weight(1f)) { tab = 1 }
+                    }
                     if (cart.isNotEmpty()) BasketLink("Sıfırla", C.Err) { cart.clear(); showRestored = false }
                 }
-                Row(Modifier.padding(end = 6.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Segment("Okunan ${cart.map { it.productId }.distinct().size}", tab == 0, Modifier.weight(1f)) { tab = 0 }
-                    Segment("Kalan ${missing.size}", tab == 1, Modifier.weight(1f)) { tab = 1 }
-                }
             }
+            // Son okutmayı geri al (B2): satırı arayıp − basmaya gerek kalmaz.
+            LastScanBar(last) { cart.undo(it.productId, it.shelf); tick++ }
         }
     }
 
+    singleAsk?.let { (p, rows) ->
+        SingleShelfDialog(
+            p.name, rows, p.unit,
+            onClose = { singleAsk = null },
+            onSkip = { reason ->
+                vm.repo.skipSingleShelf(p, reason, vm.userName, rd)
+                singleAsk = null
+                vm.ok("${p.name}: tekilleştirilemiyor olarak bildirildi")
+            },
+        )
+    }
     if (leaveAsk) {
         LeaveDocDialog(
             title = "Belgeyi yarım mı bırakıyorsunuz?",
@@ -485,6 +524,9 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
     val free = remember(version) { db.unshelved(productId, d) }
     val onShelves = remember(version) { db.shelvedTotal(productId, d) }
     val elsewhere = remember(version) { db.pendingElsewhere(productId, d) }
+    // Yönetici "tek rafa düşürülecek" dediyse ve ürünün hâlâ birden fazla raf adresi varsa uyarı.
+    val single = remember(version) { db.singleShelfRows(productId, d) }
+    var skipAsk by remember { mutableStateOf(false) }
     // Belgeye bağlı olmayan depo (Ortaş: Toybelen): Vega stoku tutulamıyor, kayıtsız mal da rafa konuyor; sınır yok, yalnız uyarı.
     val freeDepot = db.isFreePutAway(d)
     val limit = pending + free
@@ -519,6 +561,7 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
             conflict = suggested to s
         } else {
             shelf = s
+            vm.noteShelf(s, d)
             vm.ok("Raf $s")
         }
     }
@@ -563,6 +606,17 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
                 Num("Rafta", fmt(onShelves), modifier = Modifier.weight(1f))
             }
         }
+        single?.let { SingleShelfNotice(it, product.unit) { skipAsk = true } }
+        if (skipAsk && product != null) {
+            SingleShelfReasonDialog(
+                onClose = { skipAsk = false },
+                onReason = { reason ->
+                    vm.repo.skipSingleShelf(product, reason, vm.userName, d)
+                    skipAsk = false
+                    vm.ok("${product.name}: tekilleştirilemiyor olarak bildirildi")
+                },
+            )
+        }
         if (available <= 0) {
             Notice(
                 "Bu depoda rafa kaldırılacak stok yok: Vega stoku (${fmt(product.vegaStock)}) raflardakinden fazla değil ve açık belge yok. " +
@@ -583,7 +637,7 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
             QtyDoneRow(qty, product.unit) { qtyDone = false; shelf = null }
             if (shelf == null) {
                 // Mal doğrudan siparişe gidiyorsa: küçük düğme etiketi okutmakla aynıdır (adres verilmez, stok tutulmaz).
-                SpecialShelfChips(db.specialShelves.sorted(), null) { onShelf(it) }
+                ShelfChips(db.specialShelves.sorted(), vm.recentShelves(d), null, { onShelf(it) })
                 ScanField("Raf okutun", (suggested?.let { "Önerilen raf: $it" } ?: if (removed.isEmpty()) "Ürün henüz hiçbir rafta yok" else "Raf adresi silindi, öneri yok") + " · ürünü tekrar okutunca +1", true, vm.repo.prefs.cameraButton, { onShelf(it) }, onTextChange = { typed = it })
                 MessageBar(vm.message?.first, vm.message?.second == true)
                 ShelfChoices(vm, productId, d, typed, { onShelf(it) }) { removed = removed + it }
@@ -598,27 +652,171 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
     }
 }
 
+/** "Tekilleştirilemiyor" nedenleri: terminalde yazı yazmak zor, çalışan listeden seçer. Metin sunucuya ve yönetici ekranına aynen gider. */
+private val SINGLE_SHELF_REASONS = listOf(
+    "Tek rafa sığmıyor",
+    "Ürün iki ayrı yerde kullanılıyor",
+    "Raf adresi yanlış, yönetici baksın",
+    "Başka neden",
+)
+
 /**
- * Özel raf (SIPARIS SATIS) için küçük hızlı düğme. Dokunmak etiketi okutmakla aynıdır; okutma alanının üstünde durur, böylece
- * etiketi taşımayan ya da elle yazmak istemeyen çalışan tek dokunuşla seçer. Seçiliyken koyu görünür. Odak almaz:
- * okuyucunun Enter'ı düğmeye basmasın.
+ * "Tek rafa düşürülecek" uyarısı: ürünün birden fazla raf adresi var, mal tek rafta toplanacak. Raflar adetleriyle sıralanır;
+ * hangisinde toplanacağına çalışan karar verir (program raf seçmez). Tek rafa indirilemiyorsa [onSkip] ile bildirilir.
  */
 @Composable
-private fun SpecialShelfChips(codes: List<String>, active: String?, onPick: (String) -> Unit) {
-    if (codes.isEmpty()) return
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        codes.forEach { code ->
-            val on = active == code
-            val shape = RoundedCornerShape(18.dp)
-            Box(
-                Modifier.height(36.dp).clip(shape).background(if (on) C.Bar else C.Surface).border(1.5.dp, C.Bar, shape)
-                    .focusProperties { canFocus = false }.clickable { if (!on) onPick(code) }.padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
+private fun SingleShelfNotice(rows: List<tr.arcteknik.depo.data.Db.SingleShelfRow>, unit: String, onSkip: () -> Unit) {
+    Notice(
+        "Bu ürünün ${rows.size} rafı var. Tek rafta toplayın; hangi rafın kalacağına siz karar verin.\n" +
+            rows.joinToString("\n") { "${it.shelf} · ${fmt(it.qty)} ${unit.lowercase()}${if (it.address) "" else " · adresi yok"}" },
+        Tone.Warn, title = "Tek rafa düşürülecek", icon = Ic.Warning,
+    )
+    SecondaryButton("Tekilleştirilemiyor", onSkip, Modifier.fillMaxWidth().focusProperties { canFocus = false })
+}
+
+/**
+ * "N ürün tek rafa düşürülecek" bandı (ana ekran ve Rafa Kaldır listesi): dokununca ürün listesi açılır.
+ * Liste yoksa (yönetici bir şey yüklememişse) ya da çalışılan depoda açık ürün kalmadıysa görünmez.
+ */
+@Composable
+fun SingleShelfBanner(vm: AppVm, version: Int) {
+    if (!vm.can(Perm.PUTAWAY)) return
+    val db = vm.repo.db
+    // Sayı arka planda hesaplanır: her "değişti" bildiriminde (okutma, eşitleme) ana iş parçacığı beklemesin. Arka arkaya gelen
+    // bildirimler 300 ms içinde birleşir; hesap bitene dek son bilinen sayı gösterilir.
+    val count by produceState(db.singleShelfLastCount, version, db.depot) {
+        delay(300)
+        value = withContext(Dispatchers.IO) { runCatching { db.singleShelfCount() }.getOrDefault(value) }
+    }
+    if (count <= 0) return
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.WarnBg).border(1.5.dp, C.Warn, RoundedCornerShape(10.dp))
+            .clickable { vm.go(Route.SingleShelfList) }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Ic.Warning, null, tint = C.Warn, modifier = Modifier.size(24.dp))
+        Column(Modifier.weight(1f)) {
+            Text("$count ürün tek rafa düşürülecek", color = C.WarnText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("Birden fazla rafı olan ürünler · listeyi görmek için dokunun", color = C.WarnText, fontSize = 12.sp)
+        }
+    }
+}
+
+/** Tek rafa düşürülecek ürünlerin listesi: ad, kod ve raflar adetleriyle; karta dokununca Rafa Kaldır ürün ekranı açılır. */
+@Composable
+fun SingleShelfListScreen(vm: AppVm, online: Boolean, version: Int) {
+    val db = vm.repo.db
+    var typed by remember { mutableStateOf("") }
+    var scanned by remember { mutableStateOf<Product?>(null) }
+    // Liste arka planda okunur (yüzlerce ürün); ilk açılışta null: "yükleniyor".
+    val loaded by produceState<List<Pair<Product, List<tr.arcteknik.depo.data.Db.SingleShelfRow>>>?>(null, version, db.depot) {
+        if (value != null) delay(300)
+        value = withContext(Dispatchers.IO) { runCatching { db.singleShelfOverview() }.getOrDefault(value ?: emptyList()) }
+    }
+    val all = loaded.orEmpty()
+    val text = typed.trim()
+    val rows = remember(all, text, scanned) {
+        when {
+            scanned != null -> all.filter { it.first.id == scanned!!.id }
+            text.isEmpty() -> all
+            else -> all.filter { (p, r) -> p.code.contains(text, true) || p.name.contains(text, true) || r.any { it.shelf.contains(text, true) } }
+        }
+    }
+    Screen("Tek rafa düşürülecek", sub = "${db.depotName(db.depot)} · ${loaded?.size ?: "…"} ürün", online = online, onBack = { vm.back() }, scroll = false) {
+        ProductScanField(
+            vm, "Ürün okutun ya da arayın", "Ürün adı, kodu ya da raf yazarak süzülür",
+            onProduct = { scanned = it; typed = ""; vm.feedback.ok() },
+            onTextChange = { typed = it; scanned = null },
+            showSearchLink = false, expects = "ürün",
+        )
+        MessageBar(vm.message?.first, vm.message?.second == true)
+        scanned?.let { p ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.InfoBg).clickable { scanned = null }.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(if (on) "$code · seçili" else code, color = if (on) Color.White else C.Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                Text(
+                    if (rows.isEmpty()) "${p.code}: listede değil ya da tek rafa indi" else p.code,
+                    Modifier.weight(1f), color = C.InfoText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                )
+                Text("Temizle", color = C.Info, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
+        if (loaded == null) {
+            Hint("Liste hazırlanıyor…")
+            return@Screen
+        }
+        if (all.isEmpty()) {
+            Notice("Tek rafa düşürülecek ürün kalmadı. Yönetici yeni liste yüklediğinde burada görünür.", Tone.Ok, icon = Ic.Inbox)
+            return@Screen
+        }
+        Hint("Hangi rafın kalacağına siz karar verin. Olmuyorsa ürünü açıp \"Tekilleştirilemiyor\" deyin.")
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(rows, key = { it.first.id }) { (p, r) ->
+                Card(onClick = { vm.go(Route.PutAwayProduct(p.id)) }) {
+                    Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    MonoText(p.code, size = 13, color = C.Muted)
+                    SingleShelfList(r, p.unit)
+                }
             }
         }
     }
+}
+
+@Composable
+private fun SingleShelfList(rows: List<tr.arcteknik.depo.data.Db.SingleShelfRow>, unit: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        rows.forEach { r ->
+            Text(
+                "${r.shelf} · ${fmt(r.qty)} ${unit.lowercase()}${if (r.address) "" else " · adresi yok"}",
+                fontSize = 14.sp, fontWeight = FontWeight.Medium, color = C.WarnText,
+            )
+        }
+    }
+}
+
+/** Belge okuturken ürün "tek rafa düşürülecek" listesindeyse açılan pencere: raflar, "Tamam" ve "Tekilleştirilemiyor". */
+@Composable
+private fun SingleShelfDialog(
+    name: String, rows: List<tr.arcteknik.depo.data.Db.SingleShelfRow>, unit: String,
+    onClose: () -> Unit, onSkip: (String) -> Unit,
+) {
+    var reasons by remember { mutableStateOf(false) }
+    if (reasons) {
+        SingleShelfReasonDialog(onClose = { reasons = false }, onReason = onSkip)
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Tek rafa düşürülecek", fontWeight = FontWeight.Bold, color = C.WarnText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Bu ürünün ${rows.size} rafı var. Tek rafta toplayın; hangi rafın kalacağına siz karar verin.", fontSize = 14.sp)
+                SingleShelfList(rows, unit)
+            }
+        },
+        confirmButton = { TextButton(onClose, Modifier.focusProperties { canFocus = false }) { Text("Tamam", fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton({ reasons = true }, Modifier.focusProperties { canFocus = false }) { Text("Tekilleştirilemiyor") } },
+    )
+}
+
+/** Tekilleştirilemiyor nedeni seçilir; seçim sunucuya bildirilir ve uyarı susar. */
+@Composable
+private fun SingleShelfReasonDialog(onClose: () -> Unit, onReason: (String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Neden tekilleştirilemiyor?", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SINGLE_SHELF_REASONS.forEach { r -> SecondaryButton(r, { onReason(r) }, Modifier.fillMaxWidth().focusProperties { canFocus = false }) }
+                Hint("Yönetici nedeni görür; ürünün uyarısı bu cihazda kalkar.")
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClose, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç") } },
+    )
 }
 
 /**
@@ -792,12 +990,12 @@ private fun ShelfBox(label: String, code: String, warn: Boolean, modifier: Modif
 @Composable
 fun Step(text: String, done: Boolean, current: Boolean, modifier: Modifier) {
     val bg = when {
-        current -> C.Bar
+        current -> C.Accent
         done -> C.OkBg
         else -> C.LineSoft
     }
     val fg = when {
-        current -> C.Accent
+        current -> Color.White
         done -> C.OkText
         else -> C.Muted
     }

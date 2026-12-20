@@ -54,8 +54,26 @@
     ]}
   ],
   "counts": [
-    {"id": "C7", "no": "SAY-0007", "title": "Koridor A", "blind": true}
+    {"id": "C7", "no": "SAY-0007", "title": "Koridor A", "blind": true},
+    {"id": "C8", "no": "SAY-0008", "title": "Zincir", "blind": true, "shelfless": true},
+    {"id": "C9", "no": "SAY-0009", "title": "Ürün bazlı", "blind": false, "products": ["P1", "P2"]}
   ],
+  "orders": {"on": true, "list": [
+    {"id": 9001, "no": "BYS-000412", "customer": "Yıldız Oto Servis", "date": 1797465600000, "depot": 0, "status": "bekliyor", "picker": "", "lines": [
+      {"line": 1, "productId": "P1", "name": "Yağ filtresi", "code": "YF-1042", "unit": "Adet", "qty": 4, "picked": 0},
+      {"line": 2, "productId": "P4", "name": "Fren balatası ön takım", "code": "FB-2210", "unit": "Takım", "qty": 2, "picked": 0},
+      {"line": 3, "productId": "P6", "name": "Buji iridyum", "code": "BJ-1450", "unit": "Adet", "qty": 8, "picked": 0},
+      {"line": 4, "productId": "P3", "name": "Polen filtresi", "code": "PF-0207", "unit": "Adet", "qty": 2, "picked": 0}
+    ]},
+    {"id": 9002, "no": "BYS-000415", "customer": "Karadeniz Yedek Parça", "date": 1797638400000, "depot": 0, "status": "bekliyor", "picker": "", "note": "Akşam kargoya yetişsin", "lines": [
+      {"line": 1, "productId": "P8", "name": "Motor yağı 5W-30 4 L", "code": "MY-5W30", "unit": "Adet", "qty": 6, "picked": 0},
+      {"line": 2, "productId": "P2", "name": "Hava filtresi", "code": "HF-0310", "unit": "Adet", "qty": 3, "picked": 0}
+    ]},
+    {"id": 9003, "no": "BYS-000409", "customer": "Bafra Motor", "date": 1797292800000, "depot": 0, "status": "hazirlaniyor", "picker": "depo", "lines": [
+      {"line": 1, "productId": "P9", "name": "Amortisör ön sağ", "code": "AM-3301", "unit": "Adet", "qty": 2, "picked": 1},
+      {"line": 2, "productId": "P11", "name": "Fren diski ön", "code": "FD-0120", "unit": "Adet", "qty": 2, "picked": 0}
+    ]}
+  ]},
   "users": [
     {"username": "ismail", "name": "İsmail", "demoPin": "1234"},
     {"username": "depo", "name": "Depo Personeli", "demoPin": "1234"}

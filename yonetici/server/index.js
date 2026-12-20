@@ -14,7 +14,7 @@ const QRCode = require('qrcode');
 const config = require('./config');
 const db = require('./db');
 const log = require('./log');
-const vega = require('./vega');
+const veriKaynagi = require('./kaynak');
 const depo = require('./depo');
 const apk = require('./apk');
 const etiket = require('./etiket');
@@ -23,9 +23,11 @@ const rapor = require('./rapor');
 const calisan = require('./calisan');
 const kapsam = require('./kapsam');
 const transfer = require('./transfer');
+const siparis = require('./siparis');
 const kilit = require('./kilit');
 const yetki = require('./yetki');
 const bekleme = require('./bekleme');
+const tekraf = require('./tekraf');
 
 const SURUM = require('../package.json').version;
 let yedekYedekKlasor = null; // ayardaki klasör kullanılamazsa
@@ -427,12 +429,14 @@ function yoneticiApi() {
         surum: SURUM,
         degisiklik: depo.surum(),
         port: cfg.port,
+        kaynak: veriKaynagi.bilgi(cfg),
+        siparisAcik: siparis.acikMi(cfg),
         kabulGun: Number(cfg.kabul?.gun) || 0,
         kabulBaslangic: config.kabulBaslangic(cfg),
         adresler: adresler(),
         vega: {
           ...depo.vegaDurum,
-          hazir: vega.hazirMi(cfg.vega),
+          hazir: veriKaynagi.hazirMi(cfg.vega),
           firma: g?.firma,
           donem: g?.donem,
           depoAd: depo.depoAdi(depo.varsayilanDepo()),
@@ -446,10 +450,15 @@ function yoneticiApi() {
           rafUrun: db.get('SELECT COUNT(DISTINCT product_id) AS n FROM location WHERE qty>0').n,
           bekleyenUrun: bek.urun,
           bekleyenAdet: bek.adet,
+          tekRaf: tekraf.terminalGorunumu()?.products.length || 0,
           acikSayim: db.get("SELECT COUNT(*) AS n FROM count_session WHERE status='OPEN'").n,
           onayBekleyen: db.get("SELECT COUNT(*) AS n FROM count_session WHERE status='CLOSED'").n,
           kullanici: db.get('SELECT COUNT(*) AS n FROM app_user WHERE active=1').n,
           hataliIslem: db.get('SELECT COUNT(*) AS n FROM op WHERE ok=0 AND received_at >= ?', bugun.getTime()).n,
+          siparisBekleyen: db.get("SELECT COUNT(*) AS n FROM siparis WHERE durum='bekliyor'").n,
+          siparisHazirlanan: db.get("SELECT COUNT(*) AS n FROM siparis WHERE durum='hazirlaniyor'").n,
+          siparisHazir: db.get("SELECT COUNT(*) AS n FROM siparis WHERE durum='hazir'").n,
+          rafUyari: db.get('SELECT COUNT(*) AS n FROM raf_uyari WHERE cozum_at IS NULL').n,
           transferDikkat: db.get("SELECT (SELECT COUNT(*) FROM transfer_fark WHERE durum='ACIK') + (SELECT COUNT(*) FROM transfer WHERE durum='HATA') + (SELECT COUNT(*) FROM transfer_fazla WHERE durum='BEKLIYOR') AS n").n,
         },
         bugun: islem,
@@ -466,13 +475,19 @@ function yoneticiApi() {
   );
 
   // Ayarlar
-  r.get('/ayarlar', (req, res) => res.json({ ...config.publicView(), dosyalar: { veri: db.file(), yedek: yedekKlasoru(), gunluk: log.klasor() } }));
+  r.get('/ayarlar', (req, res) => res.json({ ...config.publicView(), kaynakBilgi: veriKaynagi.bilgi(config.load()), dosyalar: { veri: db.file(), yedek: yedekKlasoru(), gunluk: log.klasor() } }));
   r.put(
     '/ayarlar',
     sar(async (req) => {
       const b = req.body || {};
       const cfg = config.load();
       const yeni = JSON.parse(JSON.stringify(cfg));
+      if (b.kaynak && 'tur' in b.kaynak) {
+        const t = String(b.kaynak.tur || '').trim().toLowerCase();
+        const engel = veriKaynagi.degisimEngeli(veriKaynagi.tur(cfg), t, db.kayitVar());
+        if (engel) throw Object.assign(new Error(engel), { status: veriKaynagi.tanimlilar().includes(t) ? 409 : 400 });
+        yeni.kaynak = { ...(yeni.kaynak || {}), tur: t };
+      }
       if (b.vega) {
         for (const k of ['server', 'port', 'database', 'user', 'firma', 'donem', 'depo']) if (k in b.vega) yeni.vega[k] = b.vega[k];
         if (Array.isArray(b.vega.depolar)) yeni.vega.depolar = b.vega.depolar.map(Number).filter(Number.isInteger);
@@ -530,6 +545,22 @@ function yoneticiApi() {
         }
         if (t.aktif && t.cift?.length === 2 && t.cift.includes(Number(t.yoldaDepo))) throw Object.assign(new Error('Yoldaki depo transfer yapılacak depolardan biri olamaz'), { status: 400 });
       }
+      if (b.siparis) {
+        const t = yeni.siparis || (yeni.siparis = {});
+        if ('aktif' in b.siparis) t.aktif = Boolean(b.siparis.aktif);
+        if ('kismiDahil' in b.siparis) t.kismiDahil = Boolean(b.siparis.kismiDahil);
+        if ('gun' in b.siparis) t.gun = Math.max(1, Math.min(365, Number(b.siparis.gun) || 30));
+        if ('onekler' in b.siparis) {
+          const l = (Array.isArray(b.siparis.onekler) ? b.siparis.onekler : String(b.siparis.onekler || '').split(','))
+            .map((x) => String(x).trim().toUpperCase()).filter(Boolean);
+          if (l.some((x) => x.length > 20)) throw Object.assign(new Error('Belge öneki en çok 20 karakter olabilir'), { status: 400 });
+          t.onekler = [...new Set(l)].slice(0, 20);
+        }
+      }
+      if (b.terminal) {
+        const t = yeni.terminal || (yeni.terminal = {});
+        for (const k of ['sonRaflar', 'cerceve', 'kodGevsek']) if (k in b.terminal) t[k] = Boolean(b.terminal[k]);
+      }
       if (b.urun) {
         if (['aktif', 'tum'].includes(b.urun.kapsam)) yeni.urun.kapsam = b.urun.kapsam;
         if (b.urun.gun) yeni.urun.gun = Math.max(1, Math.min(3650, Number(b.urun.gun) || 365));
@@ -569,10 +600,12 @@ function yoneticiApi() {
       config.save(yeni);
       log.bilgi('Ayarlar kaydedildi');
       depo.vegaZamanla();
-      const vegaDegisti = ['vega', 'kabul', 'rafAdresi', 'transfer'].some((k) => JSON.stringify(cfg[k]) !== JSON.stringify(yeni[k]));
+      const vegaDegisti = ['kaynak', 'vega', 'kabul', 'rafAdresi', 'transfer'].some((k) => JSON.stringify(cfg[k]) !== JSON.stringify(yeni[k]));
       if (vegaDegisti) await depo.vegaYenile('ayar');
       else depo.degisti();
-      return { ...config.publicView(), portDegisti: yeni.port !== cfg.port };
+      // Sipariş süzgeci değişti: liste hemen yeniden okunsun (Vega okumasını beklemeden).
+      if (!vegaDegisti && JSON.stringify(cfg.siparis) !== JSON.stringify(yeni.siparis)) siparis.yenile('ayar').catch(() => {});
+      return { ...config.publicView(), kaynakBilgi: veriKaynagi.bilgi(yeni), portDegisti: yeni.port !== cfg.port };
     }),
   );
 
@@ -584,14 +617,14 @@ function yoneticiApi() {
   };
   r.post('/vega/dene', sar(async (req) => {
     const v = vegaAyari(req.body);
-    await vega.dene(v);
-    return { ok: true, firmalar: await vega.firmalar(v) };
+    await veriKaynagi.dene(v);
+    return { ok: true, firmalar: await veriKaynagi.firmalar(v) };
   }));
-  r.post('/vega/firmalar', sar(async (req) => vega.firmalar(vegaAyari(req.body))));
-  r.post('/vega/donemler', sar(async (req) => vega.donemler(vegaAyari(req.body), Number(req.body.firma))));
-  r.post('/vega/depolar', sar(async (req) => vega.depolar(vegaAyari(req.body), Number(req.body.firma))));
+  r.post('/vega/firmalar', sar(async (req) => veriKaynagi.firmalar(vegaAyari(req.body))));
+  r.post('/vega/donemler', sar(async (req) => veriKaynagi.donemler(vegaAyari(req.body), Number(req.body.firma))));
+  r.post('/vega/depolar', sar(async (req) => veriKaynagi.depolar(vegaAyari(req.body), Number(req.body.firma))));
   r.post('/vega/yenile', sar(async () => depo.vegaYenile('elle')));
-  r.get('/vega/fis-varsayilan', sar(async () => vega.fisVarsayilanlari(config.load())));
+  r.get('/vega/fis-varsayilan', sar(async () => veriKaynagi.fisVarsayilanlari(config.load())));
 
   // Ürünler
   r.get('/urunler', sar((req) => depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', depo: depo.depoSuzgec(req.query.depo), limit: Math.min(2000, Number(req.query.limit) || 300) })));
@@ -690,6 +723,16 @@ function yoneticiApi() {
   }));
 
   // Depolar arası transfer (transfer.js)
+  // v3 sipariş hazırlama (siparis.js).
+  r.get('/siparisler', sar((req) => siparis.liste({ durum: String(req.query.durum || '') })));
+  r.post('/siparisler/yenile', sar(async () => siparis.yenile('elle')));
+  r.get('/siparis/:id', sar((req) => siparis.detay(req.params.id)));
+  r.post('/siparis/:id/eksikle-kapat', sar((req) => siparis.eksikKarar(req.params.id, 'kapat')));
+  r.post('/siparis/:id/beklet', sar((req) => siparis.eksikKarar(req.params.id, 'beklet')));
+  r.post('/siparis/:id/yeniden-ac', sar((req) => siparis.yenidenAc(req.params.id)));
+  r.post('/siparis/toplama/:id/geri-al', sar((req) => siparis.toplamaGeriAl(req.params.id)));
+  r.get('/raf-uyarilari', sar((req) => siparis.rafUyarilari(depo.depoSuzgec(req.query.depo))));
+  r.post('/raf-uyari/:id/coz', sar((req) => siparis.uyariCoz(req.params.id)));
   r.get('/transfer', sar(() => transfer.liste()));
   r.get('/transfer/takip', sar(() => transfer.takip()));
   r.post('/transfer/yenile', sar(async () => {
@@ -704,6 +747,13 @@ function yoneticiApi() {
   r.post('/transfer/:id/geri-al', sar(async (req) => ({ ok: true, ...(await transfer.geriAl(req.params.id, 'yönetici', req.body?.not)) })));
   // Yönetici: terminalden yapılan rafa kaldırmayı geri alır (raf stoku düşer, belgede kalan geri gelir). Ayrıntı: depo.rafaKaldirmaGeriAl.
   r.post('/hareket/:id/geri-al', sar((req) => ({ ok: true, ...depo.rafaKaldirmaGeriAl(req.params.id, 'yönetici', req.body?.not) })));
+
+  // Tek rafa düşürülecek ürünler: liste, kodları yapıştırarak ekleme, kaldırma. Terminalde Rafa Kaldır uyarısı verir (tekraf.js).
+  r.get('/tek-raf', sar(() => tekraf.liste()));
+  r.post('/tek-raf', sar((req) => tekraf.ekle(req.body?.kodlar, 'yönetici', req.body?.not)));
+  r.post('/tek-raf/kaldir', sar((req) => tekraf.kaldir(req.body?.idler)));
+  r.post('/tek-raf/yeniden-ac', sar((req) => tekraf.yenidenAc(req.body?.idler)));
+  r.post('/tek-raf/tamamlananlari-temizle', sar(() => tekraf.tamamlananlariTemizle()));
 
   // Sanal bekleme depoları (106, 109 → Merkez). Açmak raf kayıtlarını taşıdığı için önce yedek alınır.
   r.get('/bekleme', sar(() => bekleme.rapor()));
@@ -822,6 +872,14 @@ function yoneticiApi() {
   r.get('/kabul-ozet', sar((req) => depo.kabulOzet({ depoNo: depo.depoSuzgec(req.query.depo) })));
   r.get('/bekleyen', sar((req) => depo.bekleyenListe({ depoNo: depo.depoSuzgec(req.query.depo), metin: req.query.q || '', limit: Math.min(5000, Number(req.query.limit) || 1000) })));
   // Rafa kaldırılan ürünler (ürün bazlı): `bas` ms, yoksa milat.
+  // Rafa kaldırma durumu, ürün × depo (hangi ürün hangi depoda rafa kalktı / kalkmadı).
+  r.get('/kaldirma-durumu', sar((req) => depo.kaldirmaDurumu({ depoNo: depo.depoSuzgec(req.query.depo), metin: req.query.q || '', durum: ['YOK', 'KISMEN', 'TAMAM'].includes(req.query.durum) ? req.query.durum : '', limit: Math.min(5000, Number(req.query.limit) || 3000) })));
+  r.get('/kaldirma-durumu.csv', sar((req, res) => {
+    const d = depo.kaldirmaDurumu({ depoNo: depo.depoSuzgec(req.query.depo), metin: req.query.q || '', durum: ['YOK', 'KISMEN', 'TAMAM'].includes(req.query.durum) ? req.query.durum : '', limit: 100000 });
+    const ad = { TAMAM: 'Rafa kaldırıldı', KISMEN: 'Kısmen kaldırıldı', YOK: 'Kaldırılmadı' };
+    csv(res, 'rafa-kaldirma-durumu.csv', ['Kod', 'Ad', 'Birim', 'Depo', 'Gelen', 'Rafa kaldırılan', 'Bekleyen', 'Durum', 'Ürünün genel durumu'],
+      d.urunler.flatMap((u) => u.depolar.map((x) => [u.urunKod, u.urunAd, u.birim, x.depoAd, x.gelen, x.rafa, x.bekleyen, ad[x.durum], ad[u.durum]])));
+  }));
   r.get('/kaldirilan', sar((req) => depo.kaldirilanListe({ depoNo: depo.depoSuzgec(req.query.depo), metin: req.query.q || '', bas: req.query.bas, limit: Math.min(5000, Number(req.query.limit) || 2000) })));
   r.get('/kabul/:id', sar((req) => {
     const b = depo.belgelerDagitimli().find((x) => x.id === req.params.id);
@@ -853,12 +911,14 @@ function yoneticiApi() {
   r.get('/sayimlar', sar(() => {
     const satir = new Map(db.all('SELECT session_id, COUNT(*) AS n, SUM(CASE WHEN ABS(counted-server_before)>0.000001 THEN 1 ELSE 0 END) AS fark FROM count_line GROUP BY session_id').map((x) => [x.session_id, x]));
     const raf = new Map(db.all('SELECT session_id, COUNT(*) AS n FROM count_shelf GROUP BY session_id').map((x) => [x.session_id, x.n]));
+    const urunSay = new Map(db.all('SELECT session_id, COUNT(*) AS n FROM count_product GROUP BY session_id').map((x) => [x.session_id, x.n]));
     return db.all('SELECT * FROM count_session ORDER BY created_at DESC LIMIT 500').map((s) => ({
       ...s,
       depoAd: depo.depoAdi(s.depo),
       vega_docs: s.vega_docs ? JSON.parse(s.vega_docs).docs : null,
       kalem: satir.get(s.id)?.n || 0,
       raf: raf.get(s.id) || 0,
+      urunSayisi: urunSay.get(s.id) || 0,
       // Rafsız sayımda raf yok; "farklı" Vega ile karşılaştırmadır (sayım ekranında).
       rafFarkli: s.kind === 'RAFSIZ' ? 0 : satir.get(s.id)?.fark || 0,
     }));
@@ -884,10 +944,14 @@ function yoneticiApi() {
     // Genel sayım bütün depoyu sayar; kapsam yalnız raf sayımında. Ürün sayımında kapsam, ürünlerin bulunduğu raflardır
     // (tam raf kodları; önek sınırı uygulanmaz).
     let onekler;
+    // `yalnizUrun`: ürün bazlı sayım; yalnız yapıştırılan ürünler sayılır, raftaki öteki ürünlere dokunulmaz. Kapalıysa eski davranış
+    // (ürünlerin bulunduğu raflar tümüyle sayılır).
+    let urunKimlikleri = [];
     if (kind === 'RAF' && b.urunler) {
       const u = depo.urunRaflari(d, b.urunler);
       if (!u.raflar.length) throw Object.assign(new Error('Bu ürünlerin depoda rafı yok; sayılacak raf bulunamadı'), { status: 400 });
       onekler = u.raflar.map((x) => x.toLocaleUpperCase('tr-TR'));
+      if (b.yalnizUrun) urunKimlikleri = u.bulunan.map((x) => x.id);
     } else {
       onekler = kind === 'RAF' ? kapsam.coz(b.scope) : [];
       if (onekler.length && !depo.kapsamRaflari(d, onekler).length) {
@@ -910,8 +974,9 @@ function yoneticiApi() {
       d,
       onekler.join(','),
     );
+    for (const pid of urunKimlikleri) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
     depo.degisti();
-    log.bilgi(`Sayım açıldı: ${no}`);
+    log.bilgi(`Sayım açıldı: ${no}${urunKimlikleri.length ? ` (yalnız ${urunKimlikleri.length} ürün)` : ''}`);
     return { id, no };
   }));
   r.get('/sayim/:id', sar((req) => {
@@ -1320,7 +1385,7 @@ function masaustuBagla(f) {
 
 async function durdur() {
   if (sunucu) await new Promise((r) => sunucu.close(() => r()));
-  await vega.kapat();
+  await veriKaynagi.kapat();
   db.close();
 }
 

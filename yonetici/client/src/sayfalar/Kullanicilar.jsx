@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alan, api, Btn, Durum, Icon, Modal, Rozet, SayfaBaslik, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Btn, Durum, Icon, Rozet, SayfaBaslik, useApp, useOnay, useVeri } from '../lib.jsx';
 
 /** İzin listesinin kayıtlı hali: null = hepsi. Şablonla aynıysa şablon adı, değilse "Özel". */
 function rolAdi(u, sablonlar) {
@@ -8,7 +8,7 @@ function rolAdi(u, sablonlar) {
   return [s && s.id !== 'tam' ? s.ad : 'Özel', u.perms.length ? 'b-info' : 'b-mute'];
 }
 
-function Duzenle({ kullanici, katalog, kapat, tamam }) {
+function Duzenle({ kullanici, katalog, kapat, tamam, eylemler = null }) {
   const { toast } = useApp();
   const yeni = !kullanici;
   const [username, setUsername] = useState(kullanici?.username || '');
@@ -77,18 +77,49 @@ function Duzenle({ kullanici, katalog, kapat, tamam }) {
       if (yeni) await api('/kullanicilar', { method: 'POST', body: { username, name, pin, ...yetki } });
       else await api(`/kullanici/${encodeURIComponent(kullanici.username)}`, { method: 'PUT', body: { name, ...(pin ? { pin } : {}), ...yetki } });
       toast('Kaydedildi; terminallere bir sonraki eşitlemede gider');
-      tamam();
+      tamam(yeni ? username : kullanici.username);
     } catch (er) {
       toast(er.message, true);
     }
   };
   return (
-    <Modal genis baslik={yeni ? 'Yeni kullanıcı' : kullanici.username} kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" onClick={kaydet}>Kaydet</Btn></>}>
+    <>
+      <div className="panel-baslik">
+        <div className="metin">
+          <h2>{yeni ? 'Yeni kullanıcı' : kullanici.name || kullanici.username}</h2>
+          <div className="sub">{yeni ? 'Adını ve şifresini yazın, yetkiyi aşağıdan seçin.' : <span className="mono">{kullanici.username}</span>}</div>
+        </div>
+        <div className="grow" />
+        {eylemler && <div className="eylem">{eylemler}</div>}
+      </div>
+      <div className="panel-icerik">
       <form className="stack" onSubmit={kaydet}>
         {yeni && <Alan etiket="Kullanıcı adı" ipucu="Terminalde girişte yazılır; küçük harf, boşluksuz (ornek: ismail)"><input className="inp mono" value={username} onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s/g, ''))} autoFocus /></Alan>}
-        <Alan etiket="Ad soyad"><input className="inp" value={name} onChange={(e) => setName(e.target.value)} autoFocus={!yeni} /></Alan>
+        <Alan etiket="Ad soyad"><input className="inp" value={name} onChange={(e) => setName(e.target.value)} /></Alan>
         <Alan etiket={yeni ? 'Şifre' : 'Yeni şifre'} ipucu={yeni ? '4-8 haneli rakam' : 'Boş bırakılırsa değişmez'}><input className="inp mono" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))} /></Alan>
 
+        <div>
+          <div className="field"><span>Yetkiler</span></div>
+          <div className="seg" style={{ margin: '6px 0 12px' }}>
+            {katalog.sablonlar.map((s) => (
+              <button key={s.id} type="button" className={rol === s.id && (s.izinler === '*' ? tamYetki : true) ? 'on' : ''} onClick={() => sablonSec(s)}>{s.ad}</button>
+            ))}
+          </div>
+          <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+            {gruplar.map(([grup, liste]) => (
+              <div key={grup} className="stack" style={{ gap: 8 }}>
+                <b className="small">{grup}</b>
+                {liste.map((i) => (
+                  <label key={i.id} className="check">
+                    <input type="checkbox" checked={izinler.has(i.id)} onChange={() => izinDegis(i.id)} />
+                    <span>{i.ad}{i.not ? <><br /><span className="muted small">{i.not}</span></> : null}</span>
+                  </label>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="muted small" style={{ marginTop: 8 }}>Ürün ve raf sorgusu herkese açıktır. Bir şablon yalnız kutuları doldurur; sonra tek tek değiştirebilirsiniz.</div>
+        </div>
         <div>
           <div className="field"><span>Hangi depolarda çalışabilir?</span></div>
           <label className="check" style={{ marginTop: 6 }}>
@@ -135,31 +166,16 @@ function Duzenle({ kullanici, katalog, kapat, tamam }) {
           </div>
         </div>
 
-        <div>
-          <div className="field"><span>Yetkiler</span></div>
-          <div className="seg" style={{ margin: '6px 0 10px', flexWrap: 'wrap' }}>
-            {katalog.sablonlar.map((s) => (
-              <button key={s.id} type="button" className={rol === s.id && (s.izinler === '*' ? tamYetki : true) ? 'on' : ''} onClick={() => sablonSec(s)}>{s.ad}</button>
-            ))}
-          </div>
-          <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))' }}>
-            {gruplar.map(([grup, liste]) => (
-              <div key={grup} className="stack" style={{ gap: 8 }}>
-                <b className="small">{grup}</b>
-                {liste.map((i) => (
-                  <label key={i.id} className="check">
-                    <input type="checkbox" checked={izinler.has(i.id)} onChange={() => izinDegis(i.id)} />
-                    <span>{i.ad}{i.not ? <><br /><span className="muted small">{i.not}</span></> : null}</span>
-                  </label>
-                ))}
-              </div>
-            ))}
-          </div>
-          <div className="muted small" style={{ marginTop: 8 }}>Ürün ve raf sorgusu herkese açıktır. Bir şablon yalnız kutuları doldurur; sonra tek tek değiştirebilirsiniz.</div>
-        </div>
         <button type="submit" hidden />
       </form>
-    </Modal>
+      </div>
+      <div className="panel-alt">
+        <span className="muted small">Değişiklik kaydedilince terminalde bir sonraki eşitlemede geçerli olur.</span>
+        <div className="grow" />
+        {yeni && <Btn onClick={kapat}>Vazgeç</Btn>}
+        <Btn kind="primary" icon="check" kisayol="S" onClick={kaydet}>Kaydet</Btn>
+      </div>
+    </>
   );
 }
 
@@ -167,8 +183,13 @@ export default function Kullanicilar() {
   const { toast } = useApp();
   const { veri, hata, yukleniyor, yukle } = useVeri('/kullanicilar');
   const katalog = useVeri('/izinler').veri;
-  const [duzenle, setDuzenle] = useState(null);
+  // null: ilk kullanıcı seçili · '': yeni kullanıcı formu · ad: o kullanıcı
+  const [secili, setSecili] = useState(null);
   const [sor, onay] = useOnay();
+  const liste = veri || [];
+  const yeniMi = secili === '';
+  const aktifAd = secili === null ? liste[0]?.username : secili;
+  const aktif = yeniMi ? null : liste.find((u) => u.username === aktifAd) || null;
   const depoAd = (id) => katalog?.depolar.find((d) => d.ind === id)?.ad || String(id);
   const aktiflik = async (u) => {
     try {
@@ -182,6 +203,7 @@ export default function Kullanicilar() {
     if (!(await sor('Kullanıcı silinsin mi?', `${u.username} terminallerde giriş yapamaz. Geçmiş hareketlerdeki adı kalır.`, { tamam: 'Sil', tehlike: true }))) return;
     try {
       await api(`/kullanici/${encodeURIComponent(u.username)}`, { method: 'DELETE' });
+      setSecili(null);
       yukle();
     } catch (e) {
       toast(e.message, true);
@@ -190,51 +212,52 @@ export default function Kullanicilar() {
   return (
     <>
       <SayfaBaslik baslik="Kullanıcılar" alt="Terminalde giriş yapan depo personeli ve yetkileri">
-        <Btn kind="primary" icon="plus" disabled={!katalog} onClick={() => setDuzenle({})}>Yeni kullanıcı</Btn>
+        <Btn kind="accent" icon="plus" kisayol="N" disabled={!katalog} onClick={() => setSecili('')}>Yeni kullanıcı</Btn>
       </SayfaBaslik>
-      <div className="notice info" style={{ marginBottom: 14 }}>
-        <Icon name="info" />
-        <p>
-          Her kullanıcı için hangi işlemleri yapabileceğini ve hangi depolarda ve hangi raflarda çalışabileceğini seçin. Terminal menüyü buna göre daraltır; sunucu da yetkisiz işlemi reddeder
-          (<a href="#/hareketler">Hareketler</a> sayfasındaki işlem günlüğünde "Reddedilen" görünür). Şifre terminale düz gitmez (tuzlu özet); yetki ve şifre değişikliği bir sonraki eşitlemede geçerli olur.
-        </p>
+      <div className="bolme">
+        <div className="card bolme-liste">
+          <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={veri && veri.length === 0 && 'Henüz kullanıcı yok.'}>
+            {liste.map((u) => {
+              const [rol] = rolAdi(u, katalog?.sablonlar || []);
+              return (
+                <div
+                  key={u.username}
+                  role="button"
+                  tabIndex={0}
+                  className={`liste-oge kisi ${u.username === aktifAd && !yeniMi ? 'on' : ''} ${u.active ? '' : 'kapali'}`}
+                  onClick={() => setSecili(u.username)}
+                  onKeyDown={(e) => e.key === 'Enter' && setSecili(u.username)}
+                >
+                  <span className="avatar">{(u.name || u.username).slice(0, 1).toLocaleUpperCase('tr')}</span>
+                  <div>
+                    <div className="u"><b>{u.name || u.username}</b></div>
+                    <div className="alt">{rol}{u.depots !== null ? ` · yalnız ${u.depots.map(depoAd).join(', ')}` : ''}{u.active ? '' : ' · kapalı'}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </Durum>
+        </div>
+        <div className="card panel">
+          {katalog && (yeniMi || aktif) ? (
+            <Duzenle
+              key={yeniMi ? '+yeni' : aktif.username}
+              kullanici={yeniMi ? null : aktif}
+              katalog={katalog}
+              kapat={() => setSecili(null)}
+              tamam={(ad) => { yukle(); setSecili(ad); }}
+              eylemler={aktif ? (
+                <>
+                  <Btn size="sm" onClick={() => aktiflik(aktif)}>{aktif.active ? 'Girişi kapat' : 'Girişi aç'}</Btn>
+                  <Btn size="sm" kind="danger" icon="trash" onClick={() => sil(aktif)}>Sil</Btn>
+                </>
+              ) : null}
+            />
+          ) : (
+            <div className="bos-panel">{yukleniyor ? 'Yükleniyor…' : 'Soldan bir kullanıcı seçin ya da yeni kullanıcı ekleyin.'}</div>
+          )}
+        </div>
       </div>
-      <div className="card">
-        <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={veri && veri.length === 0 && 'Henüz kullanıcı yok.'}>
-          <table className="tbl">
-            <thead><tr><th>Kullanıcı adı</th><th>Ad</th><th>Yetki</th><th>Depolar / raflar</th><th>Durum</th><th>Eklendi</th><th /></tr></thead>
-            <tbody>
-              {veri?.map((u) => {
-                const [ad, tur] = rolAdi(u, katalog?.sablonlar || []);
-                return (
-                  <tr key={u.username}>
-                    <td className="mono">{u.username}</td>
-                    <td><b>{u.name}</b></td>
-                    <td>
-                      <Rozet tur={tur}>{ad}</Rozet>
-                      {u.perms !== null && <div className="muted small" style={{ marginTop: 4 }}>{u.perms.length ? `${u.perms.length} izin` : 'yalnız sorgu'}</div>}
-                    </td>
-                    <td>
-                      {u.depots === null ? <span className="muted">Tüm depolar</span> : u.depots.map(depoAd).join(', ')}
-                      {u.shelves && <div className="mono small" style={{ marginTop: 4 }}>Raflar: {u.shelves.map((x) => (x === '*' ? 'tümü' : x.startsWith('-') ? 'hariç ' + x.slice(1) : x)).join(', ')}</div>}
-                    </td>
-                    <td>{u.active ? <Rozet tur="b-ok">Aktif</Rozet> : <Rozet tur="b-mute">Kapalı</Rozet>}</td>
-                    <td className="muted">{tarihSaat(u.created_at)}</td>
-                    <td>
-                      <div className="btns" style={{ justifyContent: 'flex-end' }}>
-                        <Btn size="sm" icon="key" disabled={!katalog} onClick={() => setDuzenle(u)}>Düzenle / yetki</Btn>
-                        <Btn size="sm" onClick={() => aktiflik(u)}>{u.active ? 'Kapat' : 'Aç'}</Btn>
-                        <Btn size="sm" kind="danger ghost" icon="trash" onClick={() => sil(u)} title="Sil" />
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </Durum>
-      </div>
-      {duzenle && katalog && <Duzenle kullanici={duzenle.username ? duzenle : null} katalog={katalog} kapat={() => setDuzenle(null)} tamam={() => { setDuzenle(null); yukle(); }} />}
       {onay}
     </>
   );

@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 const db = require('./db');
 const config = require('./config');
-const vega = require('./vega');
+const veriKaynagi = require('./kaynak');
 const log = require('./log');
 const fuzzy = require('./fuzzy');
 const kapsam = require('./kapsam');
@@ -186,7 +186,7 @@ async function vegaYenile(tetik = 'elle') {
     log.uyari(`Önceki Vega okuması ${Math.round((now() - vegaBasladi) / 1000)} sn'dir bitmedi; yenisi başlatılıyor`);
   }
   const cfg = config.load();
-  if (!vega.hazirMi(cfg.vega)) {
+  if (!veriKaynagi.hazirMi(cfg.vega)) {
     vegaDurum.ok = false;
     vegaDurum.hata = 'Vega bağlantısı ayarlanmadı';
     return vegaDurum;
@@ -203,7 +203,7 @@ async function vegaYenile(tetik = 'elle') {
     const tam = tetik === 'elle' || tetik === 'ayar' || now() - Math.max(sonTamOkuma, sonTamDeneme) > TAM_OKUMA_MS;
     if (tam) sonTamDeneme = now();
     const onceki = goruntu && goruntu.iz ? goruntu : null;
-    const { sureler, ...g } = await vega.goruntu(cfg, onceki, { tam });
+    const { sureler, ...g } = await veriKaynagi.goruntu(cfg, onceki, { tam });
     // Takılmış eski okuma sonradan dönerse yenisinin durumunu ezmesin.
     if (tur !== vegaTurNo) return vegaDurum;
     // İçerik özeti: kartlar aynı diziyse (yeniden okunmadı) 20 MB'lık kart listesi yeniden özetlenmez.
@@ -253,6 +253,8 @@ async function vegaYenile(tetik = 'elle') {
     if (!ayni || zimmetDegisti) degisti();
     // Açık gönderimler ayrı okunur (transfer.js); hata Vega okumasını bozmaz.
     require('./transfer').yenile().catch(() => {});
+    // Açık satış siparişleri (siparis.js); hata Vega okumasını bozmaz.
+    require('./siparis').yenile().catch(() => {});
     // Canlı sayım: bu okumadan önce gönderilmiş sayımların Vega farkı dondurulur.
     sayimDondur().catch((e) => log.hata('Sayım farkı dondurulamadı', e));
   } catch (e) {
@@ -793,7 +795,7 @@ async function rafYazCalistir(cfg) {
   if (sonRafYazDurumu && sonRafYazDurumu === durumAnahtari() && vegaDurum.rafAdresi && !vegaDurum.rafAdresi.hata) return vegaDurum.rafAdresi;
   // Alanın sahibi artık program: önceden karttan okunmuş zimmetler programdan yönetilir.
   if (db.get("SELECT 1 AS x FROM product_home WHERE source='VEGA' LIMIT 1")) db.run("UPDATE product_home SET source='ADMIN' WHERE source='VEGA'");
-  const uz = (await vega.kartAlanUzunluk(cfg, alan)) || 50;
+  const uz = (await veriKaynagi.kartAlanUzunluk(cfg, alan)) || 50;
   const tum = cfg.rafAdresi?.tumDepolar !== false;
   const raflar = new Map();
   const disla = yalnizSayim.length ? ` AND depo NOT IN (${yalnizSayim.join(',')})` : '';
@@ -832,8 +834,8 @@ async function rafYazCalistir(cfg) {
   });
   // Yazmadan önceki raf adresi izi bildiğimizle aynıysa, yazdıktan sonraki iz "bilinen" olur: sonraki Vega okuması kendi
   // yazdığımızı değişiklik sanıp alanı yeniden okumaz. Aynı değilse (Vega'da elle değişmiş) dokunulmaz; sonraki okuma alanı okur.
-  const izOnce = yazilacak.length && goruntu.iz ? await vega.rafIzi(cfg).catch(() => null) : null;
-  await vega.kartAlanYaz(cfg, alan, yazilacak, (parca) => {
+  const izOnce = yazilacak.length && goruntu.iz ? await veriKaynagi.rafIzi(cfg).catch(() => null) : null;
+  await veriKaynagi.kartAlanYaz(cfg, alan, yazilacak, (parca) => {
     db.tx(() => {
       for (const s of parca) {
         db.run('UPDATE vega_alan SET yazilan=?, updated_at=? WHERE alan=? AND product_id=?', s.deger, now(), alan, s.id);
@@ -846,7 +848,7 @@ async function rafYazCalistir(cfg) {
     });
   });
   if (izOnce !== null && goruntu.iz && goruntu.iz.raf === izOnce) {
-    const izSonra = await vega.rafIzi(cfg).catch(() => null);
+    const izSonra = await veriKaynagi.rafIzi(cfg).catch(() => null);
     if (izSonra !== null) {
       goruntu.iz.raf = izSonra;
       // Karttaki yeni raf adresleri önbelleğe de geçsin (açılışta eski adresle karşılaştırıp boşuna yazmasın).
@@ -1121,6 +1123,18 @@ function islemUygula(op, cihaz, kullanici, { saatFarki = null } = {}) {
       if (s.ok || s.kopya) log.bilgi(`Raf adresi silindi: ${shelf} · ürün ${pid} (${depoAdi(d)}${s.kopya ? ` + ${s.kopya} depodaki liste kopyası` : ''}) · ${device} · ${user}`);
       return;
     }
+    case 'SINGLE_SHELF_SKIP': {
+      // Rafa Kaldır'da "tek rafa düşürülecek" uyarısı verilen ürün tek rafa indirilemiyorsa çalışan bunu bildirir (tekraf.js).
+      // Ürün listede yoksa (yönetici kaydı kaldırmış) sessizce geçer; işlem kuyrukta takılı kalmasın.
+      const pid = String(p.productId || '');
+      if (!pid) throw new Ret('Eksik bilgi');
+      const d = depoCoz(p.depot);
+      yetkiDenetle(null, d);
+      if (require('./tekraf').tekillestirilemez(pid, { depo: d, neden: p.reason, kim: user, cihaz: device, zaman: h.fiili })) {
+        log.bilgi(`Tek rafa düşürülemiyor: ürün ${pid} (${depoAdi(d)}) · ${String(p.reason || '').slice(0, 80)} · ${device} · ${user}`);
+      }
+      return;
+    }
     case 'COUNT_SUBMIT':
       // Terminalde kendiliğinden açılan serbest sayım ayrı izin ister (yönetici açtığı sayıma gönderim `count`).
       if (String(p.sessionId || '').startsWith('LOCAL-')) yetkiDenetle('count_free');
@@ -1143,6 +1157,10 @@ function islemUygula(op, cihaz, kullanici, { saatFarki = null } = {}) {
       }
       return;
     }
+    case 'ORDER_PICK':
+      // v3 sipariş hazırlama (siparis.js): toplanan mal raftan düşer, satırın toplananı artar, eksik kararı yazılır.
+      require('./siparis').uygula(op, p, h, { Ret, bilinen, yetkiDenetle });
+      return;
     case 'TRANSFER_SEND':
     case 'TRANSFER_RECEIVE':
       // Depolar arası transfer: raf stoku burada, Vega'ya 128/129 fişi arka planda yazılır (transfer.js).
@@ -1182,7 +1200,10 @@ function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
   yetkiDenetle(null, depo);
   if (s.kind === 'RAFSIZ') return rafsizSayimKaydet(s, p, h);
   const ref = s.no;
-  const { raflar, satirlar } = rafGonderimi(p);
+  const { raflar, satirlar: tumSatirlar } = rafGonderimi(p);
+  // Ürün bazlı sayım: yalnız sayımın ürünleri işlenir (terminal zaten filtreler; eski/yanlış terminal için sunucuda da).
+  const urunSinir = sayimUrunleri(sid);
+  const satirlar = urunSinir ? tumSatirlar.filter((l) => urunSinir.has(String(l.productId))) : tumSatirlar;
   // Kullanıcının raf sınırı dışındaki raf gönderimde varsa hiçbiri uygulanmaz (işlem tek SQLite işleminde geri alınır).
   for (const raf of raflar) yetkiDenetle(null, depo, raf);
   // Canlı sayım (2.2.0+ terminal): rafın açıldığı ve ürünün son okutulduğu an. Yoksa (eski terminal) raf okutulana eşitlenir.
@@ -1234,7 +1255,7 @@ function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
         a.son = Math.max(a.son, gonderim);
       }
       urunAraligi.set(pid, a);
-    }, { canli });
+    }, { canli, urunSinir });
   }
   // Vega farkı sonraki Vega okumasında dondurulur (sayimDondur); ürün aynı sayımda yeniden gönderilirse aralık genişler.
   for (const [pid, a] of urunAraligi) {
@@ -1251,6 +1272,12 @@ function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
     );
   }
   if (urunAraligi.size) sayimDondurmaIste();
+}
+
+/** Ürün bazlı sayımın ürün kimlikleri (Set); sayım tüm ürünleri kapsıyorsa null. */
+function sayimUrunleri(sid) {
+  const l = db.all('SELECT product_id FROM count_product WHERE session_id=?', sid);
+  return l.length ? new Set(l.map((r) => String(r.product_id))) : null;
 }
 
 /** Rafsız sayımda bir terminalin gönderimi count_line'da bu anahtarla (raf sütununda) durur. */
@@ -1421,9 +1448,11 @@ function rafGonderimi(p) {
  * Rafın içeriğini terminalde okutulan değere çeker (sayım ve raf düzenleme ortak). `kaydet(pid, {counted, system}, once)`
  * her ürün için çağrılır (sayım satır kaydını burada tutar).
  */
-function rafiOkutulanaCek(depo, raf, satirlar, olusturma, hareket, kaydet = null, { okutulmayaniDokunma = false, farkEkle = false, canli = null, adresHep = false } = {}) {
+function rafiOkutulanaCek(depo, raf, satirlar, olusturma, hareket, kaydet = null, { okutulmayaniDokunma = false, farkEkle = false, canli = null, adresHep = false, urunSinir = null } = {}) {
   const sayilan = new Map();
-  const rafSatirlari = satirlar.filter((x) => rafKodu(x.shelf) === raf);
+  // `urunSinir` (ürün bazlı sayım): yalnız bu ürünlere bakılır; rafta duran öteki ürünler okutulmadı sayılıp sıfırlanmaz.
+  const kapsamda = (pid) => !urunSinir || urunSinir.has(String(pid));
+  const rafSatirlari = satirlar.filter((x) => rafKodu(x.shelf) === raf && kapsamda(x.productId));
   for (const l of rafSatirlari) {
     const pid = String(l.productId);
     sayilan.set(pid, { counted: Math.max(0, sayi(l.counted, 'Sayılan')), system: Number(l.system) || 0 });
@@ -1434,11 +1463,11 @@ function rafiOkutulanaCek(depo, raf, satirlar, olusturma, hareket, kaydet = null
   if (canli) {
     // Canlı sayım: rafta sunucuya göre olup okutulmayan her ürün 0 sayılmıştır; raf açıldıktan sonra rafa konan kısmı aşağıda geri eklenir.
     for (const loc of db.all('SELECT product_id FROM location WHERE depo=? AND shelf=?', depo, raf)) {
-      if (!sayilan.has(loc.product_id)) sayilan.set(loc.product_id, { counted: 0, system: 0 });
+      if (kapsamda(loc.product_id) && !sayilan.has(loc.product_id)) sayilan.set(loc.product_id, { counted: 0, system: 0 });
     }
   } else if (!okutulmayaniDokunma || !rafSatirlari.length) {
     for (const loc of db.all('SELECT product_id, qty, updated_at FROM location WHERE depo=? AND shelf=?', depo, raf)) {
-      if (!sayilan.has(loc.product_id) && loc.updated_at <= olusturma) sayilan.set(loc.product_id, { counted: 0, system: 0 });
+      if (kapsamda(loc.product_id) && !sayilan.has(loc.product_id) && loc.updated_at <= olusturma) sayilan.set(loc.product_id, { counted: 0, system: 0 });
     }
   }
   for (const [pid, x] of sayilan) {
@@ -1848,6 +1877,53 @@ function bekleyenListe({ depoNo = null, metin = '', limit = 1000 } = {}) {
 }
 
 /**
+ * Yönetici ekranı: rafa kaldırma durumu, ürün × depo (2026-12-20, Said: "hangi ürün kaldırılmış, hangisi kaldırılmamış, hangi depoda").
+ * Milattan beri bir depoya kabul edilen her ürün için o depodaki durum: TAMAM (gelen mal rafa kalktı), KISMEN (bir kısmı kalktı),
+ * YOK (hiç kalkmadı). Ürün başına depo hücreleri tek satırda; ürünün genel durumu en kötü depodakidir (YOK > KISMEN > TAMAM).
+ * `durum`: '' hepsi | 'YOK' | 'KISMEN' | 'TAMAM' (ürünün genel durumuna göre). `depoNo` süzmez, yalnız o depoyu sayar.
+ * Dönen: { urunler: [{ productId, urunKod, urunAd, birim, durum, depolar: [{ depo, depoAd, gelen, rafa, bekleyen, durum }] }],
+ *          ozet: { urun, tamam, kismen, yok, depolar: [{ depo, depoAd, tamam, kismen, yok }] } }.
+ */
+const DURUM_SIRA = { TAMAM: 0, KISMEN: 1, YOK: 2 };
+function kaldirmaDurumu({ depoNo = null, metin = '', durum = '', limit = 3000 } = {}) {
+  const urunler = new Map();
+  const depolarOzet = new Map();
+  for (const x of bekleyenUrunler().values()) {
+    if (x.gelen <= EPS || (depoNo !== null && x.depo !== depoNo)) continue;
+    const d = x.bekleyen <= EPS ? 'TAMAM' : x.rafa > EPS ? 'KISMEN' : 'YOK';
+    let u = urunler.get(x.productId);
+    if (!u) urunler.set(x.productId, (u = { productId: x.productId, durum: 'TAMAM', depolar: [], enEski: x.enEski }));
+    u.depolar.push({ depo: x.depo, depoAd: depoAdi(x.depo), gelen: x.gelen, rafa: x.rafa, bekleyen: x.bekleyen, durum: d, enEski: x.enEski });
+    if (DURUM_SIRA[d] > DURUM_SIRA[u.durum]) u.durum = d;
+    if (d !== 'TAMAM') u.enEski = Math.min(u.enEski, x.enEski);
+    const o = depolarOzet.get(x.depo) || { depo: x.depo, depoAd: depoAdi(x.depo), tamam: 0, kismen: 0, yok: 0 };
+    o[d.toLowerCase()]++;
+    depolarOzet.set(x.depo, o);
+  }
+  const q = String(metin || '').trim().toLocaleLowerCase('tr');
+  const hepsi = [...urunler.values()];
+  const ozet = {
+    urun: hepsi.length,
+    tamam: hepsi.filter((u) => u.durum === 'TAMAM').length,
+    kismen: hepsi.filter((u) => u.durum === 'KISMEN').length,
+    yok: hepsi.filter((u) => u.durum === 'YOK').length,
+    depolar: [...depolarOzet.values()].sort((a, b) => a.depo - b.depo),
+  };
+  const liste = hepsi
+    .filter((u) => !durum || u.durum === durum)
+    .map((u) => ({ u, p: urun(u.productId) }))
+    .filter(({ u, p }) => !q || [p?.code, p?.name, u.productId, ...(goruntu?.barcodes[u.productId] || [])].some((s) => String(s || '').toLocaleLowerCase('tr').includes(q)))
+    // En kötü durum üstte, aynı durumda en uzun bekleyen önce.
+    .sort((a, b) => DURUM_SIRA[b.u.durum] - DURUM_SIRA[a.u.durum] || a.u.enEski - b.u.enEski || String(a.p?.code || '').localeCompare(String(b.p?.code || '')))
+    .slice(0, limit)
+    .map(({ u, p }) => ({
+      productId: u.productId, urunKod: p ? p.code : u.productId, urunAd: p ? p.name : '', birim: p?.unit || '', durum: u.durum, enEski: u.enEski,
+      depolar: u.depolar.sort((a, b) => a.depo - b.depo),
+    }));
+  return { urunler: liste, ozet };
+}
+
+/**
  * Yönetici ekranı: rafa kaldırılan ürünler (ürün bazlı, belgeye bakılmaz). `bas` (ms) ile bitişsiz aralık; verilmezse milat.
  * Rafa kaldırma (geri alınanlar hariç, SIPARIS SATIS dahil) ve aynı aralıkta depodan rafsız gönderilen mal depo + ürün başına.
  * Dönen: { urunler: [{ depo, depoAd, productId, urunKod, urunAd, birim, rafa, rafsizGiden, kayit, son, raflar, kisiler }], ozet }.
@@ -2019,7 +2095,11 @@ function masterBas(bekleyenler, gonderilen) {
   const counts = db
     .all("SELECT id, no, title, blind, depo, scope, kind FROM count_session WHERE status='OPEN' ORDER BY created_at")
     // shelfless: rafsız (envanter) sayım; 2.5.0+ terminal raf sormaz. Eski terminal alanı tanımaz, gönderimi sunucu reddeder.
-    .map((c) => ({ id: c.id, no: c.no, title: c.title, blind: Boolean(c.blind), depot: c.depo, scope: c.scope ? c.scope.split(',') : [], ...(c.kind === 'RAFSIZ' ? { shelfless: true } : {}) }));
+    .map((c) => {
+      // products: ürün bazlı sayım (2.7+ terminal); eski terminal alanı yok sayar, asıl denetim gönderimde sunucuda.
+      const u = c.kind === 'RAFSIZ' ? null : sayimUrunleri(c.id);
+      return { id: c.id, no: c.no, title: c.title, blind: Boolean(c.blind), depot: c.depo, scope: c.scope ? c.scope.split(',') : [], ...(c.kind === 'RAFSIZ' ? { shelfless: true } : {}), ...(u ? { products: [...u] } : {}) };
+    });
   // Yetki (yetki.js): perms / depots / shelves null = sınırsız. Eski terminal bu alanları yok sayar; asıl denetim sunucuda.
   const users = db
     .all('SELECT username, name, salt, pin_hash, role, perms, depots, shelves FROM app_user WHERE active=1 ORDER BY username')
@@ -2037,7 +2117,14 @@ function masterBas(bekleyenler, gonderilen) {
     users,
     // Depolar arası transfer: açık gönderimler ve hedef depo listesi (kapalıyken { on: false }).
     transfer: require('./transfer').terminalGorunumu(),
+    // v3 sipariş hazırlama: açık siparişler ve satırları (kapalıyken { on: false }); eski terminal alanı tanımaz.
+    orders: require('./siparis').terminalGorunumu(),
+    // v3 terminal kolaylıkları; eski terminal alanı tanımaz. Terminal alan yoksa hepsini açık sayar.
+    terminal: terminalKolayliklari(),
   };
+  // Tek rafa düşürülecek ürünler (tekraf.js): açık kayıt yoksa alan hiç gitmez.
+  const tekRaf = require('./tekraf').terminalGorunumu();
+  if (tekRaf) bas.tekRaf = tekRaf;
   const apk = require('./apk').bilgi();
   if (apk) bas.app = { versionName: apk.versionName, versionCode: apk.versionCode, path: '/apk' };
   return bas;
@@ -2045,6 +2132,12 @@ function masterBas(bekleyenler, gonderilen) {
 
 function ozet(json) {
   return crypto.createHash('sha1').update(json).digest('base64').slice(0, 27);
+}
+
+/** Ayarlar › Terminal kolaylıkları → terminal ana verisi (`terminal` nesnesi). Ayar yoksa hepsi açık. */
+function terminalKolayliklari() {
+  const t = config.load().terminal || {};
+  return { recentShelves: t.sonRaflar !== false, scanFlash: t.cerceve !== false, looseCode: t.kodGevsek !== false };
 }
 
 /** Eski terminaller (1.2.1 ve öncesi): bütün ana veri tek JSON. */
@@ -2452,6 +2545,49 @@ function adSirasi() {
 }
 
 /** Ürün listesi: Vega stoku, raflardaki toplam, bekleyen kabul ve yerleşmemiş fark (depo verilirse o depoda). */
+/**
+ * Ürün terminale gidiyor mu, gitmiyorsa neden (Ürünler ekranı). masterGovde ile aynı kural: pasif kart yalnız rafta
+ * duruyorsa gider; "kullanılan kartlar" kapsamında stoklu, rafta, zimmetli, rafa bekleyen ya da son günlerde hareketli olmalı.
+ * Kümeler ana veri sürümüyle önbelleğe alınır (her aramada 190 bin adres okunmasın).
+ */
+let terminalKumeOnbellek = null;
+function terminalKumeleri() {
+  if (terminalKumeOnbellek && terminalKumeOnbellek.surum === surum && terminalKumeOnbellek.goruntu === goruntu) return terminalKumeOnbellek;
+  terminalKumeOnbellek = {
+    surum,
+    goruntu,
+    rafta: new Set(db.all('SELECT DISTINCT product_id FROM location WHERE qty > 0').map((r) => r.product_id)),
+    zimmet: new Set(db.all('SELECT DISTINCT product_id FROM product_home').map((r) => r.product_id)),
+    bekleyen: new Set([...bekleyenUrunler().values()].filter((x) => x.bekleyen > EPS).map((x) => x.productId)),
+  };
+  return terminalKumeOnbellek;
+}
+
+function terminalDurumu(p, k = terminalKumeleri()) {
+  const id = String(p.id);
+  const rafta = k.rafta.has(id);
+  const tum = config.load().urun.kapsam === 'tum';
+  const stok = Boolean(goruntu && goruntu.stokToplam.get(id));
+  const hareket = Boolean(goruntu && goruntu.movedSet.has(id));
+  const kapsamda = tum || rafta || k.zimmet.has(id) || k.bekleyen.has(id) || stok || hareket;
+  const pasifEngel = Boolean(p.pasif) && !rafta;
+  const gun = config.load().urun.gun;
+  const kontroller = [
+    { ok: true, metin: "Kart Vega'da var" },
+    pasifEngel
+      ? { ok: false, baslik: 'Kart pasif.', metin: 'Terminale yalnız aktif kartlar gönderilir (rafta duran pasif kart istisna).' }
+      : { ok: true, metin: p.pasif ? 'Kart pasif ama rafta duruyor, terminale gider' : 'Kart aktif' },
+    kapsamda
+      ? { ok: true, metin: tum ? 'Ürün listesi kapsamı: tüm kartlar' : `Ürün listesi kapsamında (${[stok && 'stoklu', rafta && 'rafta', k.zimmet.has(id) && 'rafa zimmetli', k.bekleyen.has(id) && 'rafa bekleyen', hareket && `son ${gun} günde hareketli`].filter(Boolean).join(', ')})` }
+      : { ok: false, baslik: 'Ürün listesi kapsamında değil.', metin: `Stoğu yok, rafta değil, son ${gun} günde hareket görmemiş. Ayarlar › Veri kaynağı › Terminaldeki ürün listesi "Tüm kartlar" yapılırsa gider.` },
+  ];
+  const terminalde = !pasifEngel && kapsamda;
+  let ipucu = null;
+  if (pasifEngel) ipucu = "Vega'da kartı aktif yapınca bir sonraki eşitlemede terminalde görünür.";
+  else if (!kapsamda) ipucu = 'Mal gelince (stok ya da rafa bekleyen) kart kendiliğinden terminale gider.';
+  return { terminalde, kontroller, ipucu };
+}
+
 function urunListesi({ q = '', filtre = 'hepsi', limit = 300, depo = null } = {}) {
   if (!goruntu) return { toplam: 0, liste: [] };
   const raf = rafToplamlari(depo);
@@ -2493,7 +2629,7 @@ function urunListesi({ q = '', filtre = 'hepsi', limit = 300, depo = null } = {}
   out.sort((a, b) => b.skor - a.skor || sira.get(a.p.id) - sira.get(b.p.id));
   return {
     toplam,
-    liste: out.slice(0, limit).map((x) => ({ ...x.p, vegaStock: x.vs, raf: x.rq, rafSayisi: x.n, bekleyen: yuvarla(x.b), fark: x.fark, skor: x.skor })),
+    liste: out.slice(0, limit).map((x) => ({ ...x.p, vegaStock: x.vs, raf: x.rq, rafSayisi: x.n, bekleyen: yuvarla(x.b), fark: x.fark, skor: x.skor, terminalde: terminalDurumu(x.p).terminalde })),
   };
 }
 
@@ -2531,6 +2667,8 @@ function urunDetay(id) {
   const bek = bekleyenKabul().get(pid) || 0;
   return {
     urun: p ? { ...p, barcodes: goruntu.barcodes[pid] || [] } : { id: pid, code: '?', name: "Vega'da bulunamayan kart", unit: '' },
+    // Ürünler ekranının sağ bölmesi: terminalde mi, değilse hangi koşul tutmuyor. Vega'da olmayan kart (silinmiş) burada görünmez.
+    terminal: p ? terminalDurumu(p) : { terminalde: false, kontroller: [{ ok: false, baslik: "Kart Vega'da yok.", metin: 'Silinmiş (DELETED) ya da başka firmanın kartı olabilir; "Neden terminalde yok?" ile Vega\'dan canlı bakın.' }], ipucu: null },
     vegaStock: vs,
     raf: yuvarla(raf),
     bekleyen: yuvarla(bek),
@@ -2552,7 +2690,7 @@ function urunDetay(id) {
  */
 async function stokTani(ara) {
   const cfg = config.load();
-  const v = await vega.stokTani(cfg, ara);
+  const v = await veriKaynagi.stokTani(cfg, ara);
   // Sanal bekleme depoları da kullanılan depodur; yalnız terminalde ayrı depo olarak görünmez.
   const kullanilan = new Set([...depolar().map((d) => d.ind), ...(goruntu?.depolar || []).map((d) => Number(d.ind))]);
   const bek0 = bekleme.ayar();
@@ -2783,6 +2921,8 @@ async function sayimDondurAsil() {
     // q, Vega okumasıyla aynı anda (await öncesi) hesaplanır: raf, bekleyen ve Vega aynı durumu göstersin.
     const qAt = now();
     const bek = rafsiz ? new Map() : bekleyenKabul(depo);
+    // Sevk bekleyen: siparişe toplanmış, raftan düşmüş, Vega'da henüz faturası/çıkış fişi kesilmemiş mal (bkz. siparis.sevkBekleyen).
+    const sevk = rafsiz ? new Map() : require('./siparis').sevkBekleyen(depo);
     const hesap = [];
     for (const r of liste) {
       if (!urun(r.product_id) || !/^\d+$/.test(r.product_id)) {
@@ -2793,7 +2933,7 @@ async function sayimDondurAsil() {
         ? Number(db.get('SELECT SUM(counted) AS q FROM count_line WHERE session_id=? AND product_id=?', sid, r.product_id)?.q || 0)
         : Number(db.get('SELECT SUM(qty) AS q FROM location WHERE depo=? AND product_id=? AND qty>0', depo, r.product_id)?.q || 0);
       const vs = vegaStok(r.product_id, depo);
-      const b = bek.get(r.product_id) || 0;
+      const b = (bek.get(r.product_id) || 0) + (sevk.get(r.product_id) || 0);
       const zamanli = Boolean(r.zamanli);
       const wSon = filigranAni(r.son_ts);
       const wIlk = zamanli ? filigranAni(r.ilk_ts) : wSon;
@@ -2802,7 +2942,7 @@ async function sayimDondurAsil() {
     const altlar = hesap.map((x) => (x.wIlk || x.wSon)?.ind).filter((x) => Number.isFinite(x));
     let vegaSatir = [];
     if (altlar.length) {
-      vegaSatir = await vega.sayimHareketleri(config.load(), {
+      vegaSatir = await veriKaynagi.sayimHareketleri(config.load(), {
         depo: bekleme.grupDepolari(depo),
         stoknolar: [...new Set(hesap.filter((x) => x.wSon).map((x) => x.r.product_id))],
         altInd: Math.min(...altlar),
@@ -2883,6 +3023,7 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
   const satirlar = db.all('SELECT * FROM count_line WHERE session_id=? ORDER BY shelf, product_id', id);
   const raf = rafsiz ? new Map() : rafToplamlari(depo);
   const bek = rafsiz ? new Map() : bekleyenKabul(depo);
+  const sevkB = rafsiz ? new Map() : require('./siparis').sevkBekleyen(depo);
   const donuk = new Map(db.all('SELECT * FROM count_urun WHERE session_id=?', id).map((r) => [r.product_id, r]));
   const urunler = new Map();
   for (const l of satirlar) {
@@ -2896,8 +3037,10 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     // Rafsız sayımda "raflar" sayan terminallerdir (#TRM-01 → TRM-01).
     u.raflar.push(rafsiz ? l.shelf.slice(RAFSIZ_ONEK.length) : l.shelf);
   }
+  const urunSinirOzet = rafsiz ? null : sayimUrunleri(id);
   if (dahilSayilmayan && goruntu) {
     for (const [pid, st] of goruntu.stokDepo.get(depo) || []) {
+      if (urunSinirOzet && !urunSinirOzet.has(String(pid))) continue;
       if (!urunler.has(pid) && Math.abs(Number(st)) > EPS) urunler.set(pid, { productId: pid, sayilan: 0, onceki: 0, raflar: [], sayilmadi: true });
     }
   }
@@ -2906,9 +3049,12 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     const p = urun(u.productId);
     const rafToplam = raf.get(u.productId)?.q || 0;
     const b = bek.get(u.productId) || 0;
+    const sv = sevkB.get(u.productId) || 0;
     const vs = vegaStok(u.productId, depo);
     // Rafsız: sayılmayan (Vega'da stoklu, hiçbir terminal okutmadı) ürün seçilirse 0 sayılır.
-    const hedef = rafsiz ? yuvarla(u.sayilan) : yuvarla(rafToplam + b);
+    // Sevk bekleyen (siparişe toplanmış, Vega'da henüz sevk edilmemiş) Vega stokunda durur; hedefe eklenmezse sayım onu eksik sanıp
+    // Vega'dan çıkarır, fatura kesilince mal ikinci kez düşer.
+    const hedef = rafsiz ? yuvarla(u.sayilan) : yuvarla(rafToplam + b + sv);
     const farkSimdi = yuvarla(hedef - vs);
     // Dondurulmuş fark (canlı sayım): sayım anındaki Vega farkı. Yoksa (Vega henüz okunmadı, eski sayım) onay anındaki fark.
     const d = donuk.get(u.productId);
@@ -2918,6 +3064,9 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       detay = d && d.detay ? JSON.parse(d.detay) : null;
     } catch {}
     const belirsiz = donmus ? (d.belirsiz === null ? null : yuvarla(d.belirsiz)) : null;
+    // Sayım anına yakın Vega'da sevk görüldüyse (fatura kesildi, terminal eşitlemesi arada kaldı) dondurulan fark kesin değildir.
+    const sonSevk = !rafsiz && donmus ? require('./siparis').sonSevk(depo, u.productId) : null;
+    const sevkYakin = Boolean(sonSevk && d.dondu_at && Math.abs(sonSevk - d.dondu_at) < 30 * 60000);
     return {
       ...u,
       sayilan: yuvarla(u.sayilan),
@@ -2932,7 +3081,8 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       zamansiz: Boolean(d && !d.zamanli),
       // Elle bakılmalı: farklı saatlerde sayılan raflar arasında raf kaydına işlemeyen Vega hareketi var (hangi raftan bilinmiyor)
       // ya da sayım anına ait Vega kaydı yok.
-      kontrol: donmus && (belirsiz === null || Math.abs(belirsiz) > EPS),
+      kontrol: donmus && (belirsiz === null || Math.abs(belirsiz) > EPS || sevkYakin),
+      sevkYakin,
       donmaDetay: detay,
       code: p ? p.code : '?',
       name: p ? p.name : "Vega'da bulunamayan kart",
@@ -2940,6 +3090,7 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       vegadaVar: Boolean(p),
       digerRaflar: rafsiz ? 0 : yuvarla(rafToplam - (u.sayilmadi ? 0 : satirlarRafToplam(depo, id, u.productId))),
       bekleyen: yuvarla(b),
+      sevkBekleyen: yuvarla(sv),
       hedef,
       vegaStock: vs,
       fark: donmus ? yuvarla(d.fark) : farkSimdi,
@@ -2978,7 +3129,7 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     };
   }
   return {
-    oturum: { ...s, depoAd: depoAdi(depo), vega_docs: s.vega_docs ? JSON.parse(s.vega_docs) : null },
+    oturum: { ...s, depoAd: depoAdi(depo), vega_docs: s.vega_docs ? JSON.parse(s.vega_docs) : null, urunSayisi: urunSinirOzet ? urunSinirOzet.size : 0 },
     kapsam: kapsamOzet,
     raflar: [...sayilanRaflar].sort(),
     satirlar: satirDetay,
@@ -3126,7 +3277,7 @@ async function sayimOnaylaAsil(id, { vegaYaz = false, stoknolar = null, dahilSay
       .map((u) => (u.donmus ? { stokno: Number(u.productId), fark: u.fark } : { stokno: Number(u.productId), hedef: u.hedef }));
     if (kalemler.length) {
       // Sanal bekleme deposu varsa hedef grup toplamıyla karşılaştırılır (raftaki mal 109'da da olabilir); fiş yine sayımın deposuna.
-      sonuc = await vega.sayimYaz(config.load(), kalemler, { aciklama: `Sayım ${s.no}`, depo: s.depo, stokDepolari: bekleme.grupDepolari(s.depo) });
+      sonuc = await veriKaynagi.sayimYaz(config.load(), kalemler, { aciklama: `Sayım ${s.no}`, depo: s.depo, stokDepolari: bekleme.grupDepolari(s.depo) });
       log.bilgi(`Sayım ${s.no} (${s.depoAd}) Vega'ya yazıldı: ${sonuc.docs.map((d) => d.belgeNo).join(', ') || 'fark yok'}`);
     }
   }
@@ -3153,7 +3304,7 @@ async function sayimGeriAlAsil(id) {
   // Yalnız onaylanmış sayım geri alınır: iptal edilmiş ya da açık sayım "onay bekliyor"a döndürülmesin.
   if (s.status !== 'APPROVED') throw new Error('Sayım onaylanmış durumda değil; geri alınacak onay yok');
   const docs = s.vega_docs ? JSON.parse(s.vega_docs).docs : [];
-  if (docs.length) await vega.sayimGeriAl(config.load(), docs);
+  if (docs.length) await veriKaynagi.sayimGeriAl(config.load(), docs);
   db.run("UPDATE count_session SET status='CLOSED', vega_docs=NULL, vega_written_at=NULL, note=TRIM(note || ' · onay geri alındı') WHERE id=?", id);
   log.bilgi(`Sayım ${s.no} onayı geri alındı (${docs.map((d) => d.belgeNo).join(', ') || 'Vega fişi yoktu'})`);
   degisti();
@@ -3218,8 +3369,10 @@ module.exports = {
   bekleyenUrunler,
   bekleyenListe,
   kaldirilanListe,
+  kaldirmaDurumu,
   bekleyenKabul,
   master,
+  terminalKolayliklari,
   urunListesi,
   urunDetay,
   stokTani,

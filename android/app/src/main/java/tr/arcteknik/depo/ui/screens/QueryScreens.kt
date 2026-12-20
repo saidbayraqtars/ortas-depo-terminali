@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -48,7 +49,9 @@ import tr.arcteknik.depo.ui.LimitedList
 import tr.arcteknik.depo.ui.ProductScanField
 import tr.arcteknik.depo.ui.ScanField
 import tr.arcteknik.depo.ui.Screen
+import tr.arcteknik.depo.ui.Notice
 import tr.arcteknik.depo.ui.SecondaryButton
+import tr.arcteknik.depo.ui.Tone
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -62,18 +65,23 @@ fun ProductQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String
     val locs = remember(version, productId) { productId?.let { db.locationsOf(it) }.orEmpty() }
     val moves = remember(version, productId) { productId?.let { db.movements(it) }.orEmpty() }
     val homes = remember(version, productId) { productId?.let { db.homeShelves(it) }.orEmpty() }
+    // Yönetici "tek rafa düşür" listesine aldıysa ürün sorguda da uyarılır (kaydırmadan görünsün diye kartın üstünde).
+    val single = remember(version, productId) { productId?.let { db.singleShelfRows(it) } }
 
     var label by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<String?>(null) }
     // Okutma alanı sabit, ürün bilgisi altta kendi kaydırmasında.
-    Screen("Ürün Sorgu", online = online, onBack = { vm.back() }, scroll = false, footer = product?.let { p ->
-        {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vm.can(Perm.LABEL)) SecondaryButton("Etiket bas", { label = true }, Modifier.weight(1f), icon = Ic.Barcode)
-                if (vm.can(Perm.TRANSFER)) SecondaryButton("Transfer", { vm.go(Route.Transfer(p.id, locs.firstOrNull()?.shelf)) }, Modifier.weight(1f), icon = Ic.Transfer)
-            }
+    // Sorgu sonucundan doğrudan eylem (B4): yeniden okutmak gerekmez; izni olmayan düğme görünmez. Raflı eylemler ürünün ilk rafıyla açılır.
+    val actions = product?.let { p ->
+        val first = locs.firstOrNull()?.shelf
+        buildList<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>> {
+            if (vm.can(Perm.PICK) && first != null) add(Triple("Raftan al", Ic.Outbox) { vm.go(Route.Pick(p.id, first)) })
+            if (vm.can(Perm.TRANSFER) && first != null) add(Triple("Taşı", Ic.Transfer) { vm.go(Route.Transfer(p.id, first)) })
+            if (vm.can(Perm.LABEL)) add(Triple("Etiket bas", Ic.Barcode) { label = true })
+            if (vm.can(Perm.SHELF_ARRANGE) && vm.canDepot(db.depot)) add(Triple("Rafı düzenle", Ic.Layers) { vm.go(Route.Count(vm.repo.startArrange().id)) })
         }
-    }) {
+    }.orEmpty()
+    Screen("Ürün Sorgu", sub = db.depotName(db.depot).ifBlank { null }, online = online, onBack = { vm.back() }, scroll = false, footer = if (actions.isEmpty()) null else ({ ActionGrid(actions) })) {
         if (label && product != null) {
             LabelDialog("Ürün etiketi", product.name, { n -> label = false; vm.printLabel("PRODUCT", product.id, n) }, { label = false })
         }
@@ -88,6 +96,14 @@ fun ProductQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String
             return@Screen
         }
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (single != null) {
+                Notice(
+                    "Bu ürünün ${single.size} rafı var. Tek rafta toplayın; hangi rafın kalacağına siz karar verin.\n" +
+                        single.joinToString("\n") { "${it.shelf} · ${fmt(it.qty)} ${product.unit.lowercase()}${if (it.address) "" else " · adresi yok"}" },
+                    Tone.Warn, title = "Tek rafa düşürülecek", icon = Ic.Warning,
+                )
+                if (vm.can(Perm.PUTAWAY)) SecondaryButton("Rafa Kaldır'da aç", { vm.go(Route.PutAwayProduct(product.id)) }, Modifier.fillMaxWidth())
+            }
             ProductCard(product, locs.sumOf { it.qty }, remember(version, productId) { db.pendingPutAway(product.id) }, limited = db.shelfScope.isNotEmpty())
             if (homes.isNotEmpty()) {
                 // Ürünün raf adresleri (zimmet): yanlış adres buradan hemen silinir; rafın kendisi ve raftaki miktar değişmez.
@@ -197,13 +213,13 @@ fun ShelfQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String?)
     val items = remember(version, shelf) { shelf?.let { db.shelfContents(it) }.orEmpty() }
 
     Screen(
-        "Raf Sorgu", sub = shelf, online = online, onBack = { vm.back() }, scrollKey = shelf,
+        "Raf Sorgu", sub = listOfNotNull(shelf, db.depotName(db.depot).ifBlank { null }).joinToString(" · ").ifBlank { null }, online = online, onBack = { vm.back() }, scrollKey = shelf,
         // Düğmeler altta sabit: uzun raf listesi bunları ekran dışına itmesin.
         footer = if (shelf != null) ({
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vm.can(Perm.LABEL)) SecondaryButton("Raf etiketi bas", { shelfLabel = true }, Modifier.weight(1f), icon = Ic.Barcode)
-                if (vm.can(Perm.TRANSFER)) SecondaryButton("Transfer başlat", { vm.go(Route.Transfer(from = shelf)) }, Modifier.weight(1f), icon = Ic.Transfer)
-            }
+            ActionGrid(buildList {
+                if (vm.can(Perm.TRANSFER)) add(Triple("Taşı", Ic.Transfer) { vm.go(Route.Transfer(from = shelf)) })
+                if (vm.can(Perm.LABEL)) add(Triple("Etiket bas", Ic.Barcode) { shelfLabel = true })
+            })
         }) else null,
     ) {
         ScanField("Raf okutun", shelf?.let { "Son okunan: $it" } ?: "Raf etiketindeki barkod", true, vm.repo.prefs.cameraButton, { code ->
@@ -241,6 +257,17 @@ fun ShelfQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String?)
         }
         if (shelfLabel) {
             LabelDialog("Raf etiketi", shelf!!, { n -> shelfLabel = false; vm.printLabel("SHELF", shelf!!, n) }, { shelfLabel = false })
+        }
+    }
+}
+
+/** Sorgu sonucundaki eylem düğmeleri, ikişerli ızgara (B4). Düğmeler odak almaz (SecondaryButton). */
+@Composable
+private fun ActionGrid(items: List<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>>) {
+    items.chunked(2).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { (t, ic, go) -> SecondaryButton(t, go, Modifier.weight(1f), icon = ic) }
+            if (row.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }

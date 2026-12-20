@@ -17,6 +17,10 @@ class Repo(val db: Db, val prefs: Prefs) {
         db.depot = prefs.depot
         db.specialShelves = prefs.specialShelves
         db.freePutAwayDepots = prefs.freePutAwayDepots
+        db.looseCode = prefs.optLooseCode
+        refreshAwaiting()
+        db.setSingleShelf(prefs.tekRafJson)
+        db.singleShelfSkipped = prefs.tekRafAtlanan
     }
 
     /** Ana veri (head) geldi: tercihler ve özel raflar güncellenir. */
@@ -24,6 +28,54 @@ class Repo(val db: Db, val prefs: Prefs) {
         prefs.applyMaster(head)
         db.specialShelves = prefs.specialShelves
         db.freePutAwayDepots = prefs.freePutAwayDepots
+        db.looseCode = prefs.optLooseCode
+        refreshAwaiting()
+        db.setSingleShelf(prefs.tekRafJson)
+        db.singleShelfSkipped = prefs.tekRafAtlanan
+    }
+
+    /**
+     * Sevk bekleyen: sunucunun bildirdiği (orders.awaiting) + bu cihazda toplanıp henüz gönderilmemiş sipariş toplamaları.
+     * Rafa Kaldır'ın "belgesiz stok" sınırından düşülür (bkz. Db.awaitingShipment).
+     */
+    private fun refreshAwaiting() {
+        val m = HashMap<String, Double>()
+        runCatching {
+            val a = JSONObject(prefs.ordersJson.ifBlank { "{}" }).optJSONObject("awaiting")
+            a?.keys()?.forEach { d -> a.getJSONObject(d).let { x -> x.keys().forEach { pid -> m["$d|$pid"] = x.optDouble(pid, 0.0) } } }
+        }
+        for (raw in db.pendingPayloads(OpType.ORDER_PICK)) {
+            val p = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+            val d = p.optInt("depot", db.depot)
+            val picks = p.optJSONArray("picks") ?: continue
+            for (i in 0 until picks.length()) picks.getJSONObject(i).let { k ->
+                val key = "$d|${k.optString("productId")}"
+                m[key] = (m[key] ?: 0.0) + k.optDouble("qty", 0.0)
+            }
+        }
+        db.awaitingShipment = m
+    }
+
+    /**
+     * "Tek rafa düşürülecek" uyarısı verilen ürün tek rafa indirilemiyor: sunucuya bildirilir (yönetici ekranında nedenle görünür),
+     * uyarı bu cihazda hemen susar. Raf ve stoğa dokunulmaz.
+     */
+    fun skipSingleShelf(product: Product, reason: String, user: String, d: Int = db.depot) {
+        prefs.tekRafAtlanan = prefs.tekRafAtlanan + product.id
+        db.singleShelfSkipped = prefs.tekRafAtlanan
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            db.insertOp(w, op(
+                OpType.SINGLE_SHELF_SKIP,
+                JSONObject().put("productId", product.id).put("depot", d).put("reason", reason).put("user", user),
+                "Tekilleştirilemiyor|${product.code} · $reason",
+            ))
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+        changed()
     }
 
     /** Çalışılan depoyu değiştirir (transfer, sayım, sorgu bu depoda). */
@@ -51,6 +103,7 @@ class Repo(val db: Db, val prefs: Prefs) {
     val version: StateFlow<Int> = _version
 
     fun changed() {
+        refreshAwaiting()
         _version.value++
     }
 
@@ -338,6 +391,91 @@ class Repo(val db: Db, val prefs: Prefs) {
         changed()
     }
 
+    // ---- Sipariş hazırlama (v3) -----------------------------------------------------------
+
+    /**
+     * Ana veriyle gelen açık siparişler. Kuyrukta bekleyen (sunucuya henüz gitmemiş) toplama işlemleri hesaba katılır: toplanan
+     * satıra eklenir, işlem siparişi bitirdiyse (her satır toplandı ya da eksikle kapandı) sipariş listeden düşer.
+     */
+    fun orderInfo(): OrderInfo {
+        val off = OrderInfo(false, emptyList())
+        val raw = prefs.ordersJson
+        if (raw.isBlank()) return off
+        return try {
+            val j = JSONObject(raw)
+            if (!j.optBoolean("on", false)) return off
+            val pending = HashMap<Long, HashMap<Int, Double>>()
+            val decided = HashMap<Long, HashMap<Int, String>>()
+            for (o in db.ops()) {
+                if (o.type != OpType.ORDER_PICK || o.status != OpStatus.PENDING) continue
+                val p = runCatching { JSONObject(o.payload) }.getOrNull() ?: continue
+                val id = p.optLong("orderId")
+                val picks = p.optJSONArray("picks")
+                for (i in 0 until (picks?.length() ?: 0)) picks!!.getJSONObject(i).let { k ->
+                    val m = pending.getOrPut(id) { HashMap() }
+                    m[k.getInt("line")] = (m[k.getInt("line")] ?: 0.0) + k.optDouble("qty", 0.0)
+                }
+                val dec = p.optJSONArray("decisions")
+                for (i in 0 until (dec?.length() ?: 0)) dec!!.getJSONObject(i).let { k -> decided.getOrPut(id) { HashMap() }[k.getInt("line")] = k.optString("decision") }
+            }
+            val list = j.optJSONArray("list")
+            OrderInfo(true, (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }.map { x ->
+                val id = x.getLong("id")
+                val ls = x.optJSONArray("lines")
+                Order(
+                    id, x.optString("no", ""), x.optString("customer", ""), x.optLong("date", 0L), x.optInt("depot", 0),
+                    x.optString("status", "bekliyor"), x.optString("picker", ""), x.optString("note", ""),
+                    (0 until (ls?.length() ?: 0)).map { ls!!.getJSONObject(it) }.map { l ->
+                        val no = l.getInt("line")
+                        OrderLine(
+                            no, l.getString("productId"), l.optString("name", ""), l.optString("code", ""), l.optString("unit", ""),
+                            l.optDouble("qty", 0.0), l.optDouble("picked", 0.0) + (pending[id]?.get(no) ?: 0.0),
+                            decided[id]?.get(no) ?: l.optString("decision", ""),
+                        )
+                    },
+                )
+            }.filter { o -> o.lines.any { it.open > 1e-9 && it.decision != "kapat" } })
+        } catch (e: Exception) {
+            off
+        }
+    }
+
+    /**
+     * Sipariş toplamasını kaydeder: toplanan mal raftan düşer (özel raf hariç), tek ORDER_PICK işlemi kuyruğa yazılır.
+     * [decisions]: satır → kapat (eksikle kapat) / beklet; [notFound]: "Rafta bulamadım" denen satır ve raf (sunucu rafı sayıma işaretler).
+     */
+    fun submitOrder(order: Order, picks: List<OrderPick>, decisions: Map<Int, String>, notFound: List<OrderPick>, user: String) {
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            val arr = JSONArray()
+            for (k in picks) {
+                if (k.qty <= 1e-9) continue
+                if (!db.isSpecialShelf(k.shelf)) {
+                    db.addQty(w, order.depot, k.productId, k.shelf, -k.qty)
+                    db.addMovement(w, k.productId, "Sipariş ${order.no} ← ${k.shelf}", -k.qty)
+                }
+                arr.put(JSONObject().put("line", k.line).put("productId", k.productId).put("shelf", k.shelf).put("qty", k.qty))
+            }
+            val dec = JSONArray()
+            decisions.forEach { (line, d) -> dec.put(JSONObject().put("line", line).put("decision", d)) }
+            val nf = JSONArray()
+            notFound.forEach { nf.put(JSONObject().put("line", it.line).put("productId", it.productId).put("shelf", it.shelf)) }
+            val total = picks.sumOf { it.qty }
+            val eksik = decisions.count { it.value == "kapat" }
+            db.insertOp(w, op(
+                OpType.ORDER_PICK,
+                JSONObject().put("orderId", order.id).put("depot", order.depot).put("picks", arr).put("decisions", dec).put("notFound", nf).put("user", user),
+                "Sipariş hazırlama · ${picks.map { it.line }.distinct().size} kalem|${order.no} · ${order.customer} · toplam ${fmt(total)}" +
+                    (if (eksik > 0) " · $eksik satır eksikle kapandı" else "") + (if (decisions.any { it.value == "beklet" }) " · bekletildi" else ""),
+            ))
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+        changed()
+    }
+
     // ---- Raf ----------------------------------------------------------------------------
 
     /** Tanımsız raf etiketi terminalden raf olarak eklenir; yönetici programında da açılır. */
@@ -522,9 +660,9 @@ class Repo(val db: Db, val prefs: Prefs) {
         val keepOthers = session?.arrange == true && prefs.arrangeKeepOthers
         val out = mutableListOf<CountDiff>()
         for (shelf in db.countedShelves(sessionId)) {
-            val counted = db.countLines(sessionId, shelf).associateBy { it.product.id }
+            val counted = db.countLines(sessionId, shelf).filter { session?.covers(it.product.id) != false }.associateBy { it.product.id }
             // Zimmetli ama rafta hiç olmayan (0) ve okutulmayan ürün fark değildir; listeye girmez.
-            val system = db.shelfContents(shelf, dep).filter { it.qty > 0 }.associateBy { it.product.id }
+            val system = db.shelfContents(shelf, dep).filter { it.qty > 0 && session?.covers(it.product.id) != false }.associateBy { it.product.id }
             // Canlı sayım: fark rafın açıldığı andaki içeriğe göre; sonra başka terminalin koyduğu/aldığı ayrı (after) gösterilir,
             // sunucu da onu sayılana ekler (2.2.0+ yönetici).
             val snap = if (session?.arrange == true) null else db.shelfSnapshot(sessionId, shelf)
@@ -600,12 +738,14 @@ class Repo(val db: Db, val prefs: Prefs) {
      * saymaya devam edilip yeniden gönderilebilir.
      */
     private fun submitShelfless(session: CountSession, user: String) {
-        val counted = db.countLines(session.id).filter { it.qty > 0 }
+        // Aynı ürün ayrı okutma gruplarında birden çok satır olabilir (#RAFSIZ, #RAFSIZ#2 …); sunucuya ürün başına toplam gider.
+        val all = db.countLines(session.id).filter { it.shelf.startsWith(SHELFLESS) && it.qty > 0 }
         val times = db.countLineTimes(session.id)
+        val counted = all.groupBy { it.product.id }.values.map { g -> g.first().copy(shelf = SHELFLESS, qty = g.sumOf { it.qty }) }
         val lines = JSONArray()
-        counted.forEach {
-            val o = JSONObject().put("shelf", SHELFLESS).put("productId", it.product.id).put("system", 0).put("counted", it.qty)
-            times[it.shelf + "|" + it.product.id]?.let { at -> o.put("at", at) }
+        counted.forEach { c ->
+            val o = JSONObject().put("shelf", SHELFLESS).put("productId", c.product.id).put("system", 0).put("counted", c.qty)
+            all.filter { it.product.id == c.product.id }.mapNotNull { times[it.shelf + "|" + it.product.id] }.maxOrNull()?.let { at -> o.put("at", at) }
             lines.put(o)
         }
         val w = db.writableDatabase

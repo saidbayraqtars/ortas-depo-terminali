@@ -45,6 +45,11 @@ import tr.arcteknik.depo.ui.Notice
 import tr.arcteknik.depo.ui.Screen
 import tr.arcteknik.depo.ui.SecondaryButton
 import tr.arcteknik.depo.ui.Tone
+import tr.arcteknik.depo.ui.ActionRow
+import tr.arcteknik.depo.diag.Diag
+import androidx.compose.foundation.border
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -57,16 +62,17 @@ fun QueueScreen(vm: AppVm, online: Boolean, version: Int) {
     val time = remember { SimpleDateFormat("HH:mm", Locale("tr")) }
     val lastSync = vm.repo.prefs.lastSync
 
-    Screen("Gönderim Kuyruğu", online = online, onBack = { vm.back() }, footer = {
+    fun sendNow() {
+        // Reddedilmiş (hatalı) işlemleri yeniden denemek yetki ister; bekleyenler her zaman gönderilir.
+        if (vm.can(Perm.QUEUE_MANAGE)) vm.repo.db.resetOpErrors()
+        scope.launch {
+            val err = vm.sync.run()
+            if (err == null) vm.ok("Eşitleme tamam") else vm.error("Gönderilemedi: $err")
+        }
+    }
+    Screen("Kuyruk", sub = if (ops.isEmpty()) "Bekleyen işlem yok" else "${ops.size} işlem bekliyor", online = online, onBack = { vm.back() }, footer = {
         MessageBar(vm.message?.first, vm.message?.second == true)
-        SecondaryButton(if (busy) "Gönderiliyor…" else "Şimdi dene", {
-            // Reddedilmiş (hatalı) işlemleri yeniden denemek yetki ister; bekleyenler her zaman gönderilir.
-            if (vm.can(Perm.QUEUE_MANAGE)) vm.repo.db.resetOpErrors()
-            scope.launch {
-                val err = vm.sync.run()
-                if (err == null) vm.ok("Eşitleme tamam") else vm.error("Gönderilemedi: $err")
-            }
-        }, icon = Ic.Refresh, enabled = !busy)
+        ActionRow("Geri", { vm.back() }, if (busy) "Gönderiliyor…" else "Şimdi gönder", ::sendNow, primaryEnabled = !busy, primaryIcon = Ic.Refresh)
     }) {
         if (!online) {
             Notice("İşlemler cihazda saklanıyor. Bağlantı gelince kendiliğinden gönderilir.", Tone.Warn, title = "Bağlantı yok, çalışmaya devam edin", icon = Ic.WifiOff)
@@ -83,15 +89,28 @@ fun QueueScreen(vm: AppVm, online: Boolean, version: Int) {
                     val title = op.summary.substringBefore('|')
                     val sub = op.summary.substringAfter('|', "")
                     val err = op.status == OpStatus.ERROR
-                    Column(Modifier.clickable { selected = op }) {
+                    Column(Modifier.background(if (err) C.CoralBg else Color.Transparent).clickable { selected = op }) {
                         Divider()
                         Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                if (err) Text(op.error ?: "Sunucu reddetti", color = C.Err, fontSize = 12.sp)
-                                else MonoText("$sub · ${time.format(op.createdAt)}", size = 12, weight = FontWeight.Medium, color = C.Muted)
+                                MonoText(listOf(time.format(op.createdAt), sub).filter { it.isNotBlank() }.joinToString(" · "), size = 12, weight = FontWeight.Medium, color = C.Muted)
                             }
                             Tag(if (err) "Hata" else "Bekliyor", err)
+                        }
+                        if (err) {
+                            Text(op.error ?: "Sunucu bu işlemi kabul etmedi.", color = C.Err, fontSize = 13.sp)
+                            // Hatalı işlemde eylemler satırda (B12): yeniden dene, sil, yöneticiye bildir (tanı raporu, telefon etmeye gerek kalmaz).
+                            Row(Modifier.padding(top = 8.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (vm.can(Perm.QUEUE_MANAGE)) {
+                                    SmallChip("Yeniden dene") { sendNow() }
+                                    SmallChip("Sil") { selected = op }
+                                }
+                                SmallChip("Yöneticiye bildir") {
+                                    Diag.manual("Kuyruk hatası: $title · ${op.error ?: "reddedildi"} (işlem ${op.id})")
+                                    vm.ok("Yöneticiye bildirildi")
+                                }
+                            }
                         }
                     }
                 }
@@ -131,4 +150,14 @@ private fun Tag(text: String, error: Boolean) {
         Modifier.height(24.dp).clip(RoundedCornerShape(12.dp)).background(if (error) C.ErrBg else C.Ground).padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (error) C.Err else C.Text2) }
+}
+
+@Composable
+private fun SmallChip(text: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier.height(34.dp).clip(shape).background(C.Surface).border(1.5.dp, C.Edge, shape)
+            .focusProperties { canFocus = false }.clickable(onClick = onClick).padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Ink, maxLines = 1) }
 }

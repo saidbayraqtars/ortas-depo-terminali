@@ -41,3 +41,12 @@ test('transfer ayarı: seçilen yoldaki depo ve USERNO kaydedilir; geçersiz de�
   r = await kaydet({ transfer: { onek: '1' } });
   assert.strictEqual(r.durum, 400);
 });
+
+test('terminal kolaylıkları: varsayılan açık, kapatılan ana veride terminale gider', async () => {
+  const depo = require('../server/depo');
+  assert.deepStrictEqual(depo.terminalKolayliklari(), { recentShelves: true, scanFlash: true, looseCode: true });
+  const r = await kaydet({ terminal: { cerceve: false, kodGevsek: 0, bilinmeyen: true } });
+  assert.strictEqual(r.durum, 200, JSON.stringify(r.govde));
+  assert.deepStrictEqual(config.load().terminal, { sonRaflar: true, cerceve: false, kodGevsek: false });
+  assert.deepStrictEqual(depo.terminalKolayliklari(), { recentShelves: true, scanFlash: false, looseCode: false });
+});

@@ -496,6 +496,145 @@ function migrate() {
     db.exec('CREATE INDEX IF NOT EXISTS ix_home_product ON product_home(product_id);');
     set('surum', '16');
   }
+  if (v < 17) {
+    // v3 sipariş hazırlama (docs/v3-tasarim.md 4.3 ve 6): kaynaktan (Vega) okunan açık siparişin yerel kopyası, toplama
+    // kayıtları ve kaynağa yazılan fiş/fatura. Sipariş kaynakta değişebilir; yerel kayıt hazırlama durumunu ve toplananı taşır.
+    // durum: bekliyor, hazirlaniyor, hazir, islendi (kaynağa yazıldı), iptal.
+    db.exec(`
+      CREATE TABLE siparis(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kaynak TEXT NOT NULL DEFAULT 'vega',
+        kaynak_ref TEXT NOT NULL,
+        firma_donem TEXT,
+        no TEXT NOT NULL DEFAULT '',
+        cari TEXT NOT NULL DEFAULT '',
+        cari_kod TEXT,
+        tarih INTEGER,
+        depo INTEGER NOT NULL,
+        durum TEXT NOT NULL DEFAULT 'bekliyor' CHECK(durum IN ('bekliyor','hazirlaniyor','hazir','islendi','iptal')),
+        hazirlayan TEXT,
+        kilit_at INTEGER,
+        kilit_cihaz TEXT,
+        aciklama TEXT NOT NULL DEFAULT '',
+        olusma_at INTEGER NOT NULL,
+        guncelleme_at INTEGER NOT NULL,
+        hazir_at INTEGER,
+        islendi_at INTEGER,
+        iptal_at INTEGER,
+        UNIQUE(kaynak, kaynak_ref)
+      );
+      CREATE INDEX ix_siparis_durum ON siparis(durum, depo);
+      CREATE TABLE siparis_satir(
+        siparis_id INTEGER NOT NULL REFERENCES siparis(id) ON DELETE CASCADE,
+        sira INTEGER NOT NULL,
+        kaynak_satir TEXT,
+        product_id TEXT NOT NULL,
+        istenen REAL NOT NULL,
+        kalan REAL NOT NULL,
+        toplanan REAL NOT NULL DEFAULT 0,
+        eksik_karar TEXT NOT NULL DEFAULT '' CHECK(eksik_karar IN ('','kapat','beklet')),
+        PRIMARY KEY(siparis_id, sira)
+      );
+      CREATE INDEX ix_siparis_satir_urun ON siparis_satir(product_id);
+      CREATE TABLE siparis_toplama(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        siparis_id INTEGER NOT NULL REFERENCES siparis(id) ON DELETE CASCADE,
+        sira INTEGER NOT NULL,
+        product_id TEXT NOT NULL,
+        shelf TEXT NOT NULL,
+        adet REAL NOT NULL,
+        ts INTEGER NOT NULL,
+        fiili_ts INTEGER,
+        user TEXT,
+        device TEXT,
+        op_id TEXT,
+        movement_id INTEGER,
+        geri_at INTEGER,
+        geri_user TEXT
+      );
+      CREATE INDEX ix_siparis_toplama_siparis ON siparis_toplama(siparis_id, sira);
+      CREATE TABLE siparis_cikti(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        siparis_id INTEGER NOT NULL REFERENCES siparis(id) ON DELETE CASCADE,
+        tur TEXT NOT NULL CHECK(tur IN ('hazirlama','cikis','fatura')),
+        hedef_ref TEXT,
+        hedef_no TEXT,
+        firma_donem TEXT,
+        user TEXT,
+        at INTEGER NOT NULL,
+        ayrinti TEXT,
+        geri_at INTEGER,
+        geri_user TEXT,
+        geri_not TEXT
+      );
+      CREATE INDEX ix_siparis_cikti_siparis ON siparis_cikti(siparis_id);
+    `);
+    set('surum', '17');
+  }
+  if (v < 18) {
+    // Aşama 5, ilk dilim (2026-12-18): satıra kaynaktaki ad, kod ve birim (ürün terminal ana verisinde olmayabilir: pasif,
+    // kapsam dışı); siparişe "kaynakta kapandı" işareti (Vega'da başkası sevk etti ya da iptal etti, ama burada toplanmış mal var).
+    // raf_uyari: sipariş toplamada "Rafta bulamadım" (B8) ve benzeri; raf sayıma işaretlenir, Vega'ya bir şey yazılmaz.
+    db.exec(`
+      ALTER TABLE siparis_satir ADD COLUMN ad TEXT NOT NULL DEFAULT '';
+      ALTER TABLE siparis_satir ADD COLUMN kod TEXT NOT NULL DEFAULT '';
+      ALTER TABLE siparis_satir ADD COLUMN birim TEXT NOT NULL DEFAULT '';
+      ALTER TABLE siparis ADD COLUMN kaynak_kapandi_at INTEGER;
+      ALTER TABLE siparis ADD COLUMN kaynak_ind INTEGER;
+      CREATE TABLE IF NOT EXISTS raf_uyari(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        depo INTEGER NOT NULL,
+        shelf TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        neden TEXT NOT NULL,
+        ref TEXT,
+        user TEXT,
+        device TEXT,
+        op_id TEXT,
+        at INTEGER NOT NULL,
+        cozum_at INTEGER,
+        cozum_user TEXT
+      );
+      CREATE INDEX IF NOT EXISTS ix_raf_uyari_acik ON raf_uyari(cozum_at, depo, shelf);
+    `);
+    set('surum', '18');
+  }
+  if (v < 19) {
+    // 2026-12-18 gözden geçirme: toplanıp Vega'da henüz sevk edilmemiş mal ("sevk bekleyen") raftan düşmüş ama Vega stokunda duruyor.
+    // Sayım bunu fark sanıp Vega'dan çıkarırsa fatura kesilince mal ikinci kez düşer (bekleme deposu çift sayımının benzeri).
+    // Vega'da sevk edilen kısım toplanandan düşülür (`toplanan` = toplanmış ve henüz sevk edilmemiş); `sevk_edilen` toplamdan
+    // sevk edilen, `sevk_at` son sevkin görüldüğü an (sayım sırasında sevk edilen ürün "Elle bak" olur).
+    db.exec(`
+      ALTER TABLE siparis_satir ADD COLUMN sevk_edilen REAL NOT NULL DEFAULT 0;
+      ALTER TABLE siparis_satir ADD COLUMN sevk_at INTEGER;
+    `);
+    set('surum', '19');
+  }
+  // "Tek rafa düşürülecek" listesi (tekraf.js). Şema sürüm sayacına bağlı DEĞİL: v3 hattı 17+ sürümlerini başka tablolara
+  // ayırdı; burada sayaç artırılsaydı v3'e geçişte onun tabloları yaratılmazdı. IF NOT EXISTS her açılışta güvenlidir.
+  db.exec(`CREATE TABLE IF NOT EXISTS tek_raf(
+    product_id TEXT PRIMARY KEY,
+    depo INTEGER NOT NULL,
+    added_at INTEGER NOT NULL,
+    added_by TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    skip_at INTEGER,
+    skip_by TEXT NOT NULL DEFAULT '',
+    skip_device TEXT NOT NULL DEFAULT '',
+    skip_reason TEXT NOT NULL DEFAULT ''
+  )`);
+  // Ürün bazlı sayım (2026-12-20): sayım yalnız bu ürünleri kapsar; satır yoksa sayım bütün ürünleri kapsar. Şema sürümüne bağlı
+  // değil (tek_raf ile aynı gerekçe).
+  db.exec(`CREATE TABLE IF NOT EXISTS count_product(
+    session_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    PRIMARY KEY(session_id, product_id)
+  )`);
+  // "Tekilleştirilemiyor" sütunları tablonun ilk halinde yoktu (geliştirme sırasında açılmış veritabanları için eklenir).
+  const tekRafSutunlar = new Set(db.prepare('PRAGMA table_info(tek_raf)').all().map((c) => c.name));
+  for (const [ad, tanim] of [['skip_at', 'INTEGER'], ['skip_by', "TEXT NOT NULL DEFAULT ''"], ['skip_device', "TEXT NOT NULL DEFAULT ''"], ['skip_reason', "TEXT NOT NULL DEFAULT ''"]]) {
+    if (!tekRafSutunlar.has(ad)) db.exec(`ALTER TABLE tek_raf ADD COLUMN ${ad} ${tanim}`);
+  }
 }
 
 // Hazırlanmış sorgular saklanır: aynı sorgu (terminal isteği başına onlarca kez) her seferinde yeniden derlenmez.
@@ -568,4 +707,13 @@ function close() {
 // Veritabanı her açıldığında artar (yedekten dönüş): bellekteki türetilmiş veriler (ana veri aynaları) bununla geçersizleşir.
 let acilisNo = 0;
 
-module.exports = { open, get, all, run, tx, set, meta, backup, close, file: () => dosya, degisenAl, tabloSayaci, acilis: () => acilisNo, txIcinde: () => derinlik > 0 };
+/**
+ * Programda kaynağa bağlı kayıt var mı (raf, raftaki stok, hareket, işlem, sayım, transfer, sipariş). Veri kaynağı değişimi
+ * buna bakar: bu kayıtlar ürün ve belge kimliklerini taşır, kaynak değişince yanlış ürüne bağlanırdı.
+ */
+const KAYNAGA_BAGLI = ['shelf', 'location', 'movement', 'op', 'count_session', 'transfer', 'siparis'];
+function kayitVar() {
+  return KAYNAGA_BAGLI.some((t) => Boolean(get(`SELECT 1 AS x FROM ${t} LIMIT 1`)));
+}
+
+module.exports = { open, get, all, run, tx, set, meta, backup, close, kayitVar, file: () => dosya, degisenAl, tabloSayaci, acilis: () => acilisNo, txIcinde: () => derinlik > 0 };

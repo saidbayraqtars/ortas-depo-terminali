@@ -1,38 +1,61 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, belirtecYaz, Btn, Ctx, HataSiniri, Icon, oturumDinle, useHash } from './lib.jsx';
+import { KisayolListesi, Palet, useKisayollar } from './kisayol.jsx';
 import Ozet from './sayfalar/Ozet.jsx';
 import Kabul, { KabulDetay } from './sayfalar/Kabul.jsx';
-import Urunler, { UrunDetay } from './sayfalar/Urunler.jsx';
+import Urunler from './sayfalar/Urunler.jsx';
 import Raflar, { RafDetay } from './sayfalar/Raflar.jsx';
-import Sayimlar, { SayimDetay } from './sayfalar/Sayimlar.jsx';
-import Bekleme from './sayfalar/Bekleme.jsx';
+import Sayimlar from './sayfalar/Sayimlar.jsx';
+import TekRaf from './sayfalar/TekRaf.jsx';
 import Transferler from './sayfalar/Transferler.jsx';
-import VegaYazimlari from './sayfalar/VegaYazimlari.jsx';
-import Hareketler from './sayfalar/Hareketler.jsx';
-import Raporlar from './sayfalar/Raporlar.jsx';
-import Kullanicilar from './sayfalar/Kullanicilar.jsx';
-import Cihazlar from './sayfalar/Cihazlar.jsx';
+import Siparisler from './sayfalar/Siparisler.jsx';
+import KullanicilarCihazlar from './sayfalar/KullanicilarCihazlar.jsx';
+import RaporKatalog from './sayfalar/RaporKatalog.jsx';
 import Ayarlar from './sayfalar/Ayarlar.jsx';
+import Kurulum, { KURULUM_ANAHTAR } from './sayfalar/Kurulum.jsx';
 
-// ['#', başlık] menüde grup başlığıdır; gerisi [yol, simge, ad, sayı].
+/**
+ * Sol menü. Her satır görünür sırasıyla 1-9, 0 tuşuna bağlanır (Siparişler yoksa sonrakiler birer yukarı kayar; numara
+ * her zaman satırın yanında yazılıdır). `gorunur`: veri kaynağı o özelliği destekliyorsa görünür.
+ */
 const MENU = [
-  ['/ozet', 'home', 'Özet'],
-  ['#', 'Günlük iş'],
-  ['/kabul', 'package', 'Mal kabul', (d) => d?.sayilar.bekleyenUrun],
-  ['/transfer', 'truck', 'Depo transferi', (d) => d?.sayilar.transferDikkat],
-  ['/sayimlar', 'count', 'Sayımlar', (d) => d?.sayilar.onayBekleyen],
-  ['#', 'Stok'],
-  ['/urunler', 'box', 'Ürün ve stok'],
-  ['/raflar', 'layers', 'Raflar'],
-  ['/bekleme', 'calendar', 'Bekleme depoları'],
-  ['#', 'Takip'],
-  ['/hareketler', 'history', 'Hareketler'],
-  ['/raporlar', 'users', 'Çalışan raporu'],
-  ['/vega-yazimlari', 'undo', "Vega'ya yazılanlar"],
-  ['#', 'Yönetim'],
-  ['/kullanicilar', 'users', 'Kullanıcılar'],
-  ['/cihazlar', 'mobile', 'Cihazlar'],
-  ['/ayarlar', 'settings', 'Ayarlar'],
+  { grup: 'Bugün' },
+  { yol: '/ozet', ikon: 'home', ad: 'Özet' },
+  { yol: '/kabul', ikon: 'package', ad: 'Mal kabul', sayi: (d) => d?.sayilar.bekleyenUrun },
+  { yol: '/siparisler', ikon: 'upload', ad: 'Siparişler', sayi: (d) => (d?.sayilar.siparisBekleyen || 0) + (d?.sayilar.siparisHazirlanan || 0), gorunur: (d) => Boolean(d?.kaynak?.yetenekler?.siparis && d?.siparisAcik) },
+  { yol: '/transfer', ikon: 'truck', ad: 'Transferler', sayi: (d) => d?.sayilar.transferDikkat },
+  { yol: '/sayimlar', ikon: 'count', ad: 'Sayımlar', sayi: (d) => d?.sayilar.onayBekleyen },
+  { grup: 'Stok' },
+  { yol: '/urunler', ikon: 'box', ad: 'Ürünler' },
+  { yol: '/raflar', ikon: 'layers', ad: 'Raflar' },
+  { yol: '/tek-raf', ikon: 'layers', ad: 'Tek rafa düşür', sayi: (d) => d?.sayilar.tekRaf },
+  { grup: 'Raporlar' },
+  { yol: '/raporlar', ikon: 'folder', ad: 'Raporlar' },
+  { grup: 'Yönetim' },
+  { yol: '/kullanicilar', ikon: 'users', ad: 'Kullanıcılar ve cihazlar' },
+  { yol: '/ayarlar', ikon: 'settings', ad: 'Ayarlar' },
+];
+
+/** Menüde satırı olmayan sayfalar hangi satırı seçili gösterir. */
+const ESLE = {
+  '/urun': '/urunler',
+  '/siparis': '/siparisler',
+  '/raf': '/raflar',
+  '/sayim': '/sayimlar',
+  '/cihazlar': '/kullanicilar',
+  '/bekleme': '/ayarlar',
+  '/hareketler': '/raporlar',
+  '/vega-yazimlari': '/raporlar',
+};
+
+/** Ctrl K paletinde aranabilen, menüde satırı olmayan sayfalar. */
+const EK_SAYFALAR = [
+  { yol: '/bekleme', ikon: 'calendar', ad: 'Bekleme depoları', anahtar: ['ayarlar', 'mahsup'] },
+  { yol: '/cihazlar', ikon: 'mobile', ad: 'Cihazlar', anahtar: ['terminal', 'qr'] },
+  { yol: '/kurulum', ikon: 'database', ad: 'Kurulum sihirbazı', anahtar: ['ilk açılış', 'vega', 'bağlantı', 'firma'] },
+  { yol: '/raporlar/calisan', ikon: 'folder', ad: 'Çalışan performansı', anahtar: ['rapor', 'prim'] },
+  { yol: '/raporlar/hareketler', ikon: 'history', ad: 'Rafa kaldırma günlüğü ve hareketler', anahtar: ['rapor', 'hareket'] },
+  { yol: '/raporlar/vega-yazimlari', ikon: 'undo', ad: "Vega'ya yazılanlar", anahtar: ['rapor', 'geri al', 'fiş'] },
 ];
 
 function Sayfa({ yol }) {
@@ -42,36 +65,60 @@ function Sayfa({ yol }) {
     case 'kabul':
       return p ? <KabulDetay id={p} /> : <Kabul />;
     case 'urunler':
-      return <Urunler />;
     case 'urun':
-      return <UrunDetay id={p} />;
+      return <Urunler secili={kok === 'urun' ? p : ''} />;
     case 'raflar':
       return <Raflar />;
     case 'raf':
       return <RafDetay depo={Number(p)} kod={decodeURIComponent(b || '')} />;
     case 'sayimlar':
-      return <Sayimlar />;
     case 'sayim':
-      return <SayimDetay id={p} />;
+      return <Sayimlar secili={kok === 'sayim' ? p : ''} />;
     case 'bekleme':
-      return <Bekleme />;
+      return <Ayarlar kategori="bekleme" />;
+    case 'tek-raf':
+      return <TekRaf />;
     case 'transfer':
       return <Transferler />;
-    case 'hareketler':
-      return <Hareketler />;
+    case 'siparisler':
+    case 'siparis':
+      return <Siparisler secili={kok === 'siparis' ? p : ''} />;
     case 'raporlar':
-      return <Raporlar />;
+      return <RaporKatalog anahtar={p} />;
+    case 'hareketler':
+      return <RaporKatalog anahtar="hareketler" />;
     case 'vega-yazimlari':
-      return <VegaYazimlari />;
+      return <RaporKatalog anahtar="vega-yazimlari" />;
     case 'kullanicilar':
-      return <Kullanicilar />;
+      return <KullanicilarCihazlar sekme="kullanicilar" />;
     case 'cihazlar':
-      return <Cihazlar />;
+      return <KullanicilarCihazlar sekme="cihazlar" />;
     case 'ayarlar':
-      return <Ayarlar />;
+      return <Ayarlar kategori={p} />;
     default:
       return <Ozet />;
   }
+}
+
+/** Seçilen logo (B, koli): marka/taslak/isaret-B-koyu.svg. */
+/** Logo işareti (marka B, koli). Açık zeminde (kurulum) petrol, koyu menüde açık deniz rengi. */
+function Isaret({ renk = '#8fd3dc' }) {
+  return (
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <path d="M50 14 L81 32 L81 68 L50 86 L19 68 L19 32 Z" fill="none" stroke={renk} strokeWidth="8" strokeLinejoin="round" />
+      <path d="M19 32 L50 50 L81 32 M50 50 L50 86" fill="none" stroke={renk} strokeWidth="8" strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx="50" cy="14" r="8.5" fill="#e8613f" />
+    </svg>
+  );
+}
+
+function Marka({ alt, acik = false }) {
+  return (
+    <div className="brand">
+      <div className="brand-mark"><Isaret renk={acik ? '#0e5b6e' : undefined} /></div>
+      <div><b>ARC <i>Depo</i></b>{alt && <span>{alt}</span>}</div>
+    </div>
+  );
 }
 
 function Giris({ tamam }) {
@@ -94,10 +141,7 @@ function Giris({ tamam }) {
   return (
     <div className="login">
       <form className="card" onSubmit={gir}>
-        <div className="brand" style={{ padding: 0 }}>
-          <div className="brand-mark"><Icon name="layers" /></div>
-          <div><b>Ortaş Depo</b><span className="muted">Yönetici</span></div>
-        </div>
+        <Marka alt="Yönetici" />
         {bilgi && !bilgi.parolaVar ? (
           <div className="notice warn"><Icon name="lock" /><p>Ağdan yönetim için önce sunucu bilgisayarında Ayarlar › Güvenlik'ten yönetici parolası belirleyin.</p></div>
         ) : (
@@ -115,10 +159,13 @@ function Giris({ tamam }) {
   );
 }
 
+const KAYNAK_AD = { vega: 'Vega', arcteknik: 'ArcTeknik' };
+
 export default function App() {
   const yol = useHash();
   const [durum, setDurum] = useState(null);
-  const [surum, setSurum] = useState(0);
+  const [degisiklik, setDegisiklik] = useState(0);
+  const [yenileSayac, setYenileSayac] = useState(0);
   // Yönetim ekranının depo süzgeci: '' = bütün depolar. Bu bilgisayarda hatırlanır.
   const [depo, setDepoState] = useState(() => {
     try {
@@ -135,6 +182,8 @@ export default function App() {
   };
   const [oturum, setOturum] = useState(null); // null: bilinmiyor
   const [toasts, setToasts] = useState([]);
+  const [palet, setPalet] = useState(false);
+  const [yardim, setYardim] = useState(false);
   const tid = useRef(0);
 
   const toast = useCallback((metin, hata = false) => {
@@ -147,9 +196,16 @@ export default function App() {
     try {
       const d = await api('/durum');
       setDurum(d);
-      setSurum((s) => (s !== d.degisiklik ? d.degisiklik : s));
+      setDegisiklik((s) => (s !== d.degisiklik ? d.degisiklik : s));
     } catch {}
   }, []);
+
+  // Elle yenile (R ya da palet): durum yeniden sorulur, açık sayfanın verisi hemen yeniden çekilir.
+  const elleYenile = useCallback(() => {
+    durumAl();
+    setYenileSayac((c) => c + 1);
+    toast('Yenilendi');
+  }, [durumAl, toast]);
 
   // Sunucuya ulaşılamazsa (program yeni açıldı, sunucu meşgul) boş ekranda kalınmaz: durum yazılır, kendiliğinden yeniden denenir.
   const [baglanti, setBaglanti] = useState('');
@@ -185,6 +241,69 @@ export default function App() {
     };
   }, [oturum, durumAl]);
 
+  const menu = useMemo(() => {
+    let n = 0;
+    const gorunen = [];
+    const sonuc = [];
+    for (const m of MENU) {
+      if (m.grup) {
+        sonuc.push(m);
+        continue;
+      }
+      if (m.gorunur && !m.gorunur(durum)) continue;
+      const tus = n < 10 ? String((n + 1) % 10) : '';
+      n += 1;
+      gorunen.push({ ...m, tus });
+      sonuc.push({ ...m, tus });
+    }
+    return { sonuc, gorunen };
+  }, [durum]);
+
+  const sayfaTus = useMemo(() => Object.fromEntries(menu.gorunen.map((m) => [m.yol, m.tus])), [menu]);
+  const sayfaListesi = useMemo(
+    () => [
+      ...menu.gorunen.map((m) => ({ yol: m.yol, ikon: m.ikon, ad: m.ad, tus: m.tus })),
+      ...EK_SAYFALAR,
+    ],
+    [menu],
+  );
+
+  const paletAc = useCallback(() => setPalet(true), []);
+  const yardimAc = useCallback(() => setYardim(true), []);
+  const detayMi = () => {
+    const [k, a] = window.location.hash.slice(1).split('/').filter(Boolean);
+    return k === 'raf' || (k === 'kabul' && Boolean(a));
+  };
+  useKisayollar({
+    sayfalar: menu.gorunen.map((m) => m.yol),
+    paletAc,
+    yardimAc,
+    yenile: elleYenile,
+    geriAc: detayMi,
+  });
+
+  const eylemler = useMemo(
+    () => [
+      {
+        ad: 'Veri kaynağını şimdi yenile',
+        ikon: 'refresh',
+        calistir: async () => {
+          try {
+            const r = await api('/vega/yenile', { method: 'POST' });
+            if (r.ok) toast('Veri kaynağı yenilendi');
+            else toast(r.hata || 'Veri kaynağı okunamadı', true);
+            durumAl();
+          } catch (e) {
+            toast(e.message, true);
+          }
+        },
+      },
+      { ad: 'Bu ekranı yenile', ikon: 'refresh', ip: 'R', calistir: elleYenile },
+      { ad: 'Kısayolları göster', ikon: 'info', ip: '?', calistir: () => setYardim(true) },
+    ],
+    [toast, durumAl, elleYenile],
+  );
+
   if (oturum === null) {
     return (
       <div className="login">
@@ -197,51 +316,61 @@ export default function App() {
   }
   if (!oturum) return <Giris tamam={() => setOturum(true)} />;
 
+  // İlk açılış: veri kaynağı ayarlanmamışsa ve bu bilgisayarda sihirbaz bitirilmemiş ya da atlanmamışsa sihirbaz açılır.
+  // Ctrl K › Kurulum sihirbazı ile (#/kurulum) her zaman açılır.
+  const kurulumAcik = yol.startsWith('/kurulum') || (durum && !durum.vega?.hazir && !localStorage.getItem(KURULUM_ANAHTAR));
+  if (kurulumAcik) {
+    return (
+      <Ctx.Provider value={{ surum: degisiklik, yenileSayac, toast, durum, yenile: durumAl, depo, setDepo, paletAc, yardimAc, sayfaTus }}>
+        <Kurulum marka={<Marka acik />} bitti={() => { window.location.hash = '/ozet'; durumAl(); }} />
+        <div className="toasts">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.hata ? 'err' : ''}`}><Icon name={t.hata ? 'alert' : 'check'} size={16} /> {t.metin}</div>
+          ))}
+        </div>
+      </Ctx.Provider>
+    );
+  }
+
   const aktif = '/' + (yol.split('/')[1] || 'ozet');
-  const esle = { '/kabul': '/kabul', '/urun': '/urunler', '/raf': '/raflar', '/sayim': '/sayimlar' };
-  const secili = esle[aktif] || aktif;
+  const secili = ESLE[aktif] || aktif;
   const v = durum?.vega;
+  const kaynakAd = KAYNAK_AD[durum?.kaynak?.tur] || 'Veri kaynağı';
+  const acikTerminal = (durum?.cihazlar || []).filter((c) => c.active && c.last_seen && Date.now() - c.last_seen < 3 * 60 * 1000).length;
+  const kaynakDurum = v?.ok ? ['', 'bağlı'] : v?.calisiyor || (v?.hazir && !v?.hata) ? ['bekle', 'okunuyor'] : ['yok', 'yok'];
 
   return (
-    <Ctx.Provider value={{ surum, toast, durum, yenile: durumAl, depo, setDepo }}>
+    <Ctx.Provider value={{ surum: degisiklik + yenileSayac / 1000, yenileSayac, toast, durum, yenile: durumAl, depo, setDepo, paletAc, yardimAc, sayfaTus }}>
       <div className="shell">
         <nav className="side">
-          <div className="brand">
-            <div className="brand-mark"><Icon name="layers" /></div>
-            <div><b>Ortaş Depo</b><span>Yönetici</span></div>
-          </div>
+          <Marka />
           {(durum?.depolar?.length || 0) > 1 && (
             <select className="inp depo-sec" value={depo} onChange={(e) => setDepo(e.target.value)} title="Ekranlarda gösterilecek depo">
               <option value="">Bütün depolar</option>
               {durum.depolar.map((d) => <option key={d.ind} value={d.ind}>{d.ad}</option>)}
             </select>
           )}
-          {MENU.map(([h, ic, ad, say]) => {
-            if (h === '#') return <div key={ic} className="nav-grup">{ic}</div>;
-            const n = say ? say(durum) : 0;
+          {menu.sonuc.map((m) => {
+            if (m.grup) return <div key={m.grup} className="nav-grup">{m.grup}</div>;
+            const n = m.sayi ? m.sayi(durum) : 0;
             return (
-              <a key={h} href={'#' + h} className={`nav-item ${secili === h ? 'on' : ''}`} title={ad}>
-                <Icon name={ic} size={19} />
-                <span className="lbl">{ad}</span>
+              <a key={m.yol} href={'#' + m.yol} className={`nav-item ${secili === m.yol ? 'on' : ''}`} title={m.ad}>
+                <Icon name={m.ikon} size={19} />
+                <span className="lbl">{m.ad}</span>
                 {n > 0 && <span className="badge-n">{n}</span>}
+                {m.tus && <kbd className="kbd">{m.tus}</kbd>}
               </a>
             );
           })}
           <div className="side-foot">
-            <div className="row">
-              {v?.ok ? (
-                <span className="pill on"><Icon name="database" size={13} /> Vega bağlı</span>
-              ) : v?.calisiyor || (v?.hazir && !v?.hata) ? (
-                <span className="pill on"><Icon name="refresh" size={13} className="spin" /> Vega okunuyor</span>
-              ) : (
-                <span className="pill off" title={v?.hata || ''}><Icon name="wifiOff" size={13} /> Vega yok</span>
-              )}
-            </div>
-            <div>Terminal adresi</div>
-            {(durum?.adresler || []).slice(0, 2).map((a) => (
+            <a className="durum" href="#/ayarlar" title={v?.hata || 'Veri kaynağı bağlantı durumu'}>
+              <span className={`nokta ${kaynakDurum[0]}`} />
+              {kaynakAd} {kaynakDurum[1]} · {acikTerminal} terminal açık
+            </a>
+            {(durum?.adresler || []).slice(0, 1).map((a) => (
               <div key={a.ip} className="addr">http://{a.ip}:{durum.port}</div>
             ))}
-            <div>Sürüm {durum?.surum}</div>
+            <div>Sürüm {durum?.surum} · <a href="#" style={{ color: 'inherit' }} onClick={(e) => { e.preventDefault(); setYardim(true); }}>Kısayollar ?</a></div>
           </div>
         </nav>
         <main className="main">
@@ -252,6 +381,8 @@ export default function App() {
           </div>
         </main>
       </div>
+      {palet && <Palet kapat={() => setPalet(false)} sayfalar={sayfaListesi} eylemler={eylemler} varsayilanDepo={durum?.varsayilanDepo} />}
+      {yardim && <KisayolListesi kapat={() => setYardim(false)} />}
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.hata ? 'err' : ''}`}>

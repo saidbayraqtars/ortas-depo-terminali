@@ -3,6 +3,7 @@ package tr.arcteknik.depo.ui
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,7 +50,12 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -57,6 +63,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -127,9 +134,13 @@ fun Screen(
 @Composable
 fun TopBar(title: String, sub: String?, online: Boolean, onBack: (() -> Unit)?, monoTitle: Boolean = false, trailing: @Composable RowScope.() -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().height(56.dp).background(C.Bar).padding(start = if (onBack != null) 4.dp else 16.dp, end = 12.dp),
+        Modifier.fillMaxWidth().height(60.dp).background(C.Bar).padding(start = if (onBack != null) 4.dp else 14.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onBack == null) {
+            ArcMark(30.dp)
+            Spacer(Modifier.width(10.dp))
+        }
         if (onBack != null) {
             // Odak almaz: okutma alanı ekrandan kalkınca odak buraya geçiyordu ve klavye modundaki okuyucunun
             // sonraki Enter'ı geri tuşuna basıp ekranı kapatıyordu.
@@ -149,17 +160,35 @@ fun TopBar(title: String, sub: String?, online: Boolean, onBack: (() -> Unit)?, 
     }
 }
 
+/** ARC Depo işareti (koli, mercan nokta). Çizgi rengi koyu zeminde [C.Sea], açık zeminde [C.Accent] verilir. */
+@Composable
+fun ArcMark(size: Dp, modifier: Modifier = Modifier, line: Color = C.Sea) {
+    Canvas(modifier.size(size)) {
+        val s = this.size.minDimension / 100f
+        val st = Stroke(width = 8f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val outer = Path().apply {
+            moveTo(50f * s, 14f * s); lineTo(81f * s, 32f * s); lineTo(81f * s, 68f * s)
+            lineTo(50f * s, 86f * s); lineTo(19f * s, 68f * s); lineTo(19f * s, 32f * s); close()
+        }
+        val inner = Path().apply {
+            moveTo(19f * s, 32f * s); lineTo(50f * s, 50f * s); lineTo(81f * s, 32f * s)
+            moveTo(50f * s, 50f * s); lineTo(50f * s, 86f * s)
+        }
+        drawPath(outer, line, style = st)
+        drawPath(inner, line, style = st)
+        drawCircle(C.Coral, 8.5f * s, Offset(50f * s, 14f * s))
+    }
+}
+
+/** Üst çubuktaki bağlantı durumu: simge + yazı, kutu yok (tasarım t1). */
 @Composable
 fun NetPill(online: Boolean) {
-    val bg = if (online) C.OnlineBg else C.OfflineBg
-    val fg = if (online) C.OnlineText else C.OfflineText
-    Row(
-        Modifier.clip(RoundedCornerShape(14.dp)).background(bg).height(28.dp).padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(fg))
-        Text(if (online) "Çevrimiçi" else "Çevrimdışı", color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    val fg = if (online) C.BarSub else C.OfflineText
+    // Dar ekranda (320 dp) yalnız simge kalır; durum rengi ve simgeden anlaşılır.
+    val dar = LocalConfiguration.current.screenWidthDp < 340
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(if (online) Ic.Wifi else Ic.WifiOff, if (dar) (if (online) "Çevrimiçi" else "Çevrimdışı") else null, tint = fg, modifier = Modifier.size(18.dp))
+        if (!dar) Text(if (online) "Çevrimiçi" else "Çevrimdışı", color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -175,7 +204,7 @@ fun Card(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     var m = modifier.fillMaxWidth().clip(shape).background(bg).border(borderWidth, border, shape)
     if (onClick != null) m = m.clickable(onClick = onClick)
     Column(m.padding(padding), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
@@ -201,25 +230,33 @@ fun <T> LimitedList(items: List<T>, keyOf: (T) -> Any, limit: Int = 60, row: @Co
     }
 }
 
+/** Ana eylem: petrol, beyaz yazı. [coral] işi bitiren ya da kritik eylem içindir ("Bitir", "Eksikle kapat"). */
 @Composable
-fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true) {
-    val shape = RoundedCornerShape(10.dp)
-    Box(
-        modifier.heightIn(min = 52.dp).clip(shape).background(if (enabled) C.Accent else C.Disabled)
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
+fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, coral: Boolean = false, icon: ImageVector? = null) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier.heightIn(min = 56.dp).clip(shape).background(if (!enabled) C.Disabled else if (coral) C.Coral else C.Accent)
+            .focusProperties { canFocus = false }.clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = if (enabled) C.Ink else C.DisabledText, fontWeight = FontWeight.Bold, fontSize = 16.sp, textAlign = TextAlign.Center)
+        val fg = if (enabled) Color.White else C.DisabledText
+        if (icon != null) {
+            Icon(icon, null, tint = fg, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 16.sp, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
 fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), icon: ImageVector? = null, dark: Boolean = false, enabled: Boolean = true) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     Row(
-        modifier.heightIn(min = 48.dp).clip(shape).background(if (dark) C.Bar else C.Surface)
-            .border(BorderStroke(1.5.dp, if (dark) Color.White else C.Bar), shape)
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
+        modifier.heightIn(min = 52.dp).clip(shape).background(if (dark) C.Bar else if (enabled) C.Surface else C.Ground)
+            .border(BorderStroke(1.5.dp, if (dark) Color.White else C.Edge), shape)
+            // Alt çubuktaki düğmeler odak almaz: klavye kipindeki okuyucunun Enter'ı "Vazgeç"e ya da "Gönder"e basmasın.
+            .focusProperties { canFocus = false }.clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -250,9 +287,9 @@ fun Divider() {
 @Composable
 fun Badge(n: Int, modifier: Modifier = Modifier) {
     Box(
-        modifier.widthIn(min = 26.dp).height(26.dp).clip(RoundedCornerShape(13.dp)).background(C.Accent).padding(horizontal = 8.dp),
+        modifier.widthIn(min = 26.dp).height(26.dp).clip(RoundedCornerShape(13.dp)).background(C.Coral).padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
-    ) { Text("$n", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+    ) { Text("$n", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White) }
 }
 
 enum class Tone { Ok, Warn, Err, Info }
@@ -263,14 +300,19 @@ fun Notice(text: String, tone: Tone, title: String? = null, icon: ImageVector? =
         Tone.Ok -> Triple(C.OkBg, C.OkText, C.Ok)
         Tone.Warn -> Triple(C.WarnBg, C.WarnText, C.Warn)
         Tone.Err -> Triple(C.ErrBg, C.Err, C.Err)
-        Tone.Info -> Triple(C.InfoBg, C.InfoText, C.InfoBg)
+        Tone.Info -> Triple(C.AccentBg, C.AccentDark, C.Accent)
+    }
+    val simge = icon ?: when (tone) {
+        Tone.Ok -> Ic.Check
+        Tone.Warn, Tone.Err -> Ic.Alert
+        Tone.Info -> Ic.Info
     }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(bg).border(1.5.dp, br, RoundedCornerShape(10.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg).padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (icon != null) Icon(icon, null, tint = br, modifier = Modifier.size(24.dp))
-        Column {
+        Icon(simge, null, tint = br, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f)) {
             if (title != null) Text(title, color = fg, fontWeight = FontWeight.Bold)
             Text(text, color = fg, fontSize = 13.sp)
         }
@@ -278,8 +320,8 @@ fun Notice(text: String, tone: Tone, title: String? = null, icon: ImageVector? =
 }
 
 @Composable
-fun MonoText(text: String, size: Int = 15, weight: FontWeight = FontWeight.SemiBold, color: Color = C.Ink, modifier: Modifier = Modifier) {
-    Text(text, modifier, fontFamily = Mono, fontSize = size.sp, fontWeight = weight, color = color, maxLines = 1)
+fun MonoText(text: String, size: Int = 15, weight: FontWeight = FontWeight.SemiBold, color: Color = C.Ink, modifier: Modifier = Modifier, align: TextAlign? = null) {
+    Text(text, modifier, fontFamily = Mono, fontSize = size.sp, fontWeight = weight, color = color, maxLines = 1, textAlign = align)
 }
 
 /** Sağda değer, solda etiket; ürün kartlarındaki "Kabul / Rafta / Kalan" gibi. */
@@ -394,10 +436,10 @@ fun ScanField(
         LaunchedEffect(Unit) { ScanBus.scans.collect { handler(it) } }
     }
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier.fillMaxWidth().heightIn(min = 60.dp).clip(shape)
-            .background(if (active) C.AccentBg else C.Surface)
+            .background(C.Surface)
             .border(2.dp, if (active) C.Accent else C.Field, shape)
             .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -408,7 +450,7 @@ fun ScanField(
             if (text.isEmpty()) {
                 Column {
                     Text(title, fontWeight = FontWeight.SemiBold)
-                    Hint(hint)
+                    if (hint.isNotBlank()) Hint(hint)
                 }
             }
             BasicTextField(
@@ -473,7 +515,7 @@ fun QtyStepper(value: Double, onChange: (Double) -> Unit, max: Double? = null, s
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (small) 6.dp else 10.dp)) {
-        StepButton(Ic.Minus, "Azalt", box) { onChange((value - 1).coerceAtLeast(0.0)) }
+        StepButton(Ic.Minus, "Azalt", box, filled = false, enabled = value > 0) { onChange((value - 1).coerceAtLeast(0.0)) }
         Box {
         BasicTextField(
             value = text,
@@ -486,9 +528,9 @@ fun QtyStepper(value: Double, onChange: (Double) -> Unit, max: Double? = null, s
             textStyle = TextStyle(fontFamily = Mono, fontSize = if (small) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, color = C.Ink),
             // Okutma alanı kaybolunca odak buraya kayıyor; klavye yalnız dokununca açılsın.
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done, showKeyboardOnFocus = false),
-            modifier = Modifier.width(if (small) 48.dp else 72.dp).height(box).clip(RoundedCornerShape(10.dp))
-                .background(if (small) C.Surface else C.AccentBg)
-                .border(2.dp, if (small) C.Surface else C.Accent, RoundedCornerShape(10.dp))
+            modifier = Modifier.width(if (small) 44.dp else 60.dp).height(box).clip(RoundedCornerShape(10.dp))
+                .background(if (editing) C.Surface else Color.Transparent)
+                .border(2.dp, if (editing) C.Accent else Color.Transparent, RoundedCornerShape(10.dp))
                 .focusProperties { canFocus = editing }
                 .focusRequester(focus)
                 .onFocusChanged { if (!it.isFocused && editing) editing = false }
@@ -498,17 +540,18 @@ fun QtyStepper(value: Double, onChange: (Double) -> Unit, max: Double? = null, s
             Box(Modifier.matchParentSize().clickable { editing = true })
         }
         }
-        StepButton(Ic.Plus, "Artır", box) { onChange(if (max != null) (value + 1).coerceAtMost(max) else value + 1) }
+        StepButton(Ic.Plus, "Artır", box, filled = true, enabled = max == null || value < max) { onChange(if (max != null) (value + 1).coerceAtMost(max) else value + 1) }
     }
 }
 
 @Composable
-private fun StepButton(icon: ImageVector, label: String, size: Dp, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+internal fun StepButton(icon: ImageVector, label: String, size: Dp, filled: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val bg = if (filled) (if (enabled) C.Accent else C.AccentOff) else C.Surface
     Box(
-        Modifier.size(size).clip(shape).background(C.Surface).border(1.5.dp, C.Bar, shape).clickable(onClick = onClick),
+        Modifier.size(size).clip(CircleShape).background(bg).then(if (filled) Modifier else Modifier.border(1.5.dp, C.Edge, CircleShape))
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, contentDescription = label, tint = C.Ink, modifier = Modifier.size(22.dp)) }
+    ) { Icon(icon, contentDescription = label, tint = if (filled) Color.White else if (enabled) C.Ink else C.Muted, modifier = Modifier.size(22.dp)) }
 }
 
 /** Ekranın altında kısa süre görünen bilgi/hata satırı. */
@@ -516,7 +559,6 @@ private fun StepButton(icon: ImageVector, label: String, size: Dp, onClick: () -
 fun MessageBar(text: String?, error: Boolean) {
     if (text == null) return
     Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (error) C.ErrBg else C.OkBg)
-            .border(1.5.dp, if (error) C.Err else C.Ok, RoundedCornerShape(10.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (error) C.ErrBg else C.OkBg).padding(12.dp),
     ) { Text(text, color = if (error) C.Err else C.OkText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
 }

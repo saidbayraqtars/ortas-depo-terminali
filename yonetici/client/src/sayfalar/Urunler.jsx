@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alan, api, Ara, Btn, Durum, HAREKET, Icon, indir, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Ara, Btn, Durum, GomuluCtx, HAREKET, Icon, indir, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
 import EtiketPenceresi from './Etiket.jsx';
 
 function useGecikmeli(deger, ms = 300) {
@@ -22,7 +22,11 @@ const FILTRE = [
 
 const ZIMMET = { VEGA: ['Vega kartı', 'b-info'], IMPORT: ['Excel', 'b-mute'], ADMIN: ['Elle', 'b-mute'], TERMINAL: ['Terminal', 'b-info'] };
 
-export default function Urunler() {
+/**
+ * Ürünler: solda arama sonucu liste (terminalde mi rozetiyle), sağda seçilen ürünün ayrıntısı. Seçim adreste durur
+ * (#/urun/<kart no>); ↑ ↓ ile listede gezilir. Terminale gitmeyen ürünün sağ bölmesinde hangi koşulun tutmadığı yazar.
+ */
+export default function Urunler({ secili = '' }) {
   const [q, setQ] = useState('');
   const [filtre, setFiltre] = useState('hepsi');
   const ara = useGecikmeli(q);
@@ -30,9 +34,9 @@ export default function Urunler() {
   const yol = `/urunler?filtre=${filtre}&q=${encodeURIComponent(ara)}${qs}`;
   const { veri, hata, yukleniyor } = useVeri(yol, [yol], { enAz: 20000 });
   const { toast } = useApp();
-  const [secili, setSecili] = useState(() => new Set());
+  const [isaretli, setIsaretli] = useState(() => new Set());
   const [etiket, setEtiket] = useState(false);
-  const sec = (id) => setSecili((s) => {
+  const isaretle = (id) => setIsaretli((s) => {
     const n = new Set(s);
     if (n.has(id)) n.delete(id);
     else n.add(id);
@@ -40,52 +44,80 @@ export default function Urunler() {
   });
   const [tani, setTani] = useState(false);
   const gorunen = veri?.liste || [];
-  const hepsi = gorunen.length > 0 && gorunen.every((u) => secili.has(u.id));
+  const aktifId = secili || (gorunen[0] ? String(gorunen[0].id) : '');
   return (
     <>
-      <SayfaBaslik baslik="Ürün ve stok" alt={`Vega stoku ile raflardaki miktarın karşılaştırması · ${depo ? `${ad(depo)} deposu` : 'bütün depolar'}`}>
-        <Btn icon="search" onClick={() => setTani(true)}>Neden terminalde yok?</Btn>
-        <Btn icon="barcode" disabled={!secili.size} onClick={() => setEtiket(true)}>Barkod etiketi{secili.size ? ` (${secili.size})` : ''}</Btn>
-        <Btn icon="export" onClick={() => indir(`/urunler.csv?filtre=${filtre}&q=${encodeURIComponent(ara)}${qs}`, 'urunler.csv').catch((e) => toast(e.message, true))}>Excel (CSV)</Btn>
+      <SayfaBaslik baslik="Ürünler" alt={`Ad, kod ya da barkod${depo ? ` · ${ad(depo)} deposu` : ''}`}>
+        <Btn icon="search" kisayol="T" onClick={() => setTani(true)}>Neden terminalde yok?</Btn>
+        <Btn icon="barcode" kisayol="E" disabled={!isaretli.size} onClick={() => setEtiket(true)}>Etiket bas{isaretli.size ? ` (${isaretli.size})` : ''}</Btn>
+        <Btn icon="export" kisayol="X" onClick={() => indir(`/urunler.csv?filtre=${filtre}&q=${encodeURIComponent(ara)}${qs}`, 'urunler.csv').catch((e) => toast(e.message, true))}>Excel</Btn>
       </SayfaBaslik>
-      <div className="notice info" style={{ marginBottom: 14 }}>
-        <Icon name="info" />
-        <p><b>Yerleşmemiş</b> = Vega stoku − raflardaki toplam − rafa kaldırılmayı bekleyen. Artı değer rafı belli olmayan mal; eksi değer raflarda Vega'dan fazla görünen mal (sayım gerekebilir).</p>
-      </div>
-      <div className="card">
-        <div className="toolbar">
-          <Ara deger={q} degis={setQ} yer="Kod, ad ya da barkod" otomatik />
-          <Secim deger={filtre} degis={setFiltre} secenekler={FILTRE} />
-          <div className="grow" />
-          {veri && <span className="muted">{miktar(veri.toplam)} ürün{veri.toplam > veri.liste.length ? ` (ilk ${veri.liste.length})` : ''}</span>}
-        </div>
-        <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={veri && veri.liste.length === 0 && 'Eşleşen ürün yok.'}>
-          <div className="tbl-wrap">
-            <table className="tbl">
-              <thead>
-                <tr><th style={{ width: 36 }}><input type="checkbox" checked={hepsi} onChange={() => setSecili(hepsi ? new Set() : new Set(gorunen.map((u) => u.id)))} aria-label="Hepsini seç" /></th><th>Ürün</th><th>Birim</th><th className="num">Vega stok</th><th className="num">Rafta</th><th className="num">Raf</th><th className="num">Rafa kaldırılacak</th><th className="num">Yerleşmemiş</th></tr>
-              </thead>
-              <tbody>
-                {veri?.liste.map((u) => (
-                  <tr key={u.id} className="click" onClick={() => (window.location.hash = `/urun/${u.id}`)}>
-                    <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={secili.has(u.id)} onChange={() => sec(u.id)} /></td>
-                    <td><div className="name">{u.name}</div><div className="code">{u.code}</div></td>
-                    <td className="muted">{u.unit}</td>
-                    <td className="num">{miktar(u.vegaStock)}</td>
-                    <td className="num">{miktar(u.raf)}</td>
-                    <td className="num">{u.rafSayisi || ''}</td>
-                    <td className="num">{u.bekleyen ? miktar(u.bekleyen) : ''}</td>
-                    <td className={`num ${u.fark > 0 ? 'neg' : u.fark < 0 ? 'pos' : 'muted'}`}>{u.fark ? miktar(u.fark, true) : '0'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <Ara buyuk deger={q} degis={setQ} yer="Kod, ad ya da barkod yazın" otomatik />
+      <div className="bolme" style={{ marginTop: 14 }}>
+        <div className="card bolme-liste">
+          <div className="toolbar">
+            <select className="inp" value={filtre} onChange={(e) => setFiltre(e.target.value)} aria-label="Süzgeç" style={{ width: 'auto' }}>
+              {FILTRE.map(([k, a]) => <option key={k} value={k}>{a}</option>)}
+            </select>
+            <div className="grow" />
+            {veri && <span className="muted small">{miktar(veri.toplam)} ürün{veri.toplam > veri.liste.length ? ` (ilk ${veri.liste.length})` : ''}</span>}
           </div>
-        </Durum>
+          <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={veri && veri.liste.length === 0 && 'Eşleşen ürün yok.'}>
+            <div className="bolme-kaydir">
+              {gorunen.map((u) => (
+                <a key={u.id} href={`#/urun/${encodeURIComponent(u.id)}`} className={`liste-oge ${String(u.id) === aktifId ? 'on' : ''}`}>
+                  <div className="u">
+                    <span className="row" style={{ gap: 8, minWidth: 0 }}>
+                      <input type="checkbox" checked={isaretli.has(u.id)} onClick={(e) => e.stopPropagation()} onChange={() => isaretle(u.id)} aria-label="Etiket için seç" />
+                      <b className="kirp">{u.name}</b>
+                    </span>
+                    {u.terminalde ? <span className="durum-nokta ok">Terminalde</span> : <span className="durum-nokta yok">Terminalde yok</span>}
+                  </div>
+                  <div className="alt">
+                    <span className="mono">{u.code}</span>
+                    {` · Vega ${miktar(u.vegaStock)} · rafta ${miktar(u.raf)}`}
+                    {u.bekleyen ? ` · bekleyen ${miktar(u.bekleyen)}` : ''}
+                    {u.fark ? <span className={u.fark > 0 ? 'neg' : 'pos'}>{` · yerleşmemiş ${miktar(u.fark, true)}`}</span> : null}
+                  </div>
+                </a>
+              ))}
+            </div>
+          </Durum>
+          <div className="muted small" style={{ padding: '10px 16px 12px', borderTop: '1px solid var(--line-soft)' }}>
+            Yerleşmemiş = Vega stoku − raflardaki − rafa kaldırılmayı bekleyen. Artı: rafı belli olmayan mal; eksi: raflarda Vega'dan fazla görünen mal.
+          </div>
+        </div>
+        <div className="card panel">
+          {aktifId ? (
+            <GomuluCtx.Provider value="panel">
+              <UrunDetay key={aktifId} id={aktifId} />
+            </GomuluCtx.Provider>
+          ) : (
+            <div className="bos-panel">Ürün arayın; soldan seçtiğiniz ürünün rafları, hareketleri ve terminal durumu burada görünür.</div>
+          )}
+        </div>
       </div>
-      {etiket && <EtiketPenceresi tur="urun" urunler={[...secili]} kapat={() => setEtiket(false)} />}
+      {etiket && <EtiketPenceresi tur="urun" urunler={[...isaretli]} kapat={() => setEtiket(false)} />}
       {tani && <StokTani kapat={() => setTani(false)} />}
     </>
+  );
+}
+
+/** Ürün terminalde değilse tutmayan koşul ve ne yapılacağı; terminaldeyse tek satır. */
+function TerminalDurumu({ t }) {
+  if (!t) return null;
+  if (t.terminalde) return <div className="terminal-durum ok"><Icon name="check" size={16} /> Terminalde: okutulur, ana veride gider.</div>;
+  return (
+    <div className="terminal-durum">
+      <div className="small muted" style={{ marginBottom: 8 }}>Neden terminalde yok?</div>
+      {t.kontroller.map((k, i) => (
+        <div key={i} className={`kontrol ${k.ok ? 'ok' : 'yok'}`}>
+          <Icon name={k.ok ? 'check' : 'warning'} size={17} />
+          <span>{k.baslik && <b>{k.baslik} </b>}{k.metin}</span>
+        </div>
+      ))}
+      {t.ipucu && <div className="notice info" style={{ marginTop: 10 }}><Icon name="info" /><p>{t.ipucu}</p></div>}
+    </div>
   );
 }
 
@@ -323,6 +355,7 @@ export function UrunDetay({ id }) {
             <Btn icon="mapPoint" onClick={() => setZimmetle(true)}>Rafa zimmetle</Btn>
             <Btn icon="plus" onClick={() => setDuzelt({})}>Rafa ekle / düzelt</Btn>
           </SayfaBaslik>
+          <TerminalDurumu t={d.terminal} />
           <div className="grid g4" style={{ marginBottom: 14 }}>
             <div className="card stat"><span className="k">Vega stok</span><span className="v">{miktar(d.vegaStock)}</span></div>
             <div className="card stat"><span className="k">Raflarda</span><span className="v">{miktar(d.raf)}</span><span className="s">{d.konumlar.length} raf</span></div>

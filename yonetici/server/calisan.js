@@ -12,6 +12,7 @@ const TURLER = [
   ['COUNT', 'Sayım'],
   ['ARRANGE', 'Raf düzenleme'],
   ['PUTAWAY_GERI', 'Geri alınan rafa kaldırma'],
+  ['SIPARIS', 'Sipariş toplama'],
 ];
 const TUR_AD = new Map(TURLER);
 const yuvarla = (x) => Math.round(Number(x) * 100) / 100;

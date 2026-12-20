@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alan, api, Btn, Durum, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
+import { KodKutusu } from '../kodkutusu.jsx';
+import { Alan, api, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
 
 // Depodaki raflar bölge (KAT, KO, KUTU…) ve grup (KAT-1, KAT-B…) olarak; tıklanan önek kapsama eklenir ya da çıkar.
 function RafSecici({ depo, kapsam, degis }) {
@@ -27,45 +28,25 @@ function RafSecici({ depo, kapsam, degis }) {
   );
 }
 
-// Ürüne göre sayım: stok kodları yapıştırılır ya da aranıp eklenir; o ürünlerin bulunduğu raflar sayılır.
+// Ürüne göre sayım: stok kodları yapıştırılır ya da aranıp eklenir; sayım yalnız bu ürünleri kapsar (raftaki öteki ürünlere dokunulmaz).
 function UrunSecici({ depo, kodlar, degis, onizleme }) {
-  const [q, setQ] = useState('');
-  const [sonuc, setSonuc] = useState([]);
-  useEffect(() => {
-    if (q.trim().length < 2) return setSonuc([]);
-    let iptal = false;
-    const t = setTimeout(() => {
-      api(`/urunler?q=${encodeURIComponent(q)}&filtre=rafta&depo=${encodeURIComponent(depo)}&limit=6`).then((d) => !iptal && setSonuc(d.liste || [])).catch(() => {});
-    }, 250);
-    return () => { iptal = true; clearTimeout(t); };
-  }, [q, depo]);
-  const ekle = (kod) => { degis((kodlar.trim() ? kodlar.trim() + '\n' : '') + kod); setQ(''); setSonuc([]); };
   return (
     <>
-      <div className={`notice ${kodlar.trim() ? 'info' : 'ok'}`}>
+      <div className="notice info">
         <Icon name="info" />
-        <p>{kodlar.trim() ? 'Yalnız aşağıdaki ürünler sayılır.' : 'Ürün girmezseniz depodaki bütün ürünler sayılır. Belirli ürünleri saymak için aşağıya girin.'}</p>
+        <p>Yalnız aşağıdaki ürünler sayılır. Terminal, bu ürünlerin bulunduğu rafları sayar; raftaki başka ürünleri okutmaya izin vermez ve onlara dokunmaz.</p>
       </div>
-      <Alan etiket="Ürün ara (isteğe bağlı)" ipucu="Adı ya da koduyla arayıp tıklayın; ya da aşağıya stok kodlarını yapıştırın.">
-        <input className="inp" value={q} placeholder="Ürün adı ya da kodu" onChange={(e) => setQ(e.target.value)} />
-        {sonuc.length > 0 && (
-          <div className="chip-list" style={{ marginTop: 6 }}>
-            {sonuc.map((u) => <button key={u.id} type="button" className="chip sec-chip" onClick={() => ekle(u.code)} title={u.name}>{u.code}</button>)}
-          </div>
-        )}
-      </Alan>
-      <Alan etiket="Sayılacak ürünler (stok kodu, isteğe bağlı)" ipucu="Her satıra bir kod. Excel'den sütunu kopyalayıp yapıştırabilirsiniz.">
-        <textarea className="inp mono" rows={5} value={kodlar} onChange={(e) => degis(e.target.value)} placeholder={'KAP-75311-1A740\nNGK-7938-BKR5E'} />
-      </Alan>
+      <KodKutusu depo={depo} kodlar={kodlar} degis={degis} etiket="Sayılacak ürünler (stok kodu)" />
       {onizleme && (
         <div className={`notice ${onizleme.raflar.length ? 'info' : 'warn'}`}>
           <Icon name="info" />
           <div>
             <p style={{ margin: 0 }}>
-              <b>{onizleme.bulunan.length} ürün</b>, <b>{onizleme.raflar.length} raf</b> sayılacak (raftaki diğer ürünler de sayılır).
+              <b>{onizleme.bulunan.length} ürün</b>, <b>{onizleme.raflar.length} raf</b> sayılacak.
               {onizleme.bulunamayan.length > 0 && <> Bulunamadı: <span className="mono">{onizleme.bulunamayan.join(', ')}</span>.</>}
               {onizleme.rafsiz.length > 0 && <> Bu depoda rafı yok: <span className="mono">{onizleme.rafsiz.join(', ')}</span>.</>}
             </p>
+            {onizleme.raflar.length > 0 && <div className="chip-list" style={{ marginTop: 6 }}>{onizleme.raflar.slice(0, 12).map((r) => <span key={r} className="chip">{r}</span>)}{onizleme.raflar.length > 12 && <span className="muted small">+{onizleme.raflar.length - 12}</span>}</div>}
           </div>
         </div>
       )}
@@ -106,10 +87,10 @@ function YeniSayim({ kapat, tamam }) {
     }, 250);
     return () => { iptal = true; clearTimeout(t); };
   }, [kapsam, depo, kapsamli]);
-  const varsayilanBaslik = kind === 'GENEL' ? 'Genel sayım' : kind === 'RAFSIZ' ? 'Rafsız sayım' : urunlu ? (kodlar.trim() ? 'Ürün sayımı' : 'Tüm ürünlerin sayımı') : kapsamli ? `${kapsam.split(',').map((x) => x.trim().toLocaleUpperCase('tr-TR')).filter(Boolean).join(', ')} raf sayımı` : 'Raf sayımı';
+  const varsayilanBaslik = kind === 'GENEL' ? 'Genel sayım' : kind === 'RAFSIZ' ? 'Rafsız sayım' : urunlu ? 'Ürün sayımı' : kapsamli ? `${kapsam.split(',').map((x) => x.trim().toLocaleUpperCase('tr-TR')).filter(Boolean).join(', ')} raf sayımı` : 'Raf sayımı';
   const ac = async () => {
     try {
-      const r = await api('/sayimlar', { method: 'POST', body: { title: title || varsayilanBaslik, kind, blind, note, depo, scope: kind === 'RAF' && !urunlu ? kapsam : '', urunler: urunlu && kodlar.trim() ? kodlar : undefined } });
+      const r = await api('/sayimlar', { method: 'POST', body: { title: title || varsayilanBaslik, kind, blind, note, depo, scope: kind === 'RAF' && !urunlu ? kapsam : '', urunler: urunlu ? kodlar : undefined, yalnizUrun: urunlu ? true : undefined } });
       toast(`${r.no} açıldı; terminallerde bir dakika içinde görünür`);
       tamam(r.id);
     } catch (e) {
@@ -117,7 +98,7 @@ function YeniSayim({ kapat, tamam }) {
     }
   };
   return (
-    <Modal baslik="Yeni sayım" kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" onClick={ac} disabled={urunlu ? Boolean(kodlar.trim()) && !urunOn?.raflar.length : kapsamli && (!onizleme || Boolean(onizleme.hata) || onizleme.adet === 0)}>Sayımı aç</Btn></>}>
+    <Modal baslik="Yeni sayım" kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" onClick={ac} disabled={urunlu ? !urunOn?.raflar.length : kapsamli && (!onizleme || Boolean(onizleme.hata) || onizleme.adet === 0)}>Sayımı aç</Btn></>}>
       {cok && (
         <Alan etiket="Depo" ipucu="Terminalde yalnız bu depoyu seçen cihazlar sayar">
           <select className="inp" value={depo} onChange={(e) => setDepo(e.target.value)}>
@@ -141,7 +122,7 @@ function YeniSayim({ kapat, tamam }) {
       </div>
       {kind === 'RAF' && (
         <Alan etiket="Neye göre sayılsın?">
-          <Secim deger={yol} degis={setYol} secenekler={[['raf', 'Raflara göre'], ['urun', 'Ürüne göre']]} />
+          <Secim deger={yol} degis={setYol} secenekler={[['raf', 'Raflara göre (rafın tamamı)'], ['urun', 'Ürüne göre (yalnız seçilen ürünler)']]} />
         </Alan>
       )}
       {urunlu && <UrunSecici depo={depo} kodlar={kodlar} degis={setKodlar} onizleme={urunOn} />}
@@ -170,42 +151,53 @@ function YeniSayim({ kapat, tamam }) {
   );
 }
 
-export default function Sayimlar() {
+const SAYIM_GRUP = (s) => (s.status === 'CLOSED' ? 'onay' : s.status === 'OPEN' ? 'sayiliyor' : 'biten');
+const SAYIM_TUR = { GENEL: ['Genel', 'b-acc'], RAFSIZ: ['Rafsız', 'b-info'], RAF: ['Raflı', 'b-mute'] };
+const kisaTarih = (ts) => new Date(ts).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' });
+
+/** Sayımlar: solda sayım listesi, sağda seçilenin ayrıntısı ve onayı. Seçim adreste durur (#/sayim/<no>). */
+export default function Sayimlar({ secili = '' }) {
   const { veri: hamVeri, hata, yukleniyor, yukle } = useVeri('/sayimlar');
   const { depo: dSuz, cok } = useDepo();
   const veri = hamVeri && (dSuz ? hamVeri.filter((s) => String(s.depo) === String(dSuz)) : hamVeri);
   const [yeni, setYeni] = useState(false);
-  const [filtre, setFiltre] = useState('aktif');
-  const liste = (veri || []).filter((s) => filtre === 'tumu' || (filtre === 'aktif' ? ['OPEN', 'CLOSED'].includes(s.status) : ['APPROVED', 'CANCELLED'].includes(s.status)));
+  const [filtre, setFiltre] = useState(null);
+  // Süzgeç seçilmediyse: seçili sayımın grubu, yoksa onay bekleyen, yoksa süren, yoksa biten.
+  const tumu = veri || [];
+  const aktifGrup = filtre
+    || (secili && tumu.find((s) => String(s.id) === String(secili)) ? SAYIM_GRUP(tumu.find((s) => String(s.id) === String(secili))) : null)
+    || (tumu.some((s) => s.status === 'CLOSED') ? 'onay' : tumu.some((s) => s.status === 'OPEN') ? 'sayiliyor' : 'biten');
+  const liste = tumu.filter((s) => SAYIM_GRUP(s) === aktifGrup);
+  const aktifId = secili || (liste[0] ? String(liste[0].id) : '');
   return (
     <>
-      <SayfaBaslik baslik="Sayımlar" alt="Açılan sayım terminallerde görünür; terminalden gönderilen sayım burada onaylanır">
-        <Btn kind="primary" icon="plus" onClick={() => setYeni(true)}>Yeni sayım</Btn>
+      <SayfaBaslik baslik="Sayımlar" alt="Vega ile karşılaştırma">
+        <Btn kind="accent" icon="plus" kisayol="N" onClick={() => setYeni(true)}>Yeni sayım</Btn>
       </SayfaBaslik>
-      <div className="card">
-        <div className="toolbar">
-          <Secim deger={filtre} degis={setFiltre} secenekler={[['aktif', 'Süren ve onay bekleyen'], ['bitti', 'Bitenler'], ['tumu', 'Tümü']]} />
+      <div className="bolme">
+        <div className="card bolme-liste">
+          <div className="toolbar">
+            <Secim deger={aktifGrup} degis={setFiltre} secenekler={[['onay', 'Onay bekleyen'], ['sayiliyor', 'Sayılıyor'], ['biten', 'Biten']]} />
+          </div>
+          <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && 'Bu listede sayım yok.'}>
+            {liste.map((s) => (
+              <a key={s.id} href={`#/sayim/${s.id}`} className={`liste-oge ${String(s.id) === aktifId ? 'on' : ''}`}>
+                <div className="u"><b>{s.title}</b><Rozet tur={SAYIM_TUR[s.kind]?.[1] || 'b-mute'}>{s.kind === 'RAF' && s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi}` : SAYIM_TUR[s.kind]?.[0] || 'Raflı'}</Rozet></div>
+                <div className="alt">{kisaTarih(s.created_at)}{cok ? ` · ${s.depoAd}` : ''}{s.source === 'TERMINAL' ? ' · terminalde başlatıldı' : ''}</div>
+                {s.status !== 'CLOSED' && s.status !== 'OPEN' && <div className="rozet"><Rozet tur={SAYIM_DURUM[s.status][1]}>{SAYIM_DURUM[s.status][0]}</Rozet></div>}
+              </a>
+            ))}
+          </Durum>
         </div>
-        <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && 'Bu listede sayım yok.'}>
-          <table className="tbl">
-            <thead><tr><th>No</th><th>Başlık</th><th>Tür</th><th>Durum</th><th className="num">Raf</th><th className="num">Kalem</th><th className="num">Farklı</th><th>Açılış</th><th>Vega fişi</th></tr></thead>
-            <tbody>
-              {liste.map((s) => (
-                <tr key={s.id} className="click" onClick={() => (window.location.hash = `/sayim/${s.id}`)}>
-                  <td className="mono">{s.no}{cok && <div className="code">{s.depoAd}</div>}</td>
-                  <td><b>{s.title}</b>{s.source === 'TERMINAL' && <div className="muted small">Terminalde başlatıldı · {s.note}</div>}</td>
-                  <td>{s.kind === 'GENEL' ? <Rozet tur="b-acc">Genel</Rozet> : s.kind === 'RAFSIZ' ? <Rozet tur="b-info">Rafsız</Rozet> : <Rozet tur="b-mute">Raf</Rozet>}{s.blind ? <span className="muted small"> · kör</span> : ''}{s.scope && <div className="mono small">{s.scope.split(',').join(', ')}</div>}</td>
-                  <td><Rozet tur={SAYIM_DURUM[s.status][1]}>{SAYIM_DURUM[s.status][0]}</Rozet></td>
-                  <td className="num">{s.raf || ''}</td>
-                  <td className="num">{s.kalem || ''}</td>
-                  <td className="num">{s.rafFarkli || ''}</td>
-                  <td className="muted">{tarihSaat(s.created_at)}</td>
-                  <td className="mono small">{s.vega_docs ? s.vega_docs.map((d) => d.belgeNo).join(', ') : ''}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Durum>
+        <div className="card panel">
+          {aktifId ? (
+            <GomuluCtx.Provider value="panel">
+              <SayimDetay key={aktifId} id={aktifId} yenileListe={yukle} />
+            </GomuluCtx.Provider>
+          ) : (
+            <div className="bos-panel">Soldan bir sayım seçin ya da yeni sayım açın.</div>
+          )}
+        </div>
       </div>
       {yeni && <YeniSayim kapat={() => setYeni(false)} tamam={(id) => { setYeni(false); yukle(); window.location.hash = `/sayim/${id}`; }} />}
     </>
@@ -374,7 +366,7 @@ function ExcelPenceresi({ ozet, dahil, kapat }) {
   );
 }
 
-export function SayimDetay({ id }) {
+export function SayimDetay({ id, yenileListe }) {
   const { toast } = useApp();
   const [dahil, setDahil] = useState(false);
   const [gorunum, setGorunum] = useState('urun');
@@ -382,8 +374,9 @@ export function SayimDetay({ id }) {
   const [onay, setOnay] = useState(false);
   const [excel, setExcel] = useState(false);
   const [sor, onayPenceresi] = useOnay();
-  const [sadeceFark, setSadeceFark] = useState(false);
-  const [sadeceKontrol, setSadeceKontrol] = useState(false);
+  const [suzgec, setSuzgec] = useState('fark');
+  const sadeceFark = suzgec === 'fark';
+  const sadeceKontrol = suzgec === 'kontrol';
 
   const durumDegis = async (ne, soru) => {
     if (soru && !(await sor(...soru))) return;
@@ -391,6 +384,7 @@ export function SayimDetay({ id }) {
       await api(`/sayim/${id}/${ne}`, { method: 'POST', body: {} });
       toast('Kaydedildi');
       yukle();
+      yenileListe?.();
     } catch (e) {
       toast(e.message, true);
     }
@@ -407,14 +401,14 @@ export function SayimDetay({ id }) {
         const rafsiz = s.kind === 'RAFSIZ';
         return (
           <>
-            <SayfaBaslik baslik={<><span className="mono">{s.no}</span> · {s.title}</>} alt={<>{s.depoAd} deposu · {s.kind === 'GENEL' ? 'Genel sayım' : rafsiz ? 'Rafsız (envanter) sayım' : 'Raf sayımı'}{s.scope ? ` (${s.scope.split(',').join(', ')})` : ''}{s.blind ? ' · kör' : ''} · açılış {tarihSaat(s.created_at)}{s.note ? ` · ${s.note}` : ''}</>} geri={['/sayimlar', 'Sayımlar']}>
+            <SayfaBaslik baslik={s.title} alt={<>{s.no} · {s.depoAd} · {s.kind === 'GENEL' ? 'Genel sayım' : rafsiz ? 'Rafsız' : s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi} ürün` : 'Raflı'}{s.scope && !s.urunSayisi ? ` (${s.scope.split(',').join(', ')})` : ''}{s.blind ? ' · kör' : ''} · {rafsiz ? `${o.toplam.terminal} terminal saydı · ${o.toplam.urun - o.toplam.sayilmadi} ürün okutuldu` : `${o.raflar.length} raf sayıldı${o.kapsam ? ` / ${o.kapsam.raf}` : ''}`}{s.note ? ` · ${s.note}` : ''}</>} geri={['/sayimlar', 'Sayımlar']}>
               <Rozet tur={SAYIM_DURUM[s.status][1]}>{SAYIM_DURUM[s.status][0]}</Rozet>
               <Btn icon="export" onClick={() => indir(`/sayim/${id}/csv?tur=${gorunum === 'raf' ? 'raf' : 'urun'}${dahil ? '&dahil=1' : ''}`, `${s.no}.csv`).catch((e) => toast(e.message, true))}>CSV</Btn>
-              <Btn icon="export" disabled={!o.urunler.length} onClick={() => setExcel(true)}>Excel</Btn>
+              <Btn icon="export" kisayol="X" disabled={!o.urunler.length} onClick={() => setExcel(true)}>Excel</Btn>
               {s.status === 'OPEN' && <Btn icon="lock" onClick={() => durumDegis('kapat', ['Sayım kapatılsın mı?', 'Terminallerde görünmez olur; onay için hazır hale gelir. Gerekirse yeniden açılabilir.', { tamam: 'Kapat' }])}>Sayımı kapat</Btn>}
               {s.status === 'CLOSED' && <Btn icon="refresh" onClick={() => durumDegis('ac')}>Yeniden aç</Btn>}
               {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="danger" icon="x" onClick={() => durumDegis('iptal', ['Sayım iptal edilsin mi?', 'Raf miktarları sayım gönderilirken güncellendi; iptal bunları geri almaz, yalnız sayımı kapatır ve Vega\'ya yazılmasını engeller.', { tamam: 'İptal et', tehlike: true }])}>İptal</Btn>}
-              {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="primary" icon="check" disabled={!o.satirlar.length} title={o.satirlar.length ? '' : rafsiz ? 'Onaylamak için en az bir terminalden sayım gönderilmeli' : 'Onaylamak için terminalden en az bir raf sayılıp gönderilmeli'} onClick={() => setOnay(true)}>Onayla</Btn>}
+              {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="primary" icon="check" kisayol="Ctrl Enter" disabled={!o.satirlar.length} title={o.satirlar.length ? '' : rafsiz ? 'Onaylamak için en az bir terminalden sayım gönderilmeli' : 'Onaylamak için terminalden en az bir raf sayılıp gönderilmeli'} onClick={() => setOnay(true)}>Onayla</Btn>}
               {s.status === 'APPROVED' && <Btn icon="undo" onClick={() => durumDegis('geri-al', ['Onay geri alınsın mı?', docs.length ? `Vega'daki ${docs.map((d) => d.belgeNo).join(', ')} fişleri silinir ve sayım "onay bekliyor"a döner.` : 'Sayım "onay bekliyor" durumuna döner.', { tamam: 'Geri al', tehlike: docs.length > 0 }])}>Onayı geri al</Btn>}
             </SayfaBaslik>
 
@@ -435,27 +429,14 @@ export function SayimDetay({ id }) {
             )}
             {o.kapsam && <KapsamKarti k={o.kapsam} />}
 
-            {rafsiz ? (
-              <div className="grid g4" style={{ marginBottom: 14 }}>
-                <div className="card stat"><span className="k">Sayan terminal</span><span className="v">{o.toplam.terminal}</span></div>
-                <div className="card stat"><span className="k">Sayılan ürün</span><span className="v">{o.toplam.urun - o.toplam.sayilmadi}</span></div>
-                <div className="card stat"><span className="k">Sayılmayan stoklu</span><span className="v">{dahil ? o.toplam.sayilmadi : '—'}</span>{!dahil && <span className="s">aşağıdan "ekle" ile görünür</span>}</div>
-                <div className={`card stat ${o.toplam.vegaFarkli ? 'warn' : ''}`}><span className="k">Vega ile farklı</span><span className="v">{o.toplam.vegaFarkli}</span>{o.toplam.kontrol > 0 && <span className="s">{o.toplam.kontrol} ürüne elle bakılmalı</span>}</div>
-              </div>
-            ) : (
-            <div className="grid g4" style={{ marginBottom: 14 }}>
-              <div className="card stat"><span className="k">Sayılan raf</span><span className="v">{o.raflar.length}</span>{o.kapsam && <span className="s">kapsamda {o.kapsam.sayilan} / {o.kapsam.raf}</span>}</div>
-              <div className="card stat"><span className="k">Raf kalemi</span><span className="v">{o.toplam.kalem}</span><span className="s">{o.toplam.rafFarkli} kalemde rafta fark</span></div>
-              <div className="card stat"><span className="k">Ürün</span><span className="v">{o.toplam.urun}</span></div>
-              <div className={`card stat ${o.toplam.vegaFarkli ? 'warn' : ''}`}><span className="k">Vega ile farklı</span><span className="v">{o.toplam.vegaFarkli}</span>{o.toplam.kontrol > 0 && <span className="s">{o.toplam.kontrol} ürüne elle bakılmalı</span>}</div>
-            </div>
-            )}
-
             <div className="card">
               <div className="toolbar">
-                <Secim deger={gorunum} degis={setGorunum} secenekler={[['urun', 'Ürün bazında (Vega)'], ['raf', rafsiz ? 'Terminal bazında' : 'Raf bazında']]} />
-                <label className="check"><input type="checkbox" checked={sadeceFark} onChange={(e) => setSadeceFark(e.target.checked)} /><span>Yalnız farklılar</span></label>
-                {gorunum === 'urun' && o.toplam.kontrol > 0 && <label className="check" title="Sayım sırasında Vega'da raf kaydına işlemeyen hareket (satış vb.) gören ürünler"><input type="checkbox" checked={sadeceKontrol} onChange={(e) => setSadeceKontrol(e.target.checked)} /><span>Yalnız elle bakılacaklar ({o.toplam.kontrol})</span></label>}
+                <Secim
+                  deger={suzgec}
+                  degis={setSuzgec}
+                  secenekler={[['fark', `Yalnız fark olanlar${o.toplam.vegaFarkli ? ` · ${o.toplam.vegaFarkli}` : ''}`], ...(gorunum === 'urun' && o.toplam.kontrol > 0 ? [['kontrol', `Elle bakılacaklar · ${o.toplam.kontrol}`]] : []), ['hepsi', 'Hepsi']]}
+                />
+                <Secim deger={gorunum} degis={setGorunum} secenekler={[['urun', 'Ürün bazında'], ['raf', rafsiz ? 'Terminal bazında' : 'Raf bazında']]} />
                 {gorunum === 'urun' && s.status !== 'APPROVED' && (
                   <label className="check" title={rafsiz ? 'Hiç okutulmayan ama Vega\'da stoğu olan ürünler de listeye girer ve 0 sayılır' : 'Genel sayımda: hiç okutulmayan ama Vega\'da stoğu olan ürünler de listeye girer (olması gereken = raflardaki + bekleyen)'}>
                     <input type="checkbox" checked={dahil} onChange={(e) => setDahil(e.target.checked)} /><span>Sayılmayan stoklu ürünleri ekle{rafsiz ? ' (0 sayılır)' : ''}</span>
@@ -463,7 +444,7 @@ export function SayimDetay({ id }) {
                 )}
               </div>
               {gorunum === 'urun' ? (
-                urunler.length === 0 ? <div className="empty">Henüz sayım gelmedi.</div> : rafsiz ? (
+                urunler.length === 0 ? <div className="empty">{o.urunler.length ? 'Bu süzgece uyan ürün yok.' : 'Henüz sayım gelmedi.'}</div> : rafsiz ? (
                   <div className="tbl-wrap tbl-scroll" style={{ maxHeight: 'calc(100vh - 330px)' }}>
                     <table className="tbl">
                       <thead><tr><th>Ürün</th><th>Sayan terminaller</th><th className="num">Sayılan</th><th className="num">Vega</th><th className="num">Fark</th><th>Not</th></tr></thead>
@@ -503,7 +484,7 @@ export function SayimDetay({ id }) {
                     </table>
                   </div>
                 )
-              ) : satirlar.length === 0 ? <div className="empty">Henüz sayım gelmedi.</div> : rafsiz ? (
+              ) : satirlar.length === 0 ? <div className="empty">{o.satirlar.length ? 'Bu süzgece uyan satır yok.' : 'Henüz sayım gelmedi.'}</div> : rafsiz ? (
                 <div className="tbl-wrap tbl-scroll" style={{ maxHeight: 'calc(100vh - 330px)' }}>
                   <table className="tbl">
                     <thead><tr><th>Terminal</th><th>Ürün</th><th className="num">Sayılan</th><th>Sayan</th><th>Gönderim</th></tr></thead>

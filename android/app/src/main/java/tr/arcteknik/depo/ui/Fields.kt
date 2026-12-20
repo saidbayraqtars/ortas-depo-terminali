@@ -40,6 +40,8 @@ fun LabeledField(
     keyboard: KeyboardType = KeyboardType.Text,
     onDone: (() -> Unit)? = null,
     hint: String? = null,
+    /** Kapalıyken ekran klavyesi odakla birlikte açılmaz; alana dokununca açılır (giriş ekranında tuş takımı örtülmesin). */
+    showKeyboardOnFocus: Boolean = true,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Text2)
@@ -53,6 +55,7 @@ fun LabeledField(
             keyboardOptions = KeyboardOptions(
                 keyboardType = if (password) KeyboardType.NumberPassword else keyboard,
                 imeAction = if (onDone != null) ImeAction.Done else ImeAction.Next,
+                showKeyboardOnFocus = showKeyboardOnFocus,
             ),
             keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
             modifier = Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(10.dp)).background(C.Surface)
@@ -74,8 +77,8 @@ fun Toggle(label: String, sub: String?, checked: Boolean, onChange: (Boolean) ->
             if (sub != null) Hint(sub)
         }
         Box(
-            Modifier.size(width = 52.dp, height = 30.dp).clip(RoundedCornerShape(15.dp)).background(if (checked) C.Bar else C.Disabled).padding(3.dp),
+            Modifier.size(width = 52.dp, height = 30.dp).clip(RoundedCornerShape(15.dp)).background(if (checked) C.Accent else C.Edge).padding(3.dp),
             contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-        ) { Box(Modifier.size(24.dp).clip(CircleShape).background(if (checked) C.Accent else C.Surface)) }
+        ) { Box(Modifier.size(24.dp).clip(CircleShape).background(C.Surface)) }
     }
 }

@@ -27,6 +27,14 @@ import androidx.compose.ui.unit.sp
 import tr.arcteknik.depo.data.Product
 import tr.arcteknik.depo.data.Repo.Companion.fmt
 import tr.arcteknik.depo.ui.AppVm
+import tr.arcteknik.depo.ui.ActionRow
+import tr.arcteknik.depo.ui.LastScan
+import tr.arcteknik.depo.ui.LastScanBar
+import tr.arcteknik.depo.ui.OtherShelf
+import tr.arcteknik.depo.ui.OtherShelves
+import tr.arcteknik.depo.ui.ShelfCard
+import tr.arcteknik.depo.ui.ShelfChips
+import tr.arcteknik.depo.ui.StepTabs
 import tr.arcteknik.depo.ui.BasketBox
 import tr.arcteknik.depo.ui.BasketLink
 import tr.arcteknik.depo.ui.BasketRow
@@ -49,20 +57,53 @@ import tr.arcteknik.depo.ui.undo
  * uyarı verilir, işlem sonunda ayrıca uyarılır (raf sıfırda kesilir).
  */
 @Composable
-fun PickScreen(vm: AppVm, online: Boolean, version: Int) {
+fun PickScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: String? = null, initialShelf: String? = null) {
     val db = vm.repo.db
-    var shelf by remember { mutableStateOf<String?>(null) }
-    val cart = remember { mutableStateListOf<CartLine>() }
+    var shelf by remember { mutableStateOf(initialShelf?.uppercase()) }
+    // Ürün Sorgu'dan gelindiyse (B4) ürün o raftan 1 adetle sepete girer; yeniden okutmak gerekmez, okutunca artar.
+    val cart = remember {
+        mutableStateListOf<CartLine>().also { c ->
+            if (initialProduct != null && initialShelf != null && db.qtyAt(initialProduct, initialShelf) > 0) c.add(CartLine(initialProduct, initialShelf.uppercase(), 1.0))
+        }
+    }
     var tick by remember { mutableStateOf(0) }
+    var last by remember { mutableStateOf<LastScan?>(null) }
     var confirm by remember { mutableStateOf(false) }
     var leaveAsk by remember { mutableStateOf(false) }
+    // B7: rafta bulunmayan ya da raf bitince fazla okutulan ürün (ürün kimliği, okutulan raf).
+    var elsewhere by remember { mutableStateOf<Pair<String, String?>?>(null) }
+
+    /** Ürünün [except] dışındaki rafları: bu depo (Git ile seçilir) sonra kullanıcının öbür depoları (gri). Raf kapsamına uyar. */
+    fun otherShelves(pid: String, except: String?): List<OtherShelf> {
+        val here = sendStocks(db, pid, db.depot).filter { it.shelf != except && db.shelfAllowed(it.shelf) }
+            .map { OtherShelf(it.shelf, it.qty - cart.cartQty(pid, it.shelf)) }.filter { it.qty > 1e-9 }
+        val away = vm.depots().filter { it.id != db.depot }.flatMap { d ->
+            db.locationsOf(pid, d.id).filter { it.qty > 1e-9 && db.shelfAllowed(it.shelf) }.map { OtherShelf(it.shelf, it.qty, d.name) }
+        }
+        return here + away.sortedByDescending { it.qty }
+    }
+
+    /** "Git": raf seçilir; raf bittiği için fazla okutulan adet yeni rafa taşınır, hiç eklenmediyse 1 adet eklenir. */
+    fun goShelf(pid: String, from: String?, to: String) {
+        shelf = to
+        val line = from?.let { f -> cart.firstOrNull { it.productId == pid && it.shelf == f } }
+        val extra = line?.let { it.qty - db.qtyAt(pid, it.shelf) }?.takeIf { it > 1e-9 }
+        if (line != null && extra != null) {
+            repeat(kotlin.math.ceil(extra).toInt()) { cart.undo(pid, line.shelf); cart.bump(pid, to) }
+        } else cart.bump(pid, to)
+        elsewhere = null
+        tick++
+        val p = db.productById(pid)
+        last = LastScan(tick, p?.name ?: pid, pid, to)
+        vm.ok("${p?.name ?: pid} · $to")
+    }
 
     fun onProduct(p: Product) {
         val stocks = sendStocks(db, p.id, db.depot)
-        if (stocks.isEmpty()) return vm.error("${p.name} bu depoda hiçbir rafta görünmüyor")
+        if (stocks.isEmpty()) { elsewhere = p.id to null; return vm.error("${p.name} bu depoda hiçbir rafta görünmüyor") }
         val current = shelf
         val target = if (current != null) {
-            if (db.qtyAt(p.id, current) <= 1e-9) return vm.error("${p.name} $current rafında görünmüyor")
+            if (db.qtyAt(p.id, current) <= 1e-9) { elsewhere = p.id to current; return vm.error("${p.name} $current rafında görünmüyor") }
             current
         } else {
             // Raf okutulmadı: sepette olup boş stoğu kalan raf, sonra stok sırasındaki boş stoklu raf, o da yoksa ilk raf.
@@ -73,8 +114,14 @@ fun PickScreen(vm: AppVm, online: Boolean, version: Int) {
         val here = db.qtyAt(p.id, target)
         val n = cart.bump(p.id, target)
         tick++
-        if (n - here > 1e-9) vm.error("${p.name}: $target rafında ${fmt(here)} var, ${fmt(n)} okutuldu")
-        else vm.ok("${p.name} · $target · ${fmt(n)}")
+        last = LastScan(tick, p.name, p.id, target)
+        if (n - here > 1e-9) {
+            elsewhere = p.id to target
+            vm.error("${p.name}: $target rafında ${fmt(here)} var, ${fmt(n)} okutuldu")
+        } else {
+            elsewhere = null
+            vm.ok("${p.name} · $target · ${fmt(n)}")
+        }
     }
 
     /** Raf barkodu okunan raf olur; tanımsız raf kodu uyarı verir, başka kod ürün hatasına düşer. */
@@ -99,30 +146,38 @@ fun PickScreen(vm: AppVm, online: Boolean, version: Int) {
     val over = cart.filter { it.qty - db.qtyAt(it.productId, it.shelf) > 1e-9 }
     BackHandler(enabled = cart.isNotEmpty()) { leaveAsk = true }
     Screen(
-        "Raftan Al", sub = db.depotName(db.depot).ifBlank { null }, online = online,
+        "Raftan Al", sub = listOfNotNull("Raftaki malı eksiltir", db.depotName(db.depot).ifBlank { null }).joinToString(" · "), online = online,
         onBack = { if (cart.isNotEmpty()) leaveAsk = true else vm.back() }, scroll = false,
-        footer = if (cart.isNotEmpty()) ({
-            PrimaryButton("Raftan al · ${cart.size} kalem · ${fmt(cart.sumOf { it.qty })} adet", {
-                if (over.isEmpty()) commit() else confirm = true
-            })
-        }) else null,
+        footer = {
+            ActionRow(
+                "Vazgeç", { if (cart.isNotEmpty()) leaveAsk = true else vm.back() },
+                "Raftan al (${fmt(cart.sumOf { it.qty })})", { if (over.isEmpty()) commit() else confirm = true },
+                primaryEnabled = cart.isNotEmpty(),
+            )
+        },
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            shelf?.let { ShelfCard("Raf", it, { shelf = null }) }
             ProductScanField(
                 vm, "Ürün okutun",
-                if (shelf == null) "Raf: otomatik" else "Raf: $shelf",
+                if (shelf == null) "Raf otomatik seçilir; belli bir raftan alıyorsanız önce rafı okutun" else "Ürünleri peş peşe okutun",
                 ::onProduct, onOther = ::onShelf, showSearchLink = false,
             )
             MessageBar(vm.message?.takeIf { it.second }?.first, true)
+            elsewhere?.let { (pid, from) ->
+                OtherShelves(db.productById(pid)?.name ?: pid, otherShelves(pid, from), { goShelf(pid, from, it) }, { elsewhere = null })
+            }
             val rows = cart.asReversed().map { c ->
                 val p = db.productById(c.productId)
                 val here = db.qtyAt(c.productId, c.shelf)
                 BasketRow(
                     key = c.productId + "|" + c.shelf, name = p?.name ?: c.productId,
-                    detail = listOfNotNull(p?.code, c.shelf, "rafta ${fmt(here)}").joinToString(" · "),
+                    // Rafta olandan fazla (B6): nedeni satırda yazılır; engellenmez, işlem sonunda ayrıca sorulur.
+                    detail = listOfNotNull(p?.code, if (c.shelf != shelf) c.shelf else null, "rafta ${fmt(here)}", if (c.qty - here > 1e-9) "${fmt(c.qty - here)} fazla" else null).joinToString(" · "),
                     count = fmt(c.qty), countColor = if (c.qty - here > 1e-9) C.Err else C.Ink,
-                    highlight = if (c === cart.last()) C.AccentBg else Color.Transparent,
+                    highlight = if (c === cart.last()) (if (c.qty - here > 1e-9) C.ErrBg else C.CoralBg) else Color.Transparent,
                     onUndo = { cart.undo(c.productId, c.shelf) },
+                    onPlus = { cart.bump(c.productId, c.shelf); tick++ },
                 )
             }
             BasketBox(
@@ -131,14 +186,11 @@ fun PickScreen(vm: AppVm, online: Boolean, version: Int) {
                 modifier = Modifier.weight(1f),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Caption(
-                        if (shelf == null) "Raf otomatik" else "Raf $shelf",
-                        Modifier.weight(1f),
-                    )
-                    if (shelf != null) BasketLink("Otomatik") { shelf = null }
+                    Caption(if (shelf == null) "Raf otomatik" else "${cart.size} kalem", Modifier.weight(1f))
                     if (cart.isNotEmpty()) BasketLink("Sıfırla", C.Err) { cart.clear() }
                 }
             }
+            LastScanBar(last) { cart.undo(it.productId, it.shelf); tick++ }
         }
     }
 

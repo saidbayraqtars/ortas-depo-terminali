@@ -19,7 +19,7 @@ import java.io.Reader
  * Çok depo: raf, raf stoku, Vega stoku ve asıl raf depoya bağlıdır. [depot] terminalin çalıştığı depodur
  * (transfer, sayım, sorgu); mal kabul belgesi kendi deposunu taşır ve rafa kaldırma orada olur.
  */
-class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
+class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
 
     init {
         // Eşitleme ana veriyi yazarken ekranlar (ana iş parçacığı) beklemeden son kaydedilmiş hali okusun.
@@ -32,7 +32,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createMaster(db)
-        db.execSQL("CREATE TABLE count_session(id TEXT PRIMARY KEY, no TEXT NOT NULL, title TEXT NOT NULL, blind INTEGER NOT NULL, status TEXT NOT NULL, depot INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT '', shelfless INTEGER NOT NULL DEFAULT 0, sent_at INTEGER)")
+        db.execSQL("CREATE TABLE count_session(id TEXT PRIMARY KEY, no TEXT NOT NULL, title TEXT NOT NULL, blind INTEGER NOT NULL, status TEXT NOT NULL, depot INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT '', shelfless INTEGER NOT NULL DEFAULT 0, sent_at INTEGER, products TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE count_line(session_id TEXT NOT NULL, shelf TEXT NOT NULL, product_id TEXT NOT NULL, qty REAL NOT NULL, first_at INTEGER, last_at INTEGER, PRIMARY KEY(session_id, shelf, product_id))")
         createCountShelf(db)
         createShelfOpen(db)
@@ -170,6 +170,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
         if (oldVersion < 12) {
             addColumn(db, "count_session", "shelfless", "INTEGER NOT NULL DEFAULT 0")
             addColumn(db, "count_session", "sent_at", "INTEGER")
+            db.execSQL("DELETE FROM master_part WHERE key='head'")
+        }
+        // 13: ürün bazlı sayım (count_session.products). Baş parça yeniden istensin: ürün listesi gelsin.
+        if (oldVersion < 13) {
+            addColumn(db, "count_session", "products", "TEXT NOT NULL DEFAULT ''")
             db.execSQL("DELETE FROM master_part WHERE key='head'")
         }
     }
@@ -729,6 +734,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
                 val scope = c.optJSONArray("scope")
                 put("scope", (0 until (scope?.length() ?: 0)).joinToString(",") { scope!!.getString(it) })
                 put("shelfless", if (c.optBoolean("shelfless", false)) 1 else 0)
+                val prods = c.optJSONArray("products")
+                put("products", (0 until (prods?.length() ?: 0)).joinToString(",") { prods!!.getString(it) })
                 if (sentAt != null) put("sent_at", sentAt) else putNull("sent_at")
             }, SQLiteDatabase.CONFLICT_REPLACE)
         }
@@ -821,11 +828,32 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
     fun productById(id: String, d: Int = depot): Product? =
         query("SELECT ${productCols(d)} FROM product p WHERE p.id=?", id) { it.product() }.firstOrNull()
 
+    /** B5: ürün kodunda boşluk, tire ve nokta yok sayılır ("13 38 372" = "1338372"). Ana veriyle kapatılabilir. */
+    @Volatile var looseCode: Boolean = true
+
     /** Barkod, ürün kodu ya da ürün kimliğiyle arar. */
     fun findProduct(scan: String): Product? {
         val s = scan.trim()
         return query("SELECT ${productCols()} FROM barcode b JOIN product p ON p.id=b.product_id WHERE b.code=?", s) { it.product() }.firstOrNull()
             ?: query("SELECT ${productCols()} FROM product p WHERE p.code=? COLLATE NOCASE", s) { it.product() }.firstOrNull()
+            ?: if (looseCode) findProductLoose(s) else null
+    }
+
+    /**
+     * Tam eşleşme yoksa ayraçsız karşılaştırma. Barkod tablosunda ayraçsız hali indeksle denenir; ürün kodu için
+     * `product.search` içindeki boşluksuz kod LIKE ile süzülür, kod ayraçsız haliyle birebir eşit olmalı. Birden çok
+     * ürün eşleşirse hiçbiri seçilmez (yanlış ürüne yazmaktansa bulunamadı).
+     */
+    private fun findProductLoose(s: String): Product? {
+        val raw = s.filter { it != ' ' && it != '-' && it != '.' && it != '/' }
+        if (raw.length < 3) return null
+        if (raw != s) query("SELECT ${productCols()} FROM barcode b JOIN product p ON p.id=b.product_id WHERE b.code=?", raw) { it.product() }
+            .singleOrNull()?.let { return it }
+        val key = Fuzzy.norm(s).replace(" ", "")
+        if (key.length < 3) return null
+        val hits = query("SELECT ${productCols()} FROM product p WHERE p.search LIKE ? LIMIT 20", "%$key%") { it.product() }
+            .filter { Fuzzy.norm(it.code).replace(" ", "") == key }
+        return hits.singleOrNull()
     }
 
     /**
@@ -915,6 +943,112 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
     @Volatile var specialShelves: Set<String> = emptySet()
 
     fun isSpecialShelf(code: String): Boolean = specialShelves.isNotEmpty() && code.trim().uppercase() in specialShelves
+
+    /** Tek rafa düşürülecek bir ürünün rafları: [address] ürünün raf adresi mi (değilse yalnız rafta stoğu var). */
+    data class SingleShelfRow(val shelf: String, val qty: Double, val address: Boolean)
+
+    private class SingleShelfList(val depot: Int, val exclude: List<String>, val products: Set<String>)
+
+    @Volatile private var singleShelf: SingleShelfList? = null
+
+    /** Bu cihazda "tekilleştirilemiyor" denen ürünler (Prefs.tekRafAtlanan): sunucu başlıktan düşürene dek uyarı vermez. */
+    @Volatile var singleShelfSkipped: Set<String> = emptySet()
+
+    /** Sunucunun `tekRaf` bölümü (`{depot, exclude, products}`); boş metin ya da bozuk JSON listeyi kapatır. */
+    fun setSingleShelf(json: String) {
+        singleShelf = runCatching {
+            if (json.isBlank()) return@runCatching null
+            val o = org.json.JSONObject(json)
+            val ex = o.optJSONArray("exclude")
+            val pr = o.optJSONArray("products")
+            SingleShelfList(
+                o.optInt("depot", 0),
+                (0 until (ex?.length() ?: 0)).map { ex!!.getString(it).trim().uppercase() }.filter { it.isNotEmpty() },
+                (0 until (pr?.length() ?: 0)).map { pr!!.getString(it) }.toSet(),
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Ürün "tek rafa düşürülecek" listesinde ve çalışılan depoda hâlâ birden fazla raf adresi varsa rafları (adresli olanlar,
+     * ardından adressiz stoklu raflar) adetleriyle verir; yoksa null. Adres sayısı yerel veriden hesaplanır: çalışan adresi
+     * silip eşitleme gelmeden uyarı da susar. Hariç önekli raflar (Toybelen'in TK rafları) sayılmaz.
+     */
+    fun singleShelfRows(productId: String, d: Int = depot): List<SingleShelfRow>? {
+        val s = singleShelf ?: return null
+        if (s.depot != d || productId !in s.products || productId in singleShelfSkipped) return null
+        val homes = singleShelfHomes(s, listOf(productId), d)[productId] ?: return null
+        return singleShelfRowsOf(homes, singleShelfStock(s, listOf(productId), d)[productId].orEmpty())
+    }
+
+    /** Hariç önekli (Toybelen'in TK) raflar sayılmaz. */
+    private fun singleShelfCounted(s: SingleShelfList): (String) -> Boolean {
+        val prefixes = s.exclude.map { "-$it" }
+        return { shelf -> prefixes.isEmpty() || Kapsam.icinde(shelf.uppercase(), prefixes) }
+    }
+
+    /**
+     * Verilen ürünlerin sayılan raf adresleri, yalnız 2 ve daha fazla adresi olanlar. Sorgu yalnız listedeki kimlikleri birincil
+     * anahtarla okur (400'lük parçalar): depodaki bütün adres tablosunu taramaz. 2.6.1'de ana ekran bütün `home` tablosunu
+     * her "değişti" bildiriminde ana iş parçacığında tarıyordu; terminaller kasıyordu.
+     */
+    private fun singleShelfHomes(s: SingleShelfList, ids: Collection<String>, d: Int): Map<String, List<String>> {
+        val counted = singleShelfCounted(s)
+        val out = HashMap<String, MutableList<String>>()
+        ids.chunked(400).forEach { part ->
+            val marks = part.joinToString(",") { "?" }
+            query("SELECT product_id, shelf FROM home WHERE depot=? AND product_id IN ($marks)", d.toString(), *part.toTypedArray()) {
+                it.getString(0) to it.getString(1)
+            }.forEach { (p, sh) -> if (shelfAllowed(sh) && counted(sh)) out.getOrPut(p) { ArrayList() } += sh }
+        }
+        return out.filterValues { it.size >= 2 }
+    }
+
+    /** Verilen ürünlerin bu depodaki stoklu rafları (sayılan raflar): ürün → raf → miktar. */
+    private fun singleShelfStock(s: SingleShelfList, ids: Collection<String>, d: Int): Map<String, Map<String, Double>> {
+        val counted = singleShelfCounted(s)
+        val out = HashMap<String, MutableMap<String, Double>>()
+        ids.chunked(400).forEach { part ->
+            val marks = part.joinToString(",") { "?" }
+            query("SELECT product_id, shelf, qty FROM location WHERE depot=? AND qty>0 AND product_id IN ($marks)", d.toString(), *part.toTypedArray()) {
+                Triple(it.getString(0), it.getString(1), it.getDouble(2))
+            }.forEach { (p, sh, q) -> if (shelfAllowed(sh) && counted(sh)) out.getOrPut(p) { HashMap() }[sh] = q }
+        }
+        return out
+    }
+
+    private fun singleShelfRowsOf(homes: List<String>, stock: Map<String, Double>): List<SingleShelfRow> =
+        (homes.map { SingleShelfRow(it, stock[it] ?: 0.0, true) } +
+            stock.filterKeys { it !in homes }.map { SingleShelfRow(it.key, it.value, false) }).sortedWith(compareBy(Kapsam.order) { it.shelf })
+
+    /** Listedeki ürünlerden çalışılan depoda hâlâ birden fazla (hariç önekler dışında) raf adresi olanların adresleri. */
+    private fun singleShelfCandidates(d: Int): Map<String, List<String>> {
+        val s = singleShelf ?: return emptyMap()
+        val ids = s.products - singleShelfSkipped
+        if (s.depot != d || ids.isEmpty()) return emptyMap()
+        return singleShelfHomes(s, ids, d)
+    }
+
+    /** Son hesaplanan uyarı sayısı: ekran açılırken bant arka plandaki hesap bitene dek bununla çizilir (yanıp sönmesin). */
+    @Volatile var singleShelfLastCount: Int = 0
+        private set
+
+    /** Ana ekranın ve Rafa Kaldır'ın uyarı sayısı: bugün hâlâ tek rafa düşürülmesi gereken ürün adedi. Arka planda çağrılır. */
+    fun singleShelfCount(d: Int = depot): Int = singleShelfCandidates(d).size.also { singleShelfLastCount = it }
+
+    /** "Tek rafa düşürülecek" ekranının listesi: ürün ve rafları; ürün koduna göre sıralı. Toplu sorgularla, arka planda çağrılır. */
+    fun singleShelfOverview(d: Int = depot): List<Pair<Product, List<SingleShelfRow>>> {
+        val s = singleShelf ?: return emptyList()
+        val homes = singleShelfCandidates(d)
+        if (homes.isEmpty()) return emptyList()
+        val stock = singleShelfStock(s, homes.keys, d)
+        val products = HashMap<String, Product>()
+        homes.keys.chunked(400).forEach { part ->
+            val marks = part.joinToString(",") { "?" }
+            query("SELECT ${productCols(d)} FROM product p WHERE p.id IN ($marks)", *part.toTypedArray()) { it.product() }.forEach { products[it.id] = it }
+        }
+        return homes.mapNotNull { (id, hs) -> products[id]?.let { it to singleShelfRowsOf(hs, stock[id].orEmpty()) } }.sortedBy { it.first.code }
+    }
 
     /** Rafa Kaldır'ın belgeye bağlı olmadığı depolar (sunucunun `freePutAwayDepots`'u; Ortaş: 108 Toybelen). */
     @Volatile var freePutAwayDepots: Set<Int> = emptySet()
@@ -1006,9 +1140,15 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
      * Belgesiz miktar: depodaki Vega stoku − raflardaki − açık belgede bekleyen. Belgeye girmeyen stok (seçili olmayan
      * belge türü, devir, başlangıçtan eski giriş) budur; ürün okutularak belgesiz rafa kaldırılır. Eksi olmaz.
      */
+    /**
+     * Sevk bekleyen ("depo|ürün" → miktar): siparişe toplanmış, raftan düşmüş ama Vega'da faturası/çıkış fişi henüz kesilmemiş mal.
+     * Vega stokunda durduğundan çıkarılmazsa Rafa Kaldır onu "belgesiz stok" sanıp yeniden rafa kaldırtır. Repo doldurur.
+     */
+    @Volatile var awaitingShipment: Map<String, Double> = emptyMap()
+
     fun unshelved(productId: String, d: Int = depot): Double {
         val p = productById(productId, d) ?: return 0.0
-        val x = p.vegaStock - shelvedTotal(productId, d) - pendingPutAway(productId, d)
+        val x = p.vegaStock - shelvedTotal(productId, d) - pendingPutAway(productId, d) - (awaitingShipment["$d|$productId"] ?: 0.0)
         return if (x > 1e-6) Math.round(x * 10000) / 10000.0 else 0.0
     }
 
@@ -1052,20 +1192,21 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
 
     /** Çalışılan depodaki açık sayımlar (Raf Düzenle oturumları sayım değildir, listede görünmez). */
     fun countSessions(): List<CountSession> =
-        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at FROM count_session WHERE status='OPEN' AND depot=? AND id NOT LIKE '$ARRANGE_PREFIX%' ORDER BY no DESC", depot.toString()) { it.countSession() }
+        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products FROM count_session WHERE status='OPEN' AND depot=? AND id NOT LIKE '$ARRANGE_PREFIX%' ORDER BY no DESC", depot.toString()) { it.countSession() }
 
     /** Çalışılan depoda yarım kalmış (henüz gönderilmemiş) Raf Düzenle oturumu; yoksa null. */
     fun openArrange(): CountSession? =
-        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at FROM count_session WHERE status='OPEN' AND depot=? AND id LIKE '$ARRANGE_PREFIX%' ORDER BY rowid DESC LIMIT 1", depot.toString()) { it.countSession() }.firstOrNull()
+        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products FROM count_session WHERE status='OPEN' AND depot=? AND id LIKE '$ARRANGE_PREFIX%' ORDER BY rowid DESC LIMIT 1", depot.toString()) { it.countSession() }.firstOrNull()
 
     fun countSession(id: String): CountSession? =
-        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at FROM count_session WHERE id=?", id) { it.countSession() }.firstOrNull()
+        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products FROM count_session WHERE id=?", id) { it.countSession() }.firstOrNull()
 
     private fun Cursor.countSession() = CountSession(
         getString(0), getString(1), getString(2), getInt(3) == 1, getString(4), getInt(5),
         getString(6).split(',').filter { it.isNotBlank() },
         getInt(7) == 1,
         if (isNull(8)) null else getLong(8),
+        getString(9).split(',').filter { it.isNotBlank() }.toSet(),
     )
 
     /** Depoda sayımın kapsamına uyan tanımlı raflar. */
@@ -1084,6 +1225,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
     /** Satırın ("raf|ürün") son okutulduğu an; anı olmayan (yükseltmeden önce okutulmuş) satır yoktur. */
     fun countLineTimes(sessionId: String): Map<String, Long> =
         query("SELECT shelf, product_id, last_at FROM count_line WHERE session_id=? AND last_at IS NOT NULL", sessionId) {
+            (it.getString(0) + "|" + it.getString(1)) to it.getLong(2)
+        }.toMap()
+
+    /** Satırın ("raf|ürün") açıldığı (ilk okutulduğu) an; rafsız sayım listesi bununla sıralanır, +/- satırı yerinden oynatmaz. */
+    fun countLineFirstTimes(sessionId: String): Map<String, Long> =
+        query("SELECT shelf, product_id, first_at FROM count_line WHERE session_id=? AND first_at IS NOT NULL", sessionId) {
             (it.getString(0) + "|" + it.getString(1)) to it.getLong(2)
         }.toMap()
 
@@ -1110,6 +1257,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
 
     fun countedShelves(sessionId: String): List<String> =
         query("SELECT shelf FROM count_line WHERE session_id=? UNION SELECT shelf FROM count_shelf WHERE session_id=? ORDER BY 1", sessionId, sessionId) { it.getString(0) }
+
+    /** Bekleyen (gönderilmemiş) bir türdeki işlemlerin yükü; her eşitlemede okunur, bütün op tablosunu taramasın. */
+    fun pendingPayloads(type: String): List<String> =
+        query("SELECT payload FROM op WHERE type=? AND status=?", type, OpStatus.PENDING) { it.getString(0) }
 
     fun ops(): List<Op> =
         query("SELECT id, type, payload, summary, created_at, status, error FROM op ORDER BY created_at") {

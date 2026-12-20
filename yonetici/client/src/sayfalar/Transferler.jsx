@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { GeriAl } from './VegaYazimlari.jsx';
-import { Alan, api, Ara, Btn, Durum, Icon, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Ara, Btn, Durum, Icon, miktar, Modal, Rozet, SayfaBaslik, Secim, Sekmeler, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
 
 const DURUM = {
   BEKLIYOR: ['Vega\'ya yazılacak', 'b-warn'],
@@ -318,31 +318,16 @@ function Takip() {
   for (const x of yonlu) if (x.asama !== 'YOLDA' && x.kim) kisiler.set(x.kim, (kisiler.get(x.kim) || 0) + 1);
   return (
     <>
-      <div className="grid g3" style={{ padding: '0 16px 12px' }}>
-        {Object.entries(ASAMA).map(([k, a]) => {
-          const s = say(k);
-          const secili = asama === k;
-          return (
-            <button
-              key={k}
-              type="button"
-              className={`card stat ${s.urun && k !== 'RAF' ? 'warn' : ''}`}
-              style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit', outline: secili ? '2px solid var(--bar)' : 'none' }}
-              onClick={() => setAsama(secili ? '' : k)}
-            >
-              <span className="k">{a.kart}</span>
-              <span className="v">{s.urun} <span style={{ fontSize: 14, fontWeight: 500 }}>ürün</span></span>
-              <span className="s">{miktar(s.adet)} adet · {a.ipucu}</span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="toolbar" style={{ paddingTop: 0 }}>
-        {yonler.length > 1 && <Secim deger={yon} degis={setYon} secenekler={[['', 'Hepsi'], ...yonler]} />}
+      <div className="toolbar">
+        <Secim
+          deger={asama}
+          degis={setAsama}
+          secenekler={[['', 'Hepsi'], ...Object.entries(ASAMA).map(([k, a]) => [k, `${a.ad}${say(k).urun ? ` · ${say(k).urun}` : ''}`])]}
+        />
+        {yonler.length > 1 && <Secim deger={yon} degis={setYon} secenekler={[['', 'Her yön'], ...yonler]} />}
         <Ara deger={metin} degis={setMetin} yer="Ürün, gönderim no ya da kişi" />
-        <div className="grow" />
-        {asama && <Btn size="sm" onClick={() => setAsama('')}>Hepsini göster</Btn>}
       </div>
+      {asama && <div className="muted small" style={{ padding: '10px 16px 0' }}>{ASAMA[asama].ipucu}</div>}
       {kisiler.size > 0 && (
         <div className="chip-list" style={{ padding: '0 16px 12px', alignItems: 'center' }}>
           <span className="muted small">Teslim alıp bitirmeyen:</span>
@@ -399,7 +384,7 @@ export default function Transferler() {
   const farklar = veri ? [...veri.farklar.map((f) => ({ ...f, tur: 'eksik' })), ...veri.fazlalar.map((f) => ({ ...f, tur: 'fazla' }))].sort((a, b) => bekliyor(b) - bekliyor(a) || b.created_at - a.created_at) : [];
   return (
     <>
-      <SayfaBaslik baslik="Depo transferi" alt="Terminalden gönderilen ve kabul edilen depolar arası transferler; kabulde gelmeyen mal">
+      <SayfaBaslik baslik="Transferler" alt={veri?.yoldaAd ? `Depolar arası gönderim ve kabul · yoldaki depo: ${veri.yoldaAd}` : 'Depolar arası gönderim ve kabul'}>
         <Btn icon="refresh" busy={mesgul} onClick={yenile}>Vega'dan yenile</Btn>
       </SayfaBaslik>
       <Durum yukleniyor={yukleniyor && !veri} hata={hata}>
@@ -429,22 +414,18 @@ export default function Transferler() {
                 <p>{veri.bekleyen} transfer Vega'ya yazılmayı bekliyor (Vega'ya ulaşılamıyorsa kısa aralıklarla yeniden denenir).</p>
               </div>
             )}
+            <Sekmeler
+              deger={sekme}
+              degis={setSekme}
+              sekmeler={[['takip', 'Takip'], ['fark', `Eksik / fazla${acikFark + bekleyenFazla ? ` (${acikFark + bekleyenFazla})` : ''}`], ['islem', 'Gönderim ve kabuller'], ['urun', 'Kabul bekleyen ürünler'], ['acik', 'Yoldaki gönderimler']]}
+            />
             <div className="card">
-              <div className="toolbar">
-                <Secim
-                  deger={sekme}
-                  degis={setSekme}
-                  secenekler={[['takip', 'Takip'], ['fark', `Eksik / fazla${acikFark + bekleyenFazla ? ` (${acikFark + bekleyenFazla})` : ''}`], ['islem', 'Gönderim ve kabuller'], ['urun', `Kabul bekleyen ürünler (${veri.acikUrunler.length})`], ['acik', `Yoldaki gönderimler (${veri.acik.length})`]]}
-                />
-                <div className="grow" />
-                {veri.yoldaAd && <span className="muted">Yoldaki depo: {veri.yoldaAd}</span>}
-              </div>
               {sekme === 'takip' && (
                 <>
-                  <div className="muted small" style={{ padding: '0 16px 10px' }}>
-                    Gönderilip yerine oturmamış mal, ürün başına: teslim alınmadı, eksik geldi ya da teslim alınıp rafa kaldırılmadı. En uzun bekleyen üstte.
-                  </div>
                   <Takip />
+                  <div className="muted small" style={{ padding: '10px 16px 12px' }}>
+                    Gönderilip yerine oturmamış mal, ürün başına; en uzun bekleyen üstte.
+                  </div>
                 </>
               )}
               {sekme === 'fark' && (

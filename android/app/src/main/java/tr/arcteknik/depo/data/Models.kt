@@ -60,7 +60,12 @@ data class CountSession(
     val shelfless: Boolean = false,
     /** Rafsız sayımda bu cihazdan son gönderim anı; gönderilmediyse null. */
     val sentAt: Long? = null,
+    /** Ürün bazlı sayım (2026-12-20): doluysa yalnız bu ürünler sayılır; raftaki başka ürün okutulmaz, hesaba girmez. Boşsa raftakilerin hepsi. */
+    val products: Set<String> = emptySet(),
 ) {
+    /** Ürün bu sayımın kapsamında mı (kısıt yoksa hepsi). */
+    fun covers(productId: String): Boolean = products.isEmpty() || productId in products
+
     /** Raf Düzenle oturumu: aynı yerel tablolar kullanılır ama sayım değildir (sayım listesinde görünmez, SHELF_ARRANGE olarak gider). */
     val arrange: Boolean get() = isArrangeId(id)
 }
@@ -130,6 +135,8 @@ object DraftKind {
     /** Depoya Gönder: hazırlanan gönderim (tek taslak, [SEND_DRAFT_ID]). */
     const val SEND = "SEND"
     const val SEND_DRAFT_ID = "SEND"
+    /** Sipariş Hazırla: toplanan ürünler raf raf (belge = sipariş kimliği). */
+    const val ORDER = "ORDER"
 }
 
 /**
@@ -179,6 +186,8 @@ object Perm {
     const val DEPOT_RECEIVE = "depot_receive"
     const val LABEL = "label"
     const val QUEUE_MANAGE = "queue_manage"
+    /** v3 sipariş hazırlama: siparişi toplamak. */
+    const val ORDER_PICK = "order_pick"
 }
 
 object OpStatus {
@@ -195,10 +204,50 @@ object OpType {
     const val PICK = "PICK"
     /** Ürünün raf adresini (zimmet) siler; raf ve raftaki miktar değişmez (1.5.1+ sunucu). */
     const val HOME_REMOVE = "HOME_REMOVE"
+    /** Rafa Kaldır'da "tek rafa düşürülecek" uyarısı verilen ürün tek rafa indirilemiyor (yönetici ekranında ayrı durum olur). `tekRaf` başlığı olan sunucu bilir. */
+    const val SINGLE_SHELF_SKIP = "SINGLE_SHELF_SKIP"
     /** Raf Düzenle: rafta duran malı rafa tanımlar; sayım oturumu açmaz, onay beklemez, Vega'ya yazılmaz. Eski yönetici programı bu türü bilmez ve reddeder; yönetici ve APK birlikte güncellenir. */
     const val SHELF_ARRANGE = "SHELF_ARRANGE"
     /** Depolar arası gönderim: gönderen depoda raf düşer, sunucu Vega'ya depo gönderim fişi (128) yazar (1.6.0+ sunucu). */
     const val TRANSFER_SEND = "TRANSFER_SEND"
     /** Gönderim kabulü: alan depoda rafa girer, sunucu Vega'ya gönderim kabul fişi (129) yazar, eksik kayıtlı kalır. */
     const val TRANSFER_RECEIVE = "TRANSFER_RECEIVE"
+    /** v3 sipariş toplama: toplananlar raftan düşer, eksik kararı ve "rafta bulamadım" işaretleri tek işlemde gider (3.0.0+ sunucu). */
+    const val ORDER_PICK = "ORDER_PICK"
 }
+
+/** v3 sipariş hazırlama: ana veriyle gelen açık siparişler. Özellik kapalıysa ya da sunucu eskiyse [on] false. */
+data class OrderInfo(val on: Boolean, val orders: List<Order>)
+
+/** Açık satış siparişi (sunucunun yerel kopyası). [status]: bekliyor ya da hazirlaniyor; [picker] toplamaya başlayan kullanıcı. */
+data class Order(
+    val id: Long,
+    val no: String,
+    val customer: String,
+    val date: Long,
+    val depot: Int,
+    val status: String,
+    val picker: String,
+    val note: String,
+    val lines: List<OrderLine>,
+)
+
+/**
+ * Sipariş satırı: [qty] Vega'da bugün kalan (istenen − sevk edilen), [picked] sunucuda ve kuyrukta toplanmış olan.
+ * [name]/[code] Vega satırından gelir (ürün terminal ana verisinde olmayabilir). [decision]: '' / kapat / beklet.
+ */
+data class OrderLine(
+    val line: Int,
+    val productId: String,
+    val name: String,
+    val code: String,
+    val unit: String,
+    val qty: Double,
+    val picked: Double,
+    val decision: String,
+) {
+    val open: Double get() = (qty - picked).coerceAtLeast(0.0)
+}
+
+/** Siparişte toplanan: hangi satırdan, hangi raftan, kaç adet. */
+data class OrderPick(val line: Int, val productId: String, val shelf: String, val qty: Double)

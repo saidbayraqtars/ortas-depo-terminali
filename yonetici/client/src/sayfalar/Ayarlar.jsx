@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Alan, api, Btn, Icon, Rozet, SayfaBaslik, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Btn, GomuluCtx, Icon, Rozet, SayfaBaslik, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
+import Bekleme from './Bekleme.jsx';
+import VegaDurum from './VegaDurum.jsx';
 
 const TURLER = [
   ['20', 'Alış faturası (20)'],
@@ -273,7 +275,21 @@ function EtiketAyari({ a, kaydet }) {
   );
 }
 
-export default function Ayarlar() {
+/** Sol listedeki kategoriler; bir seferde yalnız biri gösterilir (#/ayarlar/<kategori>). */
+const KATEGORILER = [
+  ['kaynak', 'Veri kaynağı ve bağlantı'],
+  ['kabul', 'Mal kabul'],
+  ['raflar', 'Raflar ve adresler'],
+  ['transfer', 'Transfer'],
+  ['siparis', 'Sipariş hazırlama'],
+  ['bekleme', 'Bekleme depoları'],
+  ['terminal', 'Terminal kolaylıkları'],
+  ['etiket', 'Etiket'],
+  ['yedek', 'Yedek'],
+  ['genel', 'Genel'],
+];
+
+export default function Ayarlar({ kategori = '' }) {
   const { toast, durum, yenile } = useApp();
   const { veri: a, yukle } = useVeri('/ayarlar');
   const yedekler = useVeri('/yedekler');
@@ -286,7 +302,7 @@ export default function Ayarlar() {
 
   useEffect(() => {
     // Yalnız ilk yüklemede: bir bölüm kaydedilince diğer bölümlerdeki kaydedilmemiş değişiklik silinmesin.
-    if (a) setTaslak((t) => t || { kabul: { ...a.kabul }, rafAdresi: { alan: '', depo: null, ...a.rafAdresi }, urun: { ...a.urun }, sayim: { ...a.sayim }, yedek: { ...a.yedek }, port: a.port, yenileme: a.yenileme });
+    if (a) setTaslak((t) => t || { kabul: { ...a.kabul }, rafAdresi: { alan: '', depo: null, ...a.rafAdresi }, urun: { ...a.urun }, sayim: { ...a.sayim }, terminal: { sonRaflar: true, cerceve: true, kodGevsek: true, ...a.terminal }, siparis: { aktif: true, onekler: ['BYS-'], gun: 30, kismiDahil: false, ...a.siparis, onekMetin: (a.siparis?.onekler || ['BYS-']).join(', ') }, yedek: { ...a.yedek }, port: a.port, yenileme: a.yenileme });
   }, [a]);
   useEffect(() => {
     api('/vega/fis-varsayilan').then(setFis).catch(() => {});
@@ -336,14 +352,78 @@ export default function Ayarlar() {
   };
   const klasor = (ne) => api('/klasor', { method: 'POST', body: { ne } }).catch((e) => toast(e.message, true));
 
+  const kat = KATEGORILER.some(([k]) => k === kategori) ? kategori : 'kaynak';
   return (
     <>
       <SayfaBaslik baslik="Ayarlar" />
       {onayPenceresi}
-      <div className="stack">
+      <div className="rapor-duzen">
+        <nav className="card rapor-katalog no-print">
+          {KATEGORILER.map(([k, ad]) => (
+            <a key={k} href={`#/ayarlar/${k}`} className={k === kat ? 'on' : ''}>{ad}</a>
+          ))}
+        </nav>
+        <div className="stack">
+          {kat === 'kaynak' && (
+            <>
+              <VegaDurum />
         <VegaAyari a={a} kaydet={(g) => kaydet(g, 'Vega ayarı kaydedildi, veri okunuyor')} />
-
-        <div className="grid g2">
+          <Bolum ikon="mobile" baslik="Terminaldeki ürün listesi" aciklama="Terminal internetsiz çalışmak için ürün listesini saklar. Liste küçük olursa eşitleme hızlı olur."
+            alt={<Btn kind="primary" onClick={() => kaydet({ urun: t.urun })}>Kaydet</Btn>}>
+            <label className="check"><input type="radio" name="kapsam" checked={t.urun.kapsam === 'aktif'} onChange={() => setT('urun.kapsam', 'aktif')} />
+              <span><b>Kullanılan kartlar</b><br /><span className="muted small">Depoda stoğu olan, son {t.urun.gun} günde hareket gören, rafta ya da açık belgede olan kartlar.</span></span></label>
+            {t.urun.kapsam === 'aktif' && (
+              <Alan etiket="Hareket süresi (gün)"><input className="inp mono" style={{ width: 120 }} value={t.urun.gun} onChange={(e) => setT('urun.gun', e.target.value.replace(/\D/g, ''))} /></Alan>
+            )}
+            <label className="check"><input type="radio" name="kapsam" checked={t.urun.kapsam === 'tum'} onChange={() => setT('urun.kapsam', 'tum')} />
+              <span><b>Tüm kartlar</b><br /><span className="muted small">{durum?.vega.urun ? `${durum.vega.urun.toLocaleString('tr-TR')} kart` : ''} — eski terminallerde yavaşlayabilir.</span></span></label>
+          </Bolum>
+          <Bolum ikon="count" baslik="Vega'ya yazılan sayım fişi" aciklama="Onaylanan sayım Vega'ya sayım fişi olarak yazılırken fişin üst bilgisi. Boş bırakılan alan Vega'daki mevcut belgelerden kendiliğinden okunur; çoğu firmada boş bırakılır."
+            alt={<Btn kind="primary" onClick={() => kaydet({ sayim: t.sayim })}>Kaydet</Btn>}>
+            <div className="grid g2">
+              <Alan etiket="Belge no öneki" ipucu={`Vega'nın kendi serisiyle çakışmasın: ${t.sayim.onek || 'T'}0000001`}><input className="inp mono" value={t.sayim.onek || ''} onChange={(e) => setT('sayim.onek', e.target.value.toUpperCase().slice(0, 3))} /></Alan>
+              <Alan etiket="Vega kullanıcı no (USERNO)" ipucu="Fiş Vega'da hangi kullanıcı kesmiş gibi görünsün"><input className="inp mono" value={t.sayim.userno ?? ''} placeholder={fis ? String(fis.userno) : ''} onChange={(e) => setT('sayim.userno', e.target.value.replace(/\D/g, '') || null)} /></Alan>
+              <Alan etiket="Şube (OZELKOD1)" ipucu="Vega belgesindeki Şube alanı; şube raporları buna göre süzer"><input className="inp" value={t.sayim.ozelkod1 ?? ''} placeholder={fis?.ozelkod1 || ''} onChange={(e) => setT('sayim.ozelkod1', e.target.value || null)} /></Alan>
+              <Alan etiket="Kasa (OZELKOD2)" ipucu="Vega belgesindeki Kasa alanı; stok fişinde para hareketi yok, yalnız rapor süzgeci"><input className="inp" value={t.sayim.ozelkod2 ?? ''} placeholder={fis?.ozelkod2 || ''} onChange={(e) => setT('sayim.ozelkod2', e.target.value || null)} /></Alan>
+            </div>
+          </Bolum>
+            </>
+          )}
+          {kat === 'siparis' && (
+          <Bolum ikon="upload" baslik="Sipariş hazırlama" aciklama="Vega'daki açık satış siparişleri terminale gelir; depocu raf sırasıyla toplar. Okuma birkaç dakikada bir yenilenir."
+            alt={<Btn kind="primary" onClick={() => kaydet({ siparis: { aktif: t.siparis.aktif, kismiDahil: t.siparis.kismiDahil, gun: Number(t.siparis.gun) || 30, onekler: t.siparis.onekMetin } }, 'Sipariş ayarı kaydedildi, siparişler yeniden okunuyor')}>Kaydet</Btn>}>
+            {!durum?.kaynak?.yetenekler?.siparis && <div className="notice warn"><Icon name="warning" /><p>Bu veri kaynağı sipariş okumayı desteklemiyor.</p></div>}
+            <label className="check"><input type="checkbox" checked={t.siparis.aktif !== false} onChange={(e) => setT('siparis.aktif', e.target.checked)} />
+              <span><b>Sipariş hazırlama açık</b><br /><span className="muted small">Kapalıyken siparişler okunmaz ve terminalde Sipariş Hazırla görünmez.</span></span></label>
+            <div className="grid g2">
+              <Alan etiket="Belge no önekleri" ipucu="Yalnız bu öneklerle başlayan siparişler gelir (Vega'daki seri). Virgülle ayırın: BYS-, BKY-">
+                <input className="inp mono" value={t.siparis.onekMetin} onChange={(e) => setT('siparis.onekMetin', e.target.value.toLocaleUpperCase('tr-TR'))} />
+              </Alan>
+              <Alan etiket="Kaç günlük sipariş (gün)" ipucu="Bundan eski açık siparişler gelmez; terminale düşmüş olanlar kalır">
+                <input className="inp mono" style={{ width: 120 }} value={t.siparis.gun} onChange={(e) => setT('siparis.gun', e.target.value.replace(/\D/g, ''))} />
+              </Alan>
+            </div>
+            <label className="check"><input type="checkbox" checked={Boolean(t.siparis.kismiDahil)} onChange={(e) => setT('siparis.kismiDahil', e.target.checked)} />
+              <span><b>Kısmen sevk edilmiş siparişler de gelsin</b><br /><span className="muted small">Vega'da bir kısmı faturalanmış/irsaliyelenmiş siparişin kalanı da toplanacak iş olur. Kapalıyken yalnız hiç sevk edilmemiş siparişler gelir.</span></span></label>
+          </Bolum>
+          )}
+          {kat === 'terminal' && (
+          <Bolum ikon="mobile" baslik="Terminal kolaylıkları" aciklama="El terminalinde işi hızlandıran davranışlar. Hepsi açık gelir; kapatılan, terminal bir sonraki eşitlemede bırakır."
+            alt={<Btn kind="primary" onClick={() => kaydet({ terminal: t.terminal })}>Kaydet</Btn>}>
+            <div className="stack" style={{ gap: 10 }}>
+              {[
+                ['sonRaflar', 'Son kullanılan raflar', 'Rafa Kaldır ve Raf Transferi’nde son okutulan 2 raf düğme olarak görünür; aynı rafa dönmek için yeniden okutmak gerekmez. İlk raf her zaman okutulur.'],
+                ['cerceve', 'Okutmada ekran çerçevesi', 'Okutma doğruysa ekranın kenarı kısa süre yeşil, hatalıysa kırmızı yanar. Gürültülü depoda sese bakmadan anlaşılır.'],
+                ['kodGevsek', 'Ürün kodunda boşluk, tire ve nokta yok sayılsın', 'Etikette "13 38 372" yazan ürün, kodu "1338372" olan kartla eşleşir. Birden çok kart eşleşirse hiçbiri seçilmez.'],
+              ].map(([k, ad, ac]) => (
+                <label key={k} className="check"><input type="checkbox" checked={t.terminal[k] !== false} onChange={(e) => setT(`terminal.${k}`, e.target.checked)} />
+                  <span><b>{ad}</b><br /><span className="muted small">{ac}</span></span></label>
+              ))}
+            </div>
+          </Bolum>
+          )}
+          {kat === 'kabul' && (
+            <>
           <Bolum ikon="package" baslik="Mal kabul" aciklama="Vega'da depoya giren hangi belgeler rafa kaldırılacak iş olarak terminale gelsin?"
             alt={<Btn kind="primary" onClick={() => kaydet({ kabul: kabulGovde(t.kabul) })}>Kaydet</Btn>}>
             <div className="stack" style={{ gap: 8 }}>
@@ -366,10 +446,10 @@ export default function Ayarlar() {
               <input type="date" className="inp" style={{ width: 180 }} value={t.kabul.baslangic || ''} onChange={(e) => setT('kabul.baslangic', e.target.value)} />
             </Alan>
           </Bolum>
-          <EtiketAyari a={a} kaydet={kaydet} />
-        </div>
-
-        <div className="grid g2">
+            </>
+          )}
+          {kat === 'raflar' && (
+            <>
           <Bolum ikon="mapPoint" baslik="Vega'daki raf adresi" aciklama="Ürünün raf adresleri Vega stok kartının bir özel kod alanında durur. Program ya bu alanı okuyup ürünü o raflara zimmetler ya da zimmetleri bu alana kendisi yazar. Birden çok raf virgülle: A-01-02, B-03-01."
             alt={<Btn kind="primary" onClick={async () => {
               if (t.rafAdresi.yaz && !t.rafAdresi.alan) {
@@ -436,66 +516,25 @@ export default function Ayarlar() {
               <div className="notice warn"><Icon name="warning" /><p>{t.rafAdresi.alan} alanı Vega stok kartlarında bulunamadı.</p></div>
             )}
           </Bolum>
-        </div>
-
+            </>
+          )}
+          {kat === 'transfer' && (
+            <>
         <TransferAyari a={a} kaydet={kaydet} />
-
-        {/* Kurulumda bir kez bakılır; varsayılanlar çoğu firmada doğru. */}
-        <details className="card gelismis">
-          <summary className="card-head" style={{ cursor: 'pointer' }}><Icon name="settings" /><h2>Gelişmiş ayarlar</h2><span className="muted small">— genelde değiştirmeye gerek yok</span></summary>
-          <div className="card-pad stack">
-        <div className="grid g2">
-          <Bolum ikon="mobile" baslik="Terminaldeki ürün listesi" aciklama="Terminal internetsiz çalışmak için ürün listesini saklar. Liste küçük olursa eşitleme hızlı olur."
-            alt={<Btn kind="primary" onClick={() => kaydet({ urun: t.urun })}>Kaydet</Btn>}>
-            <label className="check"><input type="radio" name="kapsam" checked={t.urun.kapsam === 'aktif'} onChange={() => setT('urun.kapsam', 'aktif')} />
-              <span><b>Kullanılan kartlar</b><br /><span className="muted small">Depoda stoğu olan, son {t.urun.gun} günde hareket gören, rafta ya da açık belgede olan kartlar.</span></span></label>
-            {t.urun.kapsam === 'aktif' && (
-              <Alan etiket="Hareket süresi (gün)"><input className="inp mono" style={{ width: 120 }} value={t.urun.gun} onChange={(e) => setT('urun.gun', e.target.value.replace(/\D/g, ''))} /></Alan>
-            )}
-            <label className="check"><input type="radio" name="kapsam" checked={t.urun.kapsam === 'tum'} onChange={() => setT('urun.kapsam', 'tum')} />
-              <span><b>Tüm kartlar</b><br /><span className="muted small">{durum?.vega.urun ? `${durum.vega.urun.toLocaleString('tr-TR')} kart` : ''} — eski terminallerde yavaşlayabilir.</span></span></label>
-          </Bolum>
-        </div>
-
-        <div className="grid g2">
-          <Bolum ikon="count" baslik="Vega'ya yazılan sayım fişi" aciklama="Onaylanan sayım Vega'ya sayım fişi olarak yazılırken fişin üst bilgisi. Boş bırakılan alan Vega'daki mevcut belgelerden kendiliğinden okunur; çoğu firmada boş bırakılır."
-            alt={<Btn kind="primary" onClick={() => kaydet({ sayim: t.sayim })}>Kaydet</Btn>}>
-            <div className="grid g2">
-              <Alan etiket="Belge no öneki" ipucu={`Vega'nın kendi serisiyle çakışmasın: ${t.sayim.onek || 'T'}0000001`}><input className="inp mono" value={t.sayim.onek || ''} onChange={(e) => setT('sayim.onek', e.target.value.toUpperCase().slice(0, 3))} /></Alan>
-              <Alan etiket="Vega kullanıcı no (USERNO)" ipucu="Fiş Vega'da hangi kullanıcı kesmiş gibi görünsün"><input className="inp mono" value={t.sayim.userno ?? ''} placeholder={fis ? String(fis.userno) : ''} onChange={(e) => setT('sayim.userno', e.target.value.replace(/\D/g, '') || null)} /></Alan>
-              <Alan etiket="Şube (OZELKOD1)" ipucu="Vega belgesindeki Şube alanı; şube raporları buna göre süzer"><input className="inp" value={t.sayim.ozelkod1 ?? ''} placeholder={fis?.ozelkod1 || ''} onChange={(e) => setT('sayim.ozelkod1', e.target.value || null)} /></Alan>
-              <Alan etiket="Kasa (OZELKOD2)" ipucu="Vega belgesindeki Kasa alanı; stok fişinde para hareketi yok, yalnız rapor süzgeci"><input className="inp" value={t.sayim.ozelkod2 ?? ''} placeholder={fis?.ozelkod2 || ''} onChange={(e) => setT('sayim.ozelkod2', e.target.value || null)} /></Alan>
-            </div>
-          </Bolum>
-
-          <Bolum ikon="server" baslik="Sunucu" alt={<Btn kind="primary" onClick={() => kaydet({ port: Number(t.port), yenileme: Number(t.yenileme) })}>Kaydet</Btn>}>
-            <div className="grid g2">
-              <Alan etiket="Port" ipucu="Terminaller bu porta bağlanır"><input className="inp mono" value={t.port} onChange={(e) => setT('port', e.target.value.replace(/\D/g, ''))} /></Alan>
-              <Alan etiket="Vega yenileme (sn)" ipucu="Yeni belge ve stok bu aralıkla gelir"><input className="inp mono" value={t.yenileme} onChange={(e) => setT('yenileme', e.target.value.replace(/\D/g, ''))} /></Alan>
-            </div>
-            {acilis !== null && (
-              <label className="check">
-                <input type="checkbox" checked={acilis} onChange={async (e) => { const v = e.target.checked; await window.masaustu.acilistaBaslat(v); setAcilis(v); toast(v ? 'Windows açılınca başlayacak' : 'Otomatik başlatma kapandı'); }} />
-                <span><b>Windows açılınca başlat</b><br /><span className="muted small">Terminaller çalışsın diye program bu bilgisayarda hep açık kalmalı (pencere kapanınca saat yanında çalışır).</span></span>
-              </label>
-            )}
-          </Bolum>
-        </div>
-          </div>
-        </details>
-
-        <div className="grid g2">
-          <Bolum ikon="lock" baslik="Güvenlik" aciklama="Parola belirlenirse program açılırken sorulur ve yönetim ekranına ağdaki başka bilgisayardan da girilebilir (http://sunucu-adresi:port).">
-            <div className="row">
-              {a.yoneticiParolaVar ? <Rozet tur="b-ok">Parola var</Rozet> : <Rozet tur="b-mute">Parola yok</Rozet>}
-            </div>
-            <div className="row wrap">
-              <input className="inp" type="password" style={{ maxWidth: 240 }} placeholder="Yeni parola (en az 4)" value={parola} onChange={(e) => setParola(e.target.value)} />
-              <Btn kind="primary" disabled={parola.length < 4} onClick={async () => { if (await kaydet({ yoneticiParola: parola }, 'Parola belirlendi')) setParola(''); }}>Parolayı kaydet</Btn>
-              {a.yoneticiParolaVar && <Btn kind="danger" onClick={() => kaydet({ yoneticiParola: '' }, 'Parola kaldırıldı')}>Kaldır</Btn>}
-            </div>
-          </Bolum>
-
+            </>
+          )}
+          {kat === 'bekleme' && (
+            <GomuluCtx.Provider value>
+              <Bekleme />
+            </GomuluCtx.Provider>
+          )}
+          {kat === 'etiket' && (
+            <>
+          <EtiketAyari a={a} kaydet={kaydet} />
+            </>
+          )}
+          {kat === 'yedek' && (
+            <>
           <Bolum ikon="folder" baslik="Yedek ve dosyalar" aciklama={`Program verisi (raflar, raf stoku, sayımlar, kullanıcılar) her gün kendiliğinden yedeklenir; son ${a.yedek?.adet || 5} yedek kalır, eskisi silinir. Vega yedeklenmez.`}
             alt={<Btn kind="primary" onClick={async () => { if (await kaydet({ yedek: { klasor: t.yedek.klasor, adet: Number(t.yedek.adet) } })) yedekler.yukle(); }}>Kaydet</Btn>}>
             <div className="stack" style={{ gap: 10 }}>
@@ -520,8 +559,32 @@ export default function Ayarlar() {
               </div>
             )}
           </Bolum>
-        </div>
-
+            </>
+          )}
+          {kat === 'genel' && (
+            <>
+          <Bolum ikon="server" baslik="Sunucu" alt={<Btn kind="primary" onClick={() => kaydet({ port: Number(t.port), yenileme: Number(t.yenileme) })}>Kaydet</Btn>}>
+            <div className="grid g2">
+              <Alan etiket="Port" ipucu="Terminaller bu porta bağlanır"><input className="inp mono" value={t.port} onChange={(e) => setT('port', e.target.value.replace(/\D/g, ''))} /></Alan>
+              <Alan etiket="Vega yenileme (sn)" ipucu="Yeni belge ve stok bu aralıkla gelir"><input className="inp mono" value={t.yenileme} onChange={(e) => setT('yenileme', e.target.value.replace(/\D/g, ''))} /></Alan>
+            </div>
+            {acilis !== null && (
+              <label className="check">
+                <input type="checkbox" checked={acilis} onChange={async (e) => { const v = e.target.checked; await window.masaustu.acilistaBaslat(v); setAcilis(v); toast(v ? 'Windows açılınca başlayacak' : 'Otomatik başlatma kapandı'); }} />
+                <span><b>Windows açılınca başlat</b><br /><span className="muted small">Terminaller çalışsın diye program bu bilgisayarda hep açık kalmalı (pencere kapanınca saat yanında çalışır).</span></span>
+              </label>
+            )}
+          </Bolum>
+          <Bolum ikon="lock" baslik="Güvenlik" aciklama="Parola belirlenirse program açılırken sorulur ve yönetim ekranına ağdaki başka bilgisayardan da girilebilir (http://sunucu-adresi:port).">
+            <div className="row">
+              {a.yoneticiParolaVar ? <Rozet tur="b-ok">Parola var</Rozet> : <Rozet tur="b-mute">Parola yok</Rozet>}
+            </div>
+            <div className="row wrap">
+              <input className="inp" type="password" style={{ maxWidth: 240 }} placeholder="Yeni parola (en az 4)" value={parola} onChange={(e) => setParola(e.target.value)} />
+              <Btn kind="primary" disabled={parola.length < 4} onClick={async () => { if (await kaydet({ yoneticiParola: parola }, 'Parola belirlendi')) setParola(''); }}>Parolayı kaydet</Btn>
+              {a.yoneticiParolaVar && <Btn kind="danger" onClick={() => kaydet({ yoneticiParola: '' }, 'Parola kaldırıldı')}>Kaldır</Btn>}
+            </div>
+          </Bolum>
         <Bolum ikon="info" baslik="Hakkında">
           <dl className="kv">
             <dt>Program</dt><dd>Ortaş Depo Yönetici {durum?.surum}</dd>
@@ -530,6 +593,9 @@ export default function Ayarlar() {
           </dl>
           {window.masaustu?.guncellemeDenetle && <div><Btn icon="refresh" onClick={() => window.masaustu.guncellemeDenetle().then((m) => toast(m)).catch((e) => toast(e.message, true))}>Güncellemeyi denetle</Btn></div>}
         </Bolum>
+            </>
+          )}
+        </div>
       </div>
     </>
   );

@@ -13,7 +13,7 @@ const log = require('./log');
 
 const SURE = 3 * 60 * 1000;
 const now = () => Date.now();
-const TURLER = ['KABUL', 'TRANSFER'];
+const TURLER = ['KABUL', 'TRANSFER', 'SIPARIS'];
 
 const guncel = (r) => r.durum === 'ACIK' && now() - r.nabiz_at < SURE;
 

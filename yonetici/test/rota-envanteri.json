@@ -1,0 +1,1146 @@
+{
+ "aciklama": "ARC Depo v3 parite temeli: 2.5.2 yönetici sunucusunun rota envanteri, boş veritabanında GET durum kodları ve JSON cevap şekilleri (docs/v3-parite-listesi.md, Aşama 3). Rota kaldırılırsa, bir GET durumu değişirse ya da cevaptan alan kaybolursa test/rota-parite.test.js kırılır; yeni alan eklenebilir. Bilerek değiştirilen yer burada güncellenir ve gerekçesi karar günlüğüne yazılır. Şekil: null/bos = boş veritabanında değer yok, her şeyle uyumlu sayılır; [\"dizi\", eleman] dizi; nesne alanları sıralı.",
+ "kaynakSurum": "2.5.2",
+ "rotalar": [
+  {
+   "router": "terminal",
+   "yontem": "GET",
+   "yol": "/ping"
+  },
+  {
+   "router": "terminal",
+   "yontem": "GET",
+   "yol": "/master"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/master/parts"
+  },
+  {
+   "router": "terminal",
+   "yontem": "GET",
+   "yol": "/changes"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/lock"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/lock/ping"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/lock/release"
+  },
+  {
+   "router": "terminal",
+   "yontem": "GET",
+   "yol": "/locks"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/count/claim"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/rapor"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/ops"
+  },
+  {
+   "router": "terminal",
+   "yontem": "POST",
+   "yol": "/label"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/oturum"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/oturum"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "DELETE",
+   "yol": "/oturum"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/istemci-hata"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/durum"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/ayarlar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "PUT",
+   "yol": "/ayarlar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/vega/dene"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/vega/firmalar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/vega/donemler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/vega/depolar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/vega/yenile"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/vega/fis-varsayilan"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/urunler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/urunler.csv"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/urun/:id"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/tani/stok"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/konum"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/raflar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/raflar.csv"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/raf/:depo/:code"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/raflar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "PUT",
+   "yol": "/raf/:depo/:code"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "DELETE",
+   "yol": "/raf/:depo/:code"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/raf/:depo/:code/bosalt"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/zimmet"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "DELETE",
+   "yol": "/zimmet"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/tasi"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/transfer"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/transfer/takip"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/yenile"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/:id/yeniden"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/:id/geri-al"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/hareket/:id/geri-al"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/bekleme"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/bekleme/onizle"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/bekleme/ac"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/bekleme/kapat"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/vega-yazimlari"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/acik/:ind/kapat"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/urun-kapat"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/fark/:id/coz"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/fazla/:id/onayla"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/fazla/:id/reddet"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/tekrar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/transfer/fark/:id/ac"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/kilitler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/kilitler/ac"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/kilitler/sifirla"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/kabul"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/kabul-ozet"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/bekleyen"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/kaldirilan"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/kabul/:id"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/kabul/:id/kapat"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/kabul/:id/ac"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/sayimlar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/raf-gruplari"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/sayim-kapsam"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/sayim-urun"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/sayimlar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/sayim/:id"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/sayim/:id/csv"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/sayim/:id/xlsx"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "PUT",
+   "yol": "/sayim/:id"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/sayim/:id/kapat"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/sayim/:id/ac"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/sayim/:id/iptal"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/sayim/:id/onayla"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/sayim/:id/geri-al"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/hareketler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/calisan-rapor"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/calisan-rapor.xlsx"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/hareketler.csv"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/islemler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/izinler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/kullanicilar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/kullanicilar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "PUT",
+   "yol": "/kullanici/:u"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "DELETE",
+   "yol": "/kullanici/:u"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/cihazlar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/cihazlar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "PUT",
+   "yol": "/cihaz/:id"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "DELETE",
+   "yol": "/cihaz/:id"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/cihaz/:id/qr"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/ice-aktar/oku"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/ice-aktar/onizle"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/ice-aktar/uygula"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/ice-aktar/sablon.xlsx"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/etiket/bicimler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/yazicilar"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/etiket/onizle"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/etiket/yazdir"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/etiket/pdf"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/yedek"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "GET",
+   "yol": "/yedekler"
+  },
+  {
+   "router": "yonetici",
+   "yontem": "POST",
+   "yol": "/klasor"
+  },
+  {
+   "router": "app",
+   "yontem": "GET",
+   "yol": "/apk"
+  },
+  {
+   "router": "app",
+   "yontem": "GET",
+   "yol": "/kur"
+  }
+ ],
+ "durum": {
+  "/oturum": 200,
+  "/durum": 200,
+  "/ayarlar": 200,
+  "/vega/fis-varsayilan": 500,
+  "/urunler": 200,
+  "/urunler.csv": 200,
+  "/urun/:id": 200,
+  "/tani/stok": 500,
+  "/raflar": 200,
+  "/raflar.csv": 200,
+  "/raf/:depo/:code": 200,
+  "/transfer": 200,
+  "/transfer/takip": 200,
+  "/bekleme": 200,
+  "/vega-yazimlari": 200,
+  "/kilitler": 200,
+  "/kabul": 200,
+  "/kabul-ozet": 200,
+  "/bekleyen": 200,
+  "/kaldirilan": 200,
+  "/kabul/:id": 404,
+  "/sayimlar": 200,
+  "/raf-gruplari": 200,
+  "/sayim-kapsam": 200,
+  "/sayim-urun": 200,
+  "/sayim/:id": 404,
+  "/sayim/:id/csv": 404,
+  "/sayim/:id/xlsx": 404,
+  "/hareketler": 200,
+  "/calisan-rapor": 200,
+  "/calisan-rapor.xlsx": 200,
+  "/hareketler.csv": 200,
+  "/islemler": 200,
+  "/izinler": 200,
+  "/kullanicilar": 200,
+  "/cihazlar": 200,
+  "/cihaz/:id/qr": 404,
+  "/ice-aktar/sablon.xlsx": 200,
+  "/etiket/bicimler": 200,
+  "/yazicilar": 200,
+  "/yedekler": 200
+ },
+ "sekiller": {
+  "/oturum": {
+   "gerekli": "boolean",
+   "girildi": "boolean",
+   "parolaVar": "boolean"
+  },
+  "/durum": {
+   "adresler": [
+    "dizi",
+    {
+     "ad": "string",
+     "ip": "string"
+    }
+   ],
+   "apk": "null",
+   "bugun": [
+    "dizi",
+    "bos"
+   ],
+   "cihazlar": [
+    "dizi",
+    "bos"
+   ],
+   "degisiklik": "number",
+   "depolar": [
+    "dizi",
+    "bos"
+   ],
+   "kabulBaslangic": "string",
+   "kabulGun": "number",
+   "kopruler": [
+    "dizi",
+    "bos"
+   ],
+   "masaustu": "boolean",
+   "port": "number",
+   "sayilar": {
+    "acikSayim": "number",
+    "bekleyenAdet": "number",
+    "bekleyenUrun": "number",
+    "doluRaf": "number",
+    "hataliIslem": "number",
+    "kullanici": "number",
+    "onayBekleyen": "number",
+    "raf": "number",
+    "rafUrun": "number",
+    "transferDikkat": "number"
+   },
+   "sonHareketler": [
+    "dizi",
+    "bos"
+   ],
+   "sonYedek": "null",
+   "surum": "string",
+   "varsayilanDepo": "number",
+   "vega": {
+    "ardisikHata": "number",
+    "at": "null",
+    "calisiyor": "boolean",
+    "degisiklik": "null",
+    "deneme": "null",
+    "depoAd": "string",
+    "hata": "string",
+    "hazir": "boolean",
+    "ok": "boolean",
+    "sonraki": "number",
+    "sureMs": "null",
+    "sureler": "null",
+    "tetik": "null",
+    "urun": "number"
+   }
+  },
+  "/ayarlar": {
+   "bekleme": {
+    "aktif": "boolean",
+    "depolar": [
+     "dizi",
+     "bos"
+    ],
+    "gecis": "null",
+    "hedef": "null"
+   },
+   "belgesizDepolar": [
+    "dizi",
+    "number"
+   ],
+   "dosyalar": {
+    "gunluk": "string",
+    "veri": "string",
+    "yedek": "string"
+   },
+   "etiket": {
+    "rafBicim": "string",
+    "rafGoster": "boolean",
+    "urunBicim": "string",
+    "yazici": "string"
+   },
+   "kabul": {
+    "baslangic": "string",
+    "gun": "number",
+    "izahat": [
+     "dizi",
+     "string"
+    ],
+    "milatSurum": "number"
+   },
+   "ozelRaflar": [
+    "dizi",
+    "string"
+   ],
+   "port": "number",
+   "rafAdresi": {
+    "alan": "string",
+    "depo": "null",
+    "tumDepolar": "boolean",
+    "yaz": "boolean",
+    "yeniRafAc": "boolean"
+   },
+   "sayim": {
+    "onek": "string",
+    "ozelkod1": "null",
+    "ozelkod2": "null",
+    "userno": "null"
+   },
+   "transfer": {
+    "aktif": "boolean",
+    "cift": [
+     "dizi",
+     "bos"
+    ],
+    "gun": "number",
+    "onek": "string",
+    "userno": "null",
+    "yoldaDepo": "null"
+   },
+   "urun": {
+    "gun": "number",
+    "kapsam": "string"
+   },
+   "vega": {
+    "database": "string",
+    "depo": "null",
+    "depolar": [
+     "dizi",
+     "bos"
+    ],
+    "donem": "null",
+    "firma": "null",
+    "hasPassword": "boolean",
+    "port": "string",
+    "sayimDepolar": [
+     "dizi",
+     "bos"
+    ],
+    "server": "string",
+    "user": "string"
+   },
+   "yedek": {
+    "adet": "number",
+    "klasor": "string"
+   },
+   "yenileme": "number",
+   "yoneticiParolaVar": "boolean"
+  },
+  "/vega/fis-varsayilan": {
+   "error": "string"
+  },
+  "/urunler": {
+   "liste": [
+    "dizi",
+    "bos"
+   ],
+   "toplam": "number"
+  },
+  "/urun/:id": {
+   "asilRaflar": [
+    "dizi",
+    "bos"
+   ],
+   "bekleyen": "number",
+   "depolar": [
+    "dizi",
+    "bos"
+   ],
+   "fark": "number",
+   "hareketler": [
+    "dizi",
+    "bos"
+   ],
+   "kabul": [
+    "dizi",
+    "bos"
+   ],
+   "konumlar": [
+    "dizi",
+    "bos"
+   ],
+   "raf": "number",
+   "rafAdresi": "string",
+   "urun": {
+    "code": "string",
+    "id": "string",
+    "name": "string",
+    "unit": "string"
+   },
+   "vegaStock": "number"
+  },
+  "/tani/stok": {
+   "error": "string"
+  },
+  "/raflar": [
+   "dizi",
+   "bos"
+  ],
+  "/raf/:depo/:code": {
+   "depo": "number",
+   "depoAd": "string",
+   "hareketler": [
+    "dizi",
+    "bos"
+   ],
+   "icerik": [
+    "dizi",
+    "bos"
+   ],
+   "raf": "null"
+  },
+  "/transfer": {
+   "acik": [
+    "dizi",
+    "bos"
+   ],
+   "acikFark": {
+    "n": "number",
+    "q": "number"
+   },
+   "acikUrunler": [
+    "dizi",
+    "bos"
+   ],
+   "ayar": {
+    "aktif": "boolean",
+    "cift": [
+     "dizi",
+     "bos"
+    ],
+    "gun": "number",
+    "onek": "string",
+    "userno": "null",
+    "yoldaDepo": "null"
+   },
+   "bekleyen": "number",
+   "bekleyenFazla": {
+    "n": "number",
+    "q": "number"
+   },
+   "depolar": [
+    "dizi",
+    "bos"
+   ],
+   "farklar": [
+    "dizi",
+    "bos"
+   ],
+   "fazlalar": [
+    "dizi",
+    "bos"
+   ],
+   "hatali": "number",
+   "okunma": "null",
+   "transferler": [
+    "dizi",
+    "bos"
+   ],
+   "yolda": "null",
+   "yoldaAd": "null"
+  },
+  "/transfer/takip": {
+   "cift": [
+    "dizi",
+    "bos"
+   ],
+   "okunma": "null",
+   "satirlar": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/bekleme": {
+   "aktif": "boolean",
+   "bekleyen": [
+    "dizi",
+    "bos"
+   ],
+   "cift": [
+    "dizi",
+    "bos"
+   ],
+   "depolar": [
+    "dizi",
+    "bos"
+   ],
+   "gecis": "null",
+   "hazir": [
+    "dizi",
+    "bos"
+   ],
+   "hedef": "null",
+   "secenekler": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/vega-yazimlari": {
+   "liste": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/kilitler": {
+   "liste": [
+    "dizi",
+    "bos"
+   ],
+   "sureSn": "number"
+  },
+  "/kabul": [
+   "dizi",
+   "bos"
+  ],
+  "/kabul-ozet": {
+   "depolar": [
+    "dizi",
+    "bos"
+   ],
+   "enEski": [
+    "dizi",
+    "bos"
+   ],
+   "kisiler": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/bekleyen": {
+   "ozet": {
+    "adet": "number",
+    "depolar": [
+     "dizi",
+     "bos"
+    ],
+    "urun": "number"
+   },
+   "urunler": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/kaldirilan": {
+   "bas": "number",
+   "milat": "number",
+   "ozet": {
+    "depolar": [
+     "dizi",
+     "bos"
+    ],
+    "rafa": "number",
+    "rafsizGiden": "number",
+    "urun": "number"
+   },
+   "urunler": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/kabul/:id": {
+   "error": "string"
+  },
+  "/sayimlar": [
+   "dizi",
+   "bos"
+  ],
+  "/raf-gruplari": [
+   "dizi",
+   "bos"
+  ],
+  "/sayim-kapsam": {
+   "adet": "number",
+   "onekler": [
+    "dizi",
+    "bos"
+   ],
+   "oneri": "null",
+   "ornek": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/sayim-urun": {
+   "bulunamayan": [
+    "dizi",
+    "bos"
+   ],
+   "bulunan": [
+    "dizi",
+    "bos"
+   ],
+   "raflar": [
+    "dizi",
+    "bos"
+   ],
+   "rafsiz": [
+    "dizi",
+    "bos"
+   ]
+  },
+  "/sayim/:id": {
+   "error": "string"
+  },
+  "/sayim/:id/csv": {
+   "error": "string"
+  },
+  "/sayim/:id/xlsx": {
+   "error": "string"
+  },
+  "/hareketler": {
+   "cihazlar": [
+    "dizi",
+    "bos"
+   ],
+   "kisiler": [
+    "dizi",
+    "bos"
+   ],
+   "liste": [
+    "dizi",
+    "bos"
+   ],
+   "toplam": "number"
+  },
+  "/calisan-rapor": {
+   "bas": "string",
+   "bit": "string",
+   "calisanlar": [
+    "dizi",
+    "bos"
+   ],
+   "gunluk": [
+    "dizi",
+    "bos"
+   ],
+   "turler": [
+    "dizi",
+    {
+     "ad": "string",
+     "kind": "string"
+    }
+   ]
+  },
+  "/islemler": [
+   "dizi",
+   "bos"
+  ],
+  "/izinler": {
+   "depolar": [
+    "dizi",
+    "bos"
+   ],
+   "izinler": [
+    "dizi",
+    {
+     "ad": "string",
+     "grup": "string",
+     "id": "string",
+     "not": "string"
+    }
+   ],
+   "sablonlar": [
+    "dizi",
+    {
+     "ad": "string",
+     "id": "string",
+     "izinler": "string"
+    }
+   ]
+  },
+  "/kullanicilar": [
+   "dizi",
+   "bos"
+  ],
+  "/cihazlar": [
+   "dizi",
+   "bos"
+  ],
+  "/cihaz/:id/qr": {
+   "error": "string"
+  },
+  "/etiket/bicimler": {
+   "bicimler": [
+    "dizi",
+    {
+     "ad": "string",
+     "kod": "string"
+    }
+   ],
+   "pdf": "boolean",
+   "yazdirabilir": "boolean"
+  },
+  "/yazicilar": [
+   "dizi",
+   "bos"
+  ],
+  "/yedekler": [
+   "dizi",
+   {
+    "ad": "string",
+    "boyut": "number",
+    "zaman": "number"
+   }
+  ]
+ },
+ "terminalDurum": {
+  "/ping": 200,
+  "/master": 503,
+  "/locks": 200
+ },
+ "terminalSekiller": {
+  "/ping": {
+   "ok": "boolean",
+   "surum": "string",
+   "zaman": "number"
+  },
+  "/master": {
+   "error": "string"
+  },
+  "/locks": {
+   "locks": [
+    "dizi",
+    "bos"
+   ]
+  }
+ }
+}

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,6 +52,12 @@ import tr.arcteknik.depo.data.Repo.Companion.fmt
 import tr.arcteknik.depo.data.TransferLine
 import tr.arcteknik.depo.diag.Diag
 import tr.arcteknik.depo.ui.AppVm
+import tr.arcteknik.depo.ui.StepButton
+import tr.arcteknik.depo.ui.ActionRow
+import tr.arcteknik.depo.ui.BasketBox
+import tr.arcteknik.depo.ui.BasketRow
+import tr.arcteknik.depo.ui.LastScan
+import tr.arcteknik.depo.ui.LastScanBar
 import tr.arcteknik.depo.ui.C
 import tr.arcteknik.depo.ui.Caption
 import tr.arcteknik.depo.ui.Card
@@ -221,8 +229,10 @@ fun SendDepotScreen(vm: AppVm, online: Boolean, version: Int) {
         return
     }
 
+    var last by remember { mutableStateOf<LastScan?>(null) }
+
     /** Okutulan ürün adet sorulmadan sepete girer, aynı ürün tekrar okutulunca 1 artar; ürün sepetin başına çıkar. */
-    fun quickAdd(p: Product) {
+    fun quickAdd(p: Product, scanned: Boolean = true) {
         scanTick++
         showRestored = false
         val stocks = sendStocks(db, p.id, from)
@@ -230,6 +240,7 @@ fun SendDepotScreen(vm: AppVm, online: Boolean, version: Int) {
         draft.replace(p.id, emptyList())
         lines.addAll(next)
         shelfTotals[p.id] = stocks.sumOf { it.qty }
+        if (scanned) last = LastScan(scanTick, p.name, p.id, "")
         val n = next.sumOf { it.qty }
         val st = shelfTotals.getValue(p.id)
         // Raf stoğu aşılırsa okutma yine geçer (fazlası rafsız gider): sesli ve görüntülü uyarı verilir.
@@ -237,62 +248,78 @@ fun SendDepotScreen(vm: AppVm, online: Boolean, version: Int) {
         else vm.ok("${p.name} · ${fmt(n)} ${p.unit.lowercase()}" + if (st <= 1e-9) " · rafsız" else "")
     }
 
+    /** Ürünün adedini 1 azaltır: önce rafsız satırdan, yoksa son raftan (0 olan satır kalkar). */
+    fun minusOne(pid: String) {
+        val ls = lines.filter { it.productId == pid }
+        val l = ls.firstOrNull { it.shelf.isBlank() } ?: ls.lastOrNull() ?: return
+        val i = lines.indexOf(l)
+        if (l.qty - 1 <= 1e-9) lines.removeAt(i) else lines[i] = l.copy(qty = l.qty - 1)
+    }
+
     Screen(
         "Depoya Gönder", sub = "$fromName → $toName", online = online, onBack = { vm.back() }, scroll = false,
-        footer = if (lines.isNotEmpty()) ({
-            PrimaryButton("Gönder · ${lines.map { it.productId }.distinct().size} kalem", { confirm = true })
-        }) else null,
+        footer = {
+            // Yarım bırak: hazırlanan gönderim cihazda saklı (DraftSaver); Gönder'e basana kadar Vega'ya yazılmaz.
+            ActionRow(
+                if (lines.isEmpty()) "Geri" else "Yarım bırak", { vm.back() },
+                "Gönder (${lines.map { it.productId }.distinct().size})", { confirm = true },
+                primaryEnabled = lines.isNotEmpty(), primaryIcon = Ic.Truck,
+            )
+        },
     ) {
         // Çıkış ve varış üst çubukta yazılı; okutma alanı sabit, yalnız liste kayar (küçük ekranda da okutulanlar görünür).
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ProductScanField(vm, "Ürün okutun", "Her okutma +1 adet", onProduct = ::quickAdd, showSearchLink = false, expects = "ürün")
+            ProductScanField(vm, "Ürün okutun", "Her okutma +1 adet; raf kendiliğinden seçilir", onProduct = { quickAdd(it) }, showSearchLink = false, expects = "ürün")
             MessageBar(vm.message?.takeIf { it.second }?.first, true)
-            val shape = RoundedCornerShape(12.dp)
             val groups = lines.groupBy { it.productId }.entries.toList().asReversed()
-            Column(Modifier.weight(1f).fillMaxWidth().clip(shape).background(C.Surface).border(1.dp, C.Line, shape)) {
-                Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            val rows = groups.map { g ->
+                val pid = g.key
+                val ls = g.value
+                val p = db.productById(pid, from)
+                val st = shelfTotal(pid)
+                val n = ls.sumOf { it.qty }
+                val asti = st > 1e-9 && n - st > 1e-9
+                val where = when {
+                    st <= 1e-9 -> "hiçbir rafta yok"
+                    else -> ls.joinToString(" · ") { (if (it.shelf.isBlank()) "rafsız" else it.shelf) + " ×" + fmt(it.qty) }
+                }
+                BasketRow(
+                    key = pid, name = p?.name ?: pid,
+                    detail = listOfNotNull(p?.code?.takeIf { it.isNotBlank() }, where, if (asti) "rafta ${fmt(st)}" else null).joinToString(" · "),
+                    count = fmt(n), countColor = if (asti) C.Err else C.Ink,
+                    highlight = if (g === groups.first()) (if (st <= 1e-9 || asti) C.WarnBg else C.CoralBg) else Color.Transparent,
+                    onUndo = { minusOne(pid) },
+                    onPlus = p?.let { pr -> { quickAdd(pr, scanned = false) } },
+                    onTap = p?.let { pr -> { editing = pr } },
+                )
+            }
+            BasketBox(
+                rows, scrollKey = scanTick,
+                emptyHint = "Okutulan her ürün burada listelenir; raf kendiliğinden seçilir.",
+                modifier = Modifier.weight(1f),
+                tail = if (groups.isNotEmpty()) ({
+                    Hint("Raf değiştirmek için satıra dokunun.", Modifier.padding(vertical = 8.dp))
+                }) else null,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Caption(if (groups.isEmpty()) "Gönderilecekler" else "${groups.size} kalem · ${fmt(lines.sumOf { it.qty })} adet", Modifier.weight(1f))
                     if (lines.isEmpty()) { if (fromChoices.size > 1) LinkText("Çıkışı değiştir") { pickFrom = true } } else LinkText("Sıfırla", C.Err) { lines.clear(); showRestored = false }
                 }
                 if (showRestored && restored != null && lines.isNotEmpty()) {
                     Text(
                         draftRestored(restored), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = C.InfoText, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 4.dp),
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 14.dp, bottom = 4.dp),
                     )
                 }
-                if (groups.isEmpty()) Hint("Okutulan her ürün burada listelenir; raf kendiliğinden seçilir.", Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp))
-                // Anahtarlı liste başa eklenen satırda eski konumunu korur; her okutmada başa dönülür ki son okutulan görünsün.
-                val listState = rememberLazyListState()
-                LaunchedEffect(scanTick) { listState.scrollToItem(0) }
-                LazyColumn(Modifier.weight(1f).padding(start = 14.dp, end = 4.dp), state = listState) {
-                    items(groups, key = { it.key }) { g ->
-                        val pid = g.key
-                        val ls = g.value
-                        val p = db.productById(pid, from)
-                        val st = shelfTotal(pid)
-                        val asti = st > 1e-9 && ls.sumOf { it.qty } - st > 1e-9
-                        Divider()
-                        Row(
-                            Modifier.fillMaxWidth().background(if (g === groups.first()) C.AccentBg else Color.Transparent)
-                                .clickable { p?.let { editing = it } }.padding(vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(p?.name ?: pid, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                                p?.code?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 12.sp, color = C.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                Text(
-                                    ls.joinToString(" · ") { (if (it.shelf.isBlank()) "rafsız" else it.shelf) + " ×" + fmt(it.qty) },
-                                    fontSize = 12.sp, color = C.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                if (asti) Text("raf stoğu aşıldı (rafta ${fmt(st)})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = C.Err)
-                            }
-                            MonoText(fmt(ls.sumOf { it.qty }), size = 18, color = if (asti) C.Err else C.Ink)
-                            LinkText("Sil", C.Err) { draft.replace(pid, emptyList()) }
-                        }
-                    }
-                    if (groups.isNotEmpty()) item { Hint("Adet ya da raf değiştirmek için satıra dokunun. Yarım bırakmak için geri dönün: hazırlanan gönderim saklanır, Gönder'e basana kadar Vega'ya yazılmaz.", Modifier.padding(vertical = 8.dp)) }
+            }
+            // Raf stoku olmayan ürün (B11): ne olacağı açıkça söylenir.
+            groups.firstOrNull()?.let { g ->
+                if (shelfTotal(g.key) <= 1e-9) {
+                    val name = db.productById(g.key, from)?.name ?: g.key
+                    Notice("Rafsız gönderilir: raftan düşülmez, yalnız Vega'ya fiş yazılır.", Tone.Warn, title = "$name hiçbir rafta görünmüyor.")
                 }
             }
+            LastScanBar(last) { minusOne(it.productId) }
         }
     }
 
@@ -566,6 +593,7 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
     var tab by remember { mutableStateOf(0) }
     var lastPid by remember { mutableStateOf<String?>(null) }
     var scanTick by remember { mutableStateOf(0) }
+    var last by remember { mutableStateOf<LastScan?>(null) }
     // Satırın adedine dokununca açılan "adet yaz" penceresinin ürünü.
     var editPid by remember { mutableStateOf<String?>(null) }
 
@@ -621,6 +649,7 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
         val l = sevk.lines.firstOrNull { it.productId == p.id } ?: return vm.error("${p.name} bu gönderimde yok")
         lastPid = p.id
         scanTick++
+        last = LastScan(scanTick, p.name, p.id, "")
         showRestored = false
         val n = have(p.id) + 1
         // Okutulan ürün sepetin başına çıkar: liste okutma sırasını gösterir.
@@ -665,13 +694,14 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
         "Gönderim Kabul", sub = if (pooled) "${sevk.fromName} → ${sevk.toName}" else "${sevk.no} · ${sevk.fromName} → ${sevk.toName}", online = online,
         onBack = { if (draft.isNotEmpty()) leaveAsk = true else vm.back() }, scroll = false,
         footer = ({
-            PrimaryButton(
-                when {
-                    pooled -> "Kabul et · ${fmt(sendLines.sumOf { it.qty })} adet"
-                    missing.isEmpty() -> "Kabulü bitir"
-                    else -> "Kabulü bitir · ${missing.size} kalem eksik"
-                },
-                { confirm = true }, enabled = if (pooled) canSendPooled else (draft.isNotEmpty() || hadPartial),
+            // Ürün bazlı listede "Kabul et" zaten kısmi kabuldür: solda yalnız Yarım bırak (okutulanlar cihazda saklı).
+            if (pooled) ActionRow(
+                if (draft.isEmpty()) "Geri" else "Yarım bırak", { vm.back() },
+                "Kabul et (${fmt(sendLines.sumOf { it.qty })})", { confirm = true }, primaryEnabled = canSendPooled,
+            ) else ActionRow(
+                "Kısmi kaydet", { savePartial(true) },
+                if (missing.isEmpty()) "Kabulü bitir" else "Bitir · ${missing.size} eksik", { confirm = true },
+                primaryEnabled = draft.isNotEmpty() || hadPartial, secondEnabled = draft.isNotEmpty(),
             )
         }),
     ) {
@@ -716,7 +746,10 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 6.dp, bottom = 6.dp),
                         )
                     }
-                    Row(Modifier.padding(end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.padding(end = 6.dp, bottom = 6.dp).clip(RoundedCornerShape(12.dp)).background(C.LineSoft).padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Segment("Okunan ${scanned.size}", tab == 0, Modifier.weight(1f)) { tab = 0 }
                         Segment("Kalan ${missing.size}", tab == 1, Modifier.weight(1f)) { tab = 1 }
                         Segment("Tümü ${sevk.lines.size}", tab == 2, Modifier.weight(1f)) { tab = 2 }
@@ -738,7 +771,7 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
                         val renk = if (fazla) C.Err else if (done) C.Ok else if (got > 1e-9) C.Warn else C.Muted
                         Divider()
                         // Son okutulan satır renkli: yeşil tamam, kırmızı fazla, sarı devam ediyor.
-                        val vurgu = if (l.productId != lastPid) Color.Transparent else if (fazla) C.ErrBg else if (done) C.OkBg else C.AccentBg
+                        val vurgu = if (l.productId != lastPid) Color.Transparent else if (fazla) C.ErrBg else if (done) C.OkBg else C.CoralBg
                         Row(
                             Modifier.fillMaxWidth().background(vurgu).padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -746,17 +779,17 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
                             Column(Modifier.weight(1f)) {
                                 Text(pr?.name ?: l.productId, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
                                 Text(
-                                    listOfNotNull(pr?.code, if (l.sent - l.open > 1e-9) "gönderilen ${fmt(l.sent)}" else null).joinToString(" · "),
+                                    listOfNotNull(pr?.code, "${fmt(l.open)} " + if (l.sent - l.open > 1e-9) "kaldı (gönderilen ${fmt(l.sent)})" else "gönderildi").joinToString(" · "),
                                     fontSize = 12.sp, color = C.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            StepButton(Ic.Minus, "Bir adet geri al", 40.dp, filled = false, enabled = got > 1e-9) { draft.setQty(l.productId, got - 1) }
                             // Okutma sayar; yanlış okutma − ile tek adım geri alınır. Okutulmayan mal (ör. dükkâna girmeden müşteriye verilen)
                             // + ile satırdan elle eklenir; adedin üstüne dokununca adet yazılır. Gönderilenden fazlası elle girilemez.
                             Box(
                                 Modifier.focusProperties { canFocus = false }.clickable { editPid = l.productId }.padding(horizontal = 4.dp, vertical = 8.dp),
-                            ) { MonoText("${fmt(got)}/${fmt(l.open)}", size = 18, color = renk) }
-                            if (got > 1e-9) UndoButton { draft.setQty(l.productId, got - 1) } else Spacer(Modifier.size(40.dp))
-                            if (l.open - got > 1e-9) PlusButton { manualAdd(l.productId, 1.0) } else Spacer(Modifier.size(40.dp))
+                            ) { MonoText(fmt(got), size = 18, color = renk, modifier = Modifier.widthIn(min = 26.dp), align = TextAlign.Center) }
+                            StepButton(Ic.Plus, "Bir adet ekle", 40.dp, filled = true, enabled = l.open - got > 1e-9) { manualAdd(l.productId, 1.0) }
                         }
                     }
                     item {
@@ -764,12 +797,10 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
                             // Seyrek işlemler listenin sonunda: ekranı sabit başlıkla doldurmasınlar.
                             if (draft.isNotEmpty()) {
                                 Row {
-                                    // Ürün bazlı listede "Kabul et" zaten kısmi kabuldür; ikinci düğme gerekmez.
-                                    if (!pooled) LinkText("Kısmi kaydet · ${fmt(writable(sevk, draft.toList()).sumOf { it.qty })}") { savePartial(false) }
                                     LinkText("Sıfırla", C.Err) { draft.clear(); lastPid = null; showRestored = false }
+                                    // Yarım bırakmak için kaydetmek gerekmez: okutulanlar cihazda saklanır, belgeye dönünce kaldığı yerden devam edilir.
+                                    if (!pooled) LinkText("Yarım bırak · okutulanlar saklanır") { vm.back() }
                                 }
-                                // Yarım bırakmak için kaydetmek gerekmez: okutulanlar cihazda saklanır, belgeye dönünce kaldığı yerden devam edilir.
-                                LinkText("Yarım bırak · okutulanlar saklanır") { vm.back() }
                             }
                             if (hadPartial && !pooled) Hint("Bu gönderimden bir kısmı daha önce alındı; yukarıdakiler kalan miktardır.")
                             Hint(if (pooled) "Alınan mal Rafa Kaldır'da \"Rafa bekleyen ürünler\" listesinde bekler; oradan rafa yerleştirilir." else "Alınan mal Rafa Kaldır'da belge olarak bekler; oradan rafa yerleştirilir.")
@@ -777,6 +808,7 @@ fun ReceiveDocScreen(vm: AppVm, online: Boolean, version: Int, sevkId: String) {
                     }
                 }
             }
+            LastScanBar(last) { draft.setQty(it.productId, (have(it.productId) - 1).coerceAtLeast(0.0)) }
         }
     }
 

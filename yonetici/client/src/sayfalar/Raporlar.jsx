@@ -43,8 +43,8 @@ export default function Raporlar() {
   return (
     <>
       <SayfaBaslik baslik="Çalışan raporu" alt="Kim ne iş yapmış: rafa kaldırma, gönderim, kabul, sayım. Prim hesabı için.">
-        <Btn icon="export" onClick={() => indir(`/calisan-rapor.xlsx?${qs}`, `calisan-raporu-${bas}-${bit}.xlsx`).catch((e) => toast(e.message, true))}>Excel</Btn>
-        <Btn icon="export" onClick={() => window.print()}>PDF</Btn>
+        <Btn icon="export" kisayol="X" onClick={() => indir(`/calisan-rapor.xlsx?${qs}`, `calisan-raporu-${bas}-${bit}.xlsx`).catch((e) => toast(e.message, true))}>Excel</Btn>
+        <Btn icon="printer" kisayol="P" onClick={() => window.print()}>Yazdır / PDF</Btn>
       </SayfaBaslik>
       <div className="card">
         <div className="toolbar no-print">

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Alan, api, Btn, Durum, Icon, kilitDestegiYok, Modal, once, Rozet, SayfaBaslik, urunKabulDestegiYok, useApp, useOnay, useVeri } from '../lib.jsx';
 
-function QrPenceresi({ cihaz, kapat }) {
+export function QrPenceresi({ cihaz, kapat }) {
   const { durum, toast } = useApp();
   const ipler = durum?.adresler || [];
   // Bağlantı adresi: bu bilgisayar (Merkez) ya da Toybelen gibi uzak şubedeki köprü bilgisayarı (terminaller ona bağlanır).
@@ -89,7 +89,7 @@ export default function Cihazlar() {
   return (
     <>
       <SayfaBaslik baslik="Cihazlar" alt="Sunucuya bağlanmasına izin verilen el terminalleri ve telefonlar">
-        <Btn kind="primary" icon="plus" onClick={() => setYeniAd(sonraki)}>Yeni cihaz</Btn>
+        <Btn kind="primary" icon="plus" kisayol="N" onClick={() => setYeniAd(sonraki)}>Yeni cihaz</Btn>
       </SayfaBaslik>
       {durum?.apk ? (
         <div className="notice info" style={{ marginBottom: 14 }}>

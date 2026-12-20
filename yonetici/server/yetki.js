@@ -23,6 +23,10 @@ const IZINLER = [
   { id: 'depot_receive', grup: 'Depolar arası', ad: 'Gönderim kabul', not: 'Vega\'ya gönderim kabul fişi (129) yazılır' },
   { id: 'label', grup: 'Diğer', ad: 'Etiket bas' },
   { id: 'queue_manage', grup: 'Diğer', ad: 'Bekleyen işlemleri yönet', not: 'Kuyruktaki hatalı işlemi yeniden dene / sil' },
+  // v3: sipariş hazırlama (kaynaktan okunan açık siparişler). Yeni izinleri yalnız '*' (tam yetkili) kullanıcılar kendiliğinden alır.
+  { id: 'order_pick', grup: 'Sipariş', ad: 'Sipariş hazırla', not: 'Siparişi alır, raftan toplar; toplanan mal raf stoğundan düşer' },
+  { id: 'order_post', grup: 'Sipariş', ad: 'Siparişi kaynağa işle', not: 'Hazırlanan siparişten Vega\'ya çıkış fişi ya da fatura yazılır' },
+  { id: 'order_manage', grup: 'Sipariş', ad: 'Siparişleri yönet', not: 'Siparişi başkasına atar, iptal eder, kilidini açar' },
 ];
 
 const IZIN_AD = new Map(IZINLER.map((i) => [i.id, i.ad]));
@@ -34,6 +38,7 @@ const SABLONLAR = [
   { id: 'sube', ad: 'Şube deposu (kendi deposu)', izinler: ['putaway', 'pick', 'transfer', 'count', 'depot_send', 'depot_receive', 'label'] },
   { id: 'sevkiyat', ad: 'Sevkiyat', izinler: ['pick', 'transfer', 'depot_send', 'depot_receive', 'label'] },
   { id: 'sayim', ad: 'Sayım', izinler: ['count', 'count_free'] },
+  { id: 'siparis', ad: 'Sipariş hazırlayan', izinler: ['order_pick', 'label'] },
   { id: 'sorgu', ad: 'Yalnız sorgu', izinler: [] },
 ];
 
@@ -46,10 +51,12 @@ const ISLEM_IZNI = {
   TRANSFER: 'transfer',
   SHELF_ADD: 'shelf_add',
   HOME_REMOVE: 'home_remove',
+  SINGLE_SHELF_SKIP: 'putaway',
   SHELF_ARRANGE: 'shelf_arrange',
   COUNT_SUBMIT: 'count',
   TRANSFER_SEND: 'depot_send',
   TRANSFER_RECEIVE: 'depot_receive',
+  ORDER_PICK: 'order_pick',
 };
 
 const kapsam = require('./kapsam');

@@ -13,7 +13,7 @@
 // toplam gönderilen − toplam alınan − programda kayıtlı eksik, en yeni gönderimden geriye dağıtılarak bulunur.
 const db = require('./db');
 const config = require('./config');
-const vega = require('./vega');
+const veriKaynagi = require('./kaynak');
 const log = require('./log');
 const { tekSeferde } = require('./tekseferde');
 
@@ -31,7 +31,7 @@ let depoOnbellek = { at: 0, anahtar: '', liste: [] };
 async function tumDepolar(cfg = config.load()) {
   const anahtar = JSON.stringify([cfg.vega.server, cfg.vega.database, cfg.vega.firma]);
   if (depoOnbellek.anahtar === anahtar && now() - depoOnbellek.at < 600000) return depoOnbellek.liste;
-  const liste = await vega.depolar(cfg.vega, cfg.vega.firma);
+  const liste = await veriKaynagi.depolar(cfg.vega, cfg.vega.firma);
   depoOnbellek = { at: now(), anahtar, liste };
   return liste;
 }
@@ -149,7 +149,7 @@ function yenile() {
 
 async function yenileAsil() {
   const cfg = config.load();
-  if (!cfg.transfer?.aktif || !vega.hazirMi(cfg.vega)) return gorunum;
+  if (!cfg.transfer?.aktif || !veriKaynagi.hazirMi(cfg.vega)) return gorunum;
   try {
     const yolda = await yoldaDepo(cfg);
     const tum = await tumDepolar(cfg);
@@ -157,7 +157,7 @@ async function yenileAsil() {
     const bas = baslangic(cfg);
     const okumaBasi = now();
     // Çift seçilmemişse hiçbir şey okunmaz (özellik çalışmaz); seçiliyse yalnız bu iki depo arasındaki belgeler.
-    const oku = c ? await vega.transferOku(cfg, { bas, alanlar: c, kaynaklar: c }) : { sevkler: [], havuz: [] };
+    const oku = c ? await veriKaynagi.transferOku(cfg, { bas, alanlar: c, kaynaklar: c }) : { sevkler: [], havuz: [] };
     gorunum.okumaBasi = okumaBasi;
     const sevkler = acikHesapla(oku, bas);
     const ozet = JSON.stringify([yolda, c, tum.map((d) => [d.ind, d.ad]), sevkler.map((s) => [s.ind, s.satirlar])]);
@@ -575,7 +575,7 @@ async function yaz() {
       try {
         const yolda = gorunum.yolda || (await yoldaDepo(cfg));
         if (!yolda) throw new Error('Yoldaki depo (TRANSFER) belli değil');
-        const r = await vega.transferYaz(cfg, {
+        const r = await veriKaynagi.transferYaz(cfg, {
           tip: gonderim ? 128 : 129,
           depo: gonderim ? t.from_depo : t.to_depo,
           karsi: gonderim ? t.to_depo : t.from_depo,
@@ -927,7 +927,7 @@ async function geriAlAsil(id, kim, not) {
   if (t.durum === 'YAZILDI' && !yazilmis && satirlar.length) throw hataYap('Fişin Vega numarası kayıtlı değil; Vega\'da elle silin');
 
   if (yazilmis) {
-    if (!cfg.transfer?.aktif || !vega.hazirMi(cfg.vega)) throw hataYap('Vega bağlantısı ya da transfer ayarı kapalı; fiş geri alınamaz');
+    if (!cfg.transfer?.aktif || !veriKaynagi.hazirMi(cfg.vega)) throw hataYap('Vega bağlantısı ya da transfer ayarı kapalı; fiş geri alınamaz');
     if (gonderim) {
       // Gönderimin hiç kabul edilmemiş olması şart: kabul edilen mal alan depoda rafa girmiş olabilir. Güncel durumu Vega'dan okuyup bakılır.
       await yenile();
@@ -941,7 +941,7 @@ async function geriAlAsil(id, kim, not) {
       }
     }
     // Aynı fişin kabulden önce silinmesi: bu gönderime bağlı bir kabul programda kayıtlıysa onu önce geri almak gerekir (yukarıdaki açık miktar denetimi bunu yakalar).
-    await vega.transferGeriAl(cfg, { tip: gonderim ? 128 : 129, ind: t.vega_ind, belgeNo: t.belge_no, firmaDonem: t.firma_donem });
+    await veriKaynagi.transferGeriAl(cfg, { tip: gonderim ? 128 : 129, ind: t.vega_ind, belgeNo: t.belge_no, firmaDonem: t.firma_donem });
   }
 
   const uyarilar = [];

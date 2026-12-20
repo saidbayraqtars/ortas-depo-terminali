@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { api, Ara, Btn, Durum, Icon, Ilerleme, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
+import { api, indir, Ara, Btn, Durum, Icon, Ilerleme, miktar, Modal, Rozet, SayfaBaslik, Secim, Sekmeler, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
 
 // Depolar arası gönderim belgeleri (Vega 37/129 ve terminalden kabul edilenler); gerisi alış belgesidir.
 const depoArasi = (b) => b.izahat === 'D37' || b.izahat === 'D129';
@@ -13,13 +13,39 @@ function RafDurumu({ b }) {
 
 const gunAd = (ts) => new Date(ts).toLocaleDateString('tr-TR');
 
+/** Kaç takvim günüdür bekliyor: bugün yeşil, 1-2 gün mavi, 3 gün ve üstü turuncu, 8 gün ve üstü kırmızı. */
+function YasRozeti({ ts }) {
+  const bugun = new Date().setHours(0, 0, 0, 0);
+  const gun = Math.max(0, Math.round((bugun - new Date(ts).setHours(0, 0, 0, 0)) / 86400000));
+  if (gun === 0) return <Rozet tur="b-ok">bugün</Rozet>;
+  return <Rozet tur={gun >= 8 ? 'b-err' : gun >= 3 ? 'b-warn' : 'b-info'}>{gun} gün</Rozet>;
+}
+
+// Özet (rapor kataloğu) bir ürün satırına tıklanınca Mal kabul'ün hangi süzgeçle açılacağını buradan alır.
+const YER_ANAHTAR = 'kabul-yer';
+export function kabulYerineGit(yer) {
+  try {
+    sessionStorage.setItem(YER_ANAHTAR, yer || '');
+  } catch {}
+  window.location.hash = '/kabul';
+}
+function ilkYer() {
+  try {
+    const y = sessionStorage.getItem(YER_ANAHTAR) || '';
+    sessionStorage.removeItem(YER_ANAHTAR);
+    return y;
+  } catch {
+    return '';
+  }
+}
+
 const YAS = [['bugun', 'Bugün'], ['g1_3', '1–3 gün'], ['g4_7', '4–7 gün'], ['g8', '8 gün ve üstü']];
 
 /**
  * Özet (İsmail 2026-12-04: "1800+ bekleyen var, karışık"): bekleyenin ne kadarı gerçekten depoda (rafa kaldırılacak iş), ne kadarı
  * depoda yok (rafa konmadan satılmış / gönderilmiş); depoda olanın yaşı; kim ne kadar rafa kaldırdı; en uzun bekleyenler.
  */
-function KabulOzet({ git }) {
+export function KabulOzet({ git }) {
   const { depo, ad } = useDepo();
   const { veri, hata, yukleniyor } = useVeri(`/kabul-ozet${depo ? `?depo=${depo}` : ''}`, [depo], { enAz: 10000 });
   if (!veri) return <Durum yukleniyor={yukleniyor} hata={hata} />;
@@ -133,17 +159,9 @@ function BekleyenUrunler({ yer, setYer }) {
   const ozet = veri?.ozet;
   // Depo seçiliyken o depoda bekleyen yoksa 0 gösterilir (bütün depoların toplamı değil); diğer depodakiler ayrıca söylenir.
   const depoOzet = depo && ozet ? ozet.depolar.find((d) => d.depo === Number(depo)) || { urun: 0, adet: 0 } : null;
-  const gosterilen = depoOzet || ozet;
   const baska = depoOzet ? ozet.urun - depoOzet.urun : 0;
   return (
     <>
-      <div className="grid g4" style={{ marginBottom: 14 }}>
-        <div className="card stat"><span className="k">Rafa bekleyen ürün</span><span className="v">{gosterilen ? miktar(gosterilen.urun) : '—'}</span><span className="s">çeşit{depoOzet ? ` · ${ad(depo)}` : ''}</span></div>
-        <div className="card stat"><span className="k">Rafa bekleyen adet</span><span className="v">{gosterilen ? miktar(gosterilen.adet) : '—'}</span><span className="s">toplam miktar</span></div>
-        {cok && !depo && ozet?.depolar.map((d) => (
-          <div className="card stat" key={d.depo}><span className="k">{d.depoAd}</span><span className="v">{miktar(d.adet)}</span><span className="s">{miktar(d.urun)} ürün</span></div>
-        ))}
-      </div>
       {baska > 0 && (
         <div className="notice info" style={{ margin: '0 0 12px', alignItems: 'center' }}>
           <Icon name="package" />
@@ -162,21 +180,19 @@ function BekleyenUrunler({ yer, setYer }) {
           <div className="tbl-wrap">
             <table className="tbl">
               <thead>
-                <tr><th>Ürün</th>{cok && !depo && <th>Depo</th>}<th className="num">Gelen</th><th className="num">Rafa kaldırılan</th><th className="num">Bekleyen</th><th>Depoda mı</th><th>İlk giriş</th></tr>
+                <tr><th>Ürün</th>{cok && !depo && <th>Depo</th>}<th className="num">Bekleyen adet</th><th>Bekleme</th><th>Depoda mı</th></tr>
               </thead>
               <tbody>
                 {liste.map((u) => (
                   <tr key={`${u.depo}|${u.productId}`} className="click" onClick={() => (window.location.hash = `/urun/${u.productId}`)}>
                     <td><div className="name">{u.urunAd}</div><div className="code">{u.urunKod}</div></td>
                     {cok && !depo && <td>{u.depoAd}</td>}
-                    <td className="num">{miktar(u.gelen)}</td>
-                    <td className="num">{miktar(u.rafa)}</td>
-                    <td className="num"><b>{miktar(u.bekleyen)}</b> <span className="muted small">{u.birim}</span></td>
+                    <td className="num" title={`Gelen ${miktar(u.gelen)} · rafa kaldırılan ${miktar(u.rafa)}`}><b>{miktar(u.bekleyen)}</b> <span className="muted small">{u.birim}</span></td>
+                    <td title={`İlk giriş ${gunAd(u.enEski)}`}><YasRozeti ts={u.enEski} />{u.belgeSayisi > 1 && <span className="muted small"> · {u.belgeSayisi} belge</span>}</td>
                     <td>
                       {u.cikmis <= 0 ? <Rozet tur="b-warn">Depoda, rafa kaldırılmadı</Rozet> : u.isVar <= 0 ? <Rozet tur="b-mute">Depoda yok</Rozet> : <><Rozet tur="b-warn">{miktar(u.isVar)} depoda</Rozet> <Rozet tur="b-mute">{miktar(u.cikmis)} yok</Rozet></>}
                       <div className="muted small">Vega {miktar(u.vega)} · rafta {miktar(u.raf)}</div>
                     </td>
-                    <td className="muted">{gunAd(u.enEski)}{u.belgeSayisi > 1 ? ` · ${u.belgeSayisi} belge` : ''}</td>
                   </tr>
                 ))}
               </tbody>
@@ -199,9 +215,93 @@ const gunBasi = (gunOnce) => {
 };
 const ARALIK = [['bugun', 'Bugün', 0], ['7', 'Son 7 gün', 6], ['30', 'Son 30 gün', 29], ['milat', 'Milattan beri', null]];
 
-/** Rafa kaldırılan ürünler: belgeye bakılmaz; ürün başına rafa kaldırılan + rafsız gönderilen (sunucu `kaldirilanListe`). */
-function KaldirilanUrunler() {
+const KD = {
+  TAMAM: ['b-ok', 'Kaldırıldı'],
+  KISMEN: ['b-info', 'Kısmen'],
+  YOK: ['b-warn', 'Kaldırılmadı'],
+};
+
+/**
+ * Rafa kaldırma durumu, ürün × depo: hangi ürün hangi depoda rafa kalktı, hangisi kalkmadı (sunucu `kaldirmaDurumu`).
+ * Her depo ayrı sütun; seçili depo varsa yalnız o depo. Süzgeç ürünün (seçili depoysa o depodaki) durumuna göredir.
+ */
+export function KaldirmaDurumu() {
   const { cok, depo, ad } = useDepo();
+  const { toast } = useApp();
+  const [durum, setDurum] = useState('');
+  const [q, setQ] = useState('');
+  const { veri, hata, yukleniyor } = useVeri('/kaldirma-durumu?limit=5000', [], { enAz: 10000 });
+  const depolar = useMemo(() => (veri?.ozet.depolar || []).filter((d) => !depo || d.depo === Number(depo)), [veri, depo]);
+  const liste = useMemo(() => {
+    const a = q.trim().toLocaleLowerCase('tr');
+    return (veri?.urunler || [])
+      .map((u) => {
+        const hucre = u.depolar.filter((d) => !depo || d.depo === Number(depo));
+        const genel = hucre.reduce((t, d) => (['TAMAM', 'KISMEN', 'YOK'].indexOf(d.durum) > ['TAMAM', 'KISMEN', 'YOK'].indexOf(t) ? d.durum : t), 'TAMAM');
+        return { ...u, hucre, genel };
+      })
+      .filter((u) => u.hucre.length && (!durum || u.genel === durum)
+        && (!a || u.urunKod.toLocaleLowerCase('tr').includes(a) || u.urunAd.toLocaleLowerCase('tr').includes(a)));
+  }, [veri, q, depo, durum]);
+  const ozet = veri?.ozet;
+  const say = (k) => (depo ? depolar.reduce((t, d) => t + d[k.toLowerCase()], 0) : ozet?.[k.toLowerCase()] ?? 0);
+  const qs = `${depo ? `depo=${depo}&` : ''}${durum ? `durum=${durum}&` : ''}q=${encodeURIComponent(q)}`;
+  return (
+    <>
+      <div className="grid g3" style={{ marginBottom: 12 }}>
+        <div className="card stat warn"><span className="k">Rafa kaldırılmamış</span><span className="v">{ozet ? miktar(say('YOK')) : '—'}</span><span className="s">ürün{depo ? ` · ${ad(depo)}` : ''}</span></div>
+        <div className="card stat"><span className="k">Kısmen kaldırılmış</span><span className="v">{ozet ? miktar(say('KISMEN')) : '—'}</span><span className="s">ürün</span></div>
+        <div className="card stat"><span className="k">Rafa kaldırılmış</span><span className="v">{ozet ? miktar(say('TAMAM')) : '—'}</span><span className="s">ürün</span></div>
+      </div>
+      <div className="card">
+        <div className="toolbar">
+          <Secim deger={durum} degis={setDurum} secenekler={[['', 'Hepsi'], ['YOK', 'Kaldırılmamış'], ['KISMEN', 'Kısmen'], ['TAMAM', 'Kaldırılmış']]} />
+          <Ara deger={q} degis={setQ} yer="Stok kodu, ad ya da barkod" />
+          <div className="grow" />
+          <span className="muted">{liste.length} ürün</span>
+          <Btn icon="export" onClick={() => indir(`/kaldirma-durumu.csv?${qs}`, 'rafa-kaldirma-durumu.csv').catch((e) => toast(e.message, true))}>Excel (CSV)</Btn>
+        </div>
+        <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && 'Bu süzgece uyan ürün yok.'}>
+          <div className="tbl-wrap">
+            <table className="tbl">
+              <thead>
+                <tr><th>Ürün</th>{depolar.map((d) => <th key={d.depo}>{cok ? d.depoAd : 'Durum'}</th>)}<th>Bekleme</th></tr>
+              </thead>
+              <tbody>
+                {liste.slice(0, 1500).map((u) => (
+                  <tr key={u.productId} className="click" onClick={() => (window.location.hash = `/urun/${u.productId}`)}>
+                    <td><div className="name">{u.urunAd}</div><div className="code">{u.urunKod}</div></td>
+                    {depolar.map((d) => {
+                      const x = u.hucre.find((h) => h.depo === d.depo);
+                      return (
+                        <td key={d.depo}>
+                          {x ? (
+                            <>
+                              <Rozet tur={KD[x.durum][0]}>{KD[x.durum][1]}</Rozet>
+                              <div className="muted small">{x.durum === 'TAMAM' ? `${miktar(x.gelen)} ${u.birim}` : `${miktar(x.rafa)} / ${miktar(x.gelen)} ${u.birim} · ${miktar(x.bekleyen)} bekliyor`}</div>
+                            </>
+                          ) : <span className="muted">—</span>}
+                        </td>
+                      );
+                    })}
+                    <td>{u.genel === 'TAMAM' ? <span className="muted">—</span> : <YasRozeti ts={u.enEski} />}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Durum>
+        <div className="muted small" style={{ padding: '10px 4px 0' }}>
+          Milattan beri bir depoya kabul edilen mal: gelen − rafa kaldırılan (belgeli ya da belgesiz). “—” o depoya bu ürün hiç gelmemiş demektir. En çok 1500 ürün gösterilir; tamamı için Excel (CSV).
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Rafa kaldırılan ürünler: belgeye bakılmaz; ürün başına rafa kaldırılan + rafsız gönderilen (sunucu `kaldirilanListe`). */
+export function KaldirilanUrunler() {
+  const { cok, depo } = useDepo();
   const [q, setQ] = useState('');
   const [aralik, setAralik] = useState('7');
   const gun = ARALIK.find((x) => x[0] === aralik)[2];
@@ -212,19 +312,11 @@ function KaldirilanUrunler() {
     return (veri?.urunler || []).filter((u) => (!depo || u.depo === Number(depo))
       && (!a || u.urunKod.toLocaleLowerCase('tr').includes(a) || u.urunAd.toLocaleLowerCase('tr').includes(a)));
   }, [veri, q, depo]);
-  const toplam = useMemo(() => liste.reduce((t, u) => ({ rafa: t.rafa + u.rafa, giden: t.giden + u.rafsizGiden }), { rafa: 0, giden: 0 }), [liste]);
   return (
     <>
-      <div className="grid g4" style={{ marginBottom: 14 }}>
-        <div className="card stat"><span className="k">Rafa kaldırılan ürün</span><span className="v">{veri ? miktar(liste.length) : '—'}</span><span className="s">çeşit{depo ? ` · ${ad(depo)}` : ''}</span></div>
-        <div className="card stat"><span className="k">Rafa kaldırılan adet</span><span className="v">{veri ? miktar(toplam.rafa) : '—'}</span><span className="s">{ARALIK.find((x) => x[0] === aralik)[1].toLocaleLowerCase('tr')}</span></div>
-        <div className="card stat"><span className="k">Rafsız gönderilen</span><span className="v">{veri ? miktar(toplam.giden) : '—'}</span><span className="s">rafa konmadan başka depoya</span></div>
-      </div>
       <div className="card">
         <div className="toolbar">
-          <select className="inp" style={{ width: 160 }} value={aralik} onChange={(e) => setAralik(e.target.value)} title="Tarih aralığı">
-            {ARALIK.map(([k, etiket]) => <option key={k} value={k}>{etiket}</option>)}
-          </select>
+          <Secim deger={aralik} degis={setAralik} secenekler={ARALIK.map(([k, etiket]) => [k, etiket])} />
           <Ara deger={q} degis={setQ} yer="Stok kodu ya da ürün adı" />
           <div className="grow" />
           <span className="muted">{liste.length} ürün</span>
@@ -260,9 +352,8 @@ function KaldirilanUrunler() {
 }
 
 export default function Kabul() {
-  const [sekme, setSekme] = useState('ozet');
-  const [yer, setYer] = useState('');
-  const git = (k, y) => { setYer(y); setSekme(k); };
+  const [sekme, setSekme] = useState('urun');
+  const [yer, setYer] = useState(ilkYer);
   const [durum, setDurum] = useState('tumu');
   const [tur, setTur] = useState('hepsi');
   const [q, setQ] = useState('');
@@ -281,18 +372,13 @@ export default function Kabul() {
   const milat = sunucuDurum?.kabulBaslangic ? new Date(`${sunucuDurum.kabulBaslangic}T00:00:00`).toLocaleDateString('tr-TR') : '';
   return (
     <>
-      <SayfaBaslik baslik="Mal kabul" alt={`Rafa kaldırılmayı bekleyen mal ürün bazlı izlenir${milat ? ` · ${milat} ve sonrası (Ayarlar › Mal kabul'den değişir)` : ''}`}>
-        <Secim deger={sekme} degis={setSekme} secenekler={[['ozet', 'Özet'], ['urun', 'Bekleyen ürünler'], ['kalkan', 'Rafa kaldırılan ürünler'], ['belge', 'Belgeler']]} />
-      </SayfaBaslik>
-      {sekme === 'ozet' ? <KabulOzet git={git} /> : sekme === 'urun' ? <BekleyenUrunler yer={yer} setYer={setYer} /> : sekme === 'kalkan' ? <KaldirilanUrunler /> : (
+      <SayfaBaslik baslik="Mal kabul" alt={`Vega alış belgeleri${milat ? ` · ${milat} ve sonrası` : ''}`} />
+      <Sekmeler sekmeler={[['urun', 'Bekleyen ürünler'], ['durum', 'Depo durumu'], ['kalkan', 'Rafa kaldırılanlar'], ['belge', 'Belgeler']]} deger={sekme} degis={setSekme} />
+      {sekme === 'urun' ? <BekleyenUrunler yer={yer} setYer={setYer} /> : sekme === 'durum' ? <KaldirmaDurumu /> : sekme === 'kalkan' ? <KaldirilanUrunler /> : (
         <div className="card">
           <div className="toolbar">
             <Secim deger={durum} degis={setDurum} secenekler={[['tumu', 'Tümü'], ['acik', 'Rafa kalkmamış'], ['kapali', 'Rafa kalkmış']]} />
-            <select className="inp" style={{ width: 160 }} value={tur} onChange={(e) => setTur(e.target.value)} title="Belge türü">
-              <option value="hepsi">Tüm belgeler</option>
-              <option value="alis">Alış belgeleri</option>
-              <option value="depo">Depolar arası</option>
-            </select>
+            <Secim deger={tur} degis={setTur} secenekler={[['hepsi', 'Tüm belgeler'], ['alis', 'Alış'], ['depo', 'Depolar arası']]} />
             <Ara deger={q} degis={setQ} yer="Belge no ya da tedarikçi" />
             <div className="grow" />
             <span className="muted">{liste.length} belge</span>

@@ -27,6 +27,12 @@ import androidx.compose.ui.unit.sp
 import tr.arcteknik.depo.data.Product
 import tr.arcteknik.depo.data.Repo.Companion.fmt
 import tr.arcteknik.depo.ui.AppVm
+import tr.arcteknik.depo.ui.ActionRow
+import tr.arcteknik.depo.ui.LastScan
+import tr.arcteknik.depo.ui.LastScanBar
+import tr.arcteknik.depo.ui.ShelfCard
+import tr.arcteknik.depo.ui.ShelfChips
+import tr.arcteknik.depo.ui.StepTabs
 import tr.arcteknik.depo.ui.BasketBox
 import tr.arcteknik.depo.ui.BasketLink
 import tr.arcteknik.depo.ui.BasketRow
@@ -60,6 +66,9 @@ fun TransferScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: Str
         }
     }
     var tick by remember { mutableStateOf(0) }
+    var last by remember { mutableStateOf<LastScan?>(null) }
+    // Taşı onayı (hedef okutulduktan sonra alttaki "Taşı" ile ya da fazla okutma varsa pencereyle).
+    var confirmMove by remember { mutableStateOf(false) }
     var toShelf by remember { mutableStateOf<String?>(null) }
     var leaveAsk by remember { mutableStateOf(false) }
 
@@ -69,6 +78,7 @@ fun TransferScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: Str
         if (here <= 1e-9) return vm.error("${p.name} $f rafında görünmüyor")
         val n = cart.bump(p.id, f)
         tick++
+        last = LastScan(tick, p.name, p.id, f)
         if (n - here > 1e-9) vm.error("${p.name}: $f rafında ${fmt(here)} var, ${fmt(n)} okutuldu")
         else vm.ok("${p.name} · ${fmt(n)}")
     }
@@ -81,29 +91,72 @@ fun TransferScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: Str
             // Elle yazılan ürün adı raf sanılmasın: isimle arama penceresi açılır.
             if (vm.looksLikeProduct(code)) return false
             // Sepet dolu: tanımsız raf hedef olarak eklenebilir.
-            vm.unknownShelf(s) { toShelf = it }
+            vm.unknownShelf(s) { toShelf = it; vm.noteShelf(it) }
             return true
         }
         when {
-            from == null || cart.isEmpty() -> { from = s; vm.ok("Kaynak raf $s") }
+            from == null || cart.isEmpty() -> { from = s; toShelf = null; vm.noteShelf(s); vm.ok("Kaynak raf $s") }
             s == from -> vm.error("Hedef raf kaynakla aynı olamaz")
-            else -> { vm.feedback.ok(); toShelf = s }
+            else -> { toShelf = s; vm.noteShelf(s); vm.ok("Hedef raf $s") }
         }
         return true
     }
 
+    fun move() {
+        val f = from ?: return
+        val t = toShelf ?: return
+        val n = cart.size
+        val total = cart.sumOf { it.qty }
+        cart.toList().forEach { c -> db.productById(c.productId)?.let { vm.repo.transfer(it, f, t, c.qty, vm.userName) } }
+        vm.saved("$n kalem · ${fmt(total)} adet $f → $t taşındı")
+        cart.clear(); from = null; toShelf = null; confirmMove = false
+    }
+
     BackHandler(enabled = cart.isNotEmpty()) { leaveAsk = true }
     Screen(
-        "Raf Transferi", sub = from?.let { "Kaynak $it" }, online = online,
+        "Raf Transferi", sub = "Raftan rafa taşı", online = online,
         onBack = { if (cart.isNotEmpty()) leaveAsk = true else vm.back() }, scroll = false,
+        footer = {
+            ActionRow(
+                "Vazgeç", { if (cart.isNotEmpty()) leaveAsk = true else vm.back() },
+                "Taşı (${cart.size} kalem)", {
+                    val f = from
+                    when {
+                        toShelf == null -> vm.error("Hedef rafı okutun")
+                        f != null && cart.any { it.qty - db.qtyAt(it.productId, f) > 1e-9 } -> confirmMove = true
+                        else -> move()
+                    }
+                },
+                primaryEnabled = cart.isNotEmpty() && toShelf != null,
+            )
+        },
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            StepTabs(listOf("1 · Nereden", "2 · Nereye"), if (cart.isEmpty()) 0 else 1)
+            val f = from
+            val t = toShelf
+            if (f != null && t != null && cart.isNotEmpty()) {
+                // Kaynak ve hedef yan yana: küçük ekranda listeye yer kalsın.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ShelfCard("Kaynak", f, null, Modifier.weight(1f), compact = true)
+                    ShelfCard("Hedef", t, { toShelf = null }, Modifier.weight(1f), compact = true)
+                }
+            } else {
+                f?.let { ShelfCard("Kaynak raf", it, if (cart.isEmpty()) ({ from = null }) else null) }
+                if (cart.isNotEmpty()) ShelfChips(emptyList(), vm.recentShelves().filter { it != from }, null, { onShelf(it) }, label = "Hedef raf")
+            }
             ProductScanField(
-                vm, if (from == null) "Raf okutun" else "Ürün okutun",
+                vm,
                 when {
-                    from == null -> "Önce kaynak raf"
-                    cart.isEmpty() -> "Kaynak $from"
-                    else -> "Sonra hedef raf okutun"
+                    from == null -> "Kaynak rafı okutun"
+                    cart.isEmpty() -> "Ürün okutun"
+                    toShelf == null -> "Hedef rafı ya da ürünü okutun"
+                    else -> "Ürün okutun ya da Taşı"
+                },
+                when {
+                    from == null -> "Ürünlerin durduğu raf"
+                    cart.isEmpty() -> "Ürünleri peş peşe okutun"
+                    else -> "Raf okutulursa hedef olur"
                 },
                 ::onProduct, onOther = ::onShelf, showSearchLink = false,
             )
@@ -113,10 +166,11 @@ fun TransferScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: Str
                 val here = db.qtyAt(c.productId, c.shelf)
                 BasketRow(
                     key = c.productId, name = p?.name ?: c.productId,
-                    detail = listOfNotNull(p?.code, "rafta ${fmt(here)}").joinToString(" · "),
+                    detail = listOfNotNull(p?.code, "kaynakta ${fmt(here)}").joinToString(" · "),
                     count = fmt(c.qty), countColor = if (c.qty - here > 1e-9) C.Err else C.Ink,
-                    highlight = if (c === cart.last()) C.AccentBg else Color.Transparent,
+                    highlight = if (c === cart.last()) C.CoralBg else Color.Transparent,
                     onUndo = { cart.undo(c.productId, c.shelf) },
+                    onPlus = { cart.bump(c.productId, c.shelf); tick++ },
                 )
             }
             BasketBox(
@@ -125,11 +179,11 @@ fun TransferScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: Str
                 modifier = Modifier.weight(1f),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Caption(if (from == null) "Kaynak raf yok" else "$from · ${fmt(cart.sumOf { it.qty })} adet", Modifier.weight(1f))
-                    if (cart.isNotEmpty()) BasketLink("Sıfırla", C.Err) { cart.clear() }
-                    else if (from != null) BasketLink("Rafı sıfırla") { from = null }
+                    Caption(if (from == null) "Kaynak raf yok" else "${fmt(cart.sumOf { it.qty })} adet", Modifier.weight(1f))
+                    if (cart.isNotEmpty()) BasketLink("Sıfırla", C.Err) { cart.clear(); toShelf = null }
                 }
             }
+            LastScanBar(last) { cart.undo(it.productId, it.shelf); tick++ }
         }
     }
 
@@ -142,13 +196,14 @@ fun TransferScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: Str
             dismissButton = { TextButton({ leaveAsk = false }, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç") } },
         )
     }
-    toShelf?.let { t ->
+    if (confirmMove) {
         val f = from
-        if (f != null) {
+        val t = toShelf
+        if (f != null && t != null) {
             val over = cart.filter { it.qty - db.qtyAt(it.productId, f) > 1e-9 }
             AlertDialog(
-                onDismissRequest = { toShelf = null },
-                title = { Text("${cart.size} kalem taşınsın mı?") },
+                onDismissRequest = { confirmMove = false },
+                title = { Text("Kaynak raftakinden fazla var, yine de taşınsın mı?") },
                 text = {
                     Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -156,28 +211,17 @@ fun TransferScreen(vm: AppVm, online: Boolean, version: Int, initialProduct: Str
                             Text("→")
                             MonoText(t, size = 16)
                         }
-                        Text("Toplam ${fmt(cart.sumOf { it.qty })} adet.")
-                        if (over.isNotEmpty()) {
-                            Text("${over.size} kalemde kaynak raftaki miktardan fazla okutuldu:", fontWeight = FontWeight.SemiBold, color = C.Err, modifier = Modifier.padding(top = 6.dp))
-                            over.forEach { c ->
-                                val p = db.productById(c.productId)
-                                Text("• ${p?.name ?: c.productId} · ${p?.code ?: ""} ${fmt(c.qty)}/${fmt(db.qtyAt(c.productId, f))}", fontSize = 14.sp, color = C.Err)
-                            }
-                            Text("Kaynak raf sıfırda kesilir; okutulan adedin tamamı hedef rafa girer.", fontSize = 13.sp, color = C.Muted)
+                        Text("${over.size} kalemde kaynak raftaki miktardan fazla okutuldu:", fontWeight = FontWeight.SemiBold, color = C.Err, modifier = Modifier.padding(top = 6.dp))
+                        over.forEach { c ->
+                            val p = db.productById(c.productId)
+                            Text("• ${p?.name ?: c.productId} · ${p?.code ?: ""} ${fmt(c.qty)}/${fmt(db.qtyAt(c.productId, f))}", fontSize = 14.sp, color = C.Err)
                         }
+                        Text("Kaynak raf sıfırda kesilir; okutulan adedin tamamı hedef rafa girer.", fontSize = 13.sp, color = C.Muted)
                     }
                 },
-                confirmButton = {
-                    TextButton({
-                        val n = cart.size
-                        val total = cart.sumOf { it.qty }
-                        cart.toList().forEach { c -> db.productById(c.productId)?.let { vm.repo.transfer(it, f, t, c.qty, vm.userName) } }
-                        vm.saved("$n kalem · ${fmt(total)} adet $f → $t taşındı")
-                        cart.clear(); from = null; toShelf = null
-                    }, Modifier.focusProperties { canFocus = false }) { Text("Taşı", fontWeight = FontWeight.Bold) }
-                },
-                dismissButton = { TextButton({ toShelf = null }, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç") } },
+                confirmButton = { TextButton({ move() }, Modifier.focusProperties { canFocus = false }) { Text("Yine de taşı", fontWeight = FontWeight.Bold) } },
+                dismissButton = { TextButton({ confirmMove = false }, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç") } },
             )
-        }
+        } else confirmMove = false
     }
 }

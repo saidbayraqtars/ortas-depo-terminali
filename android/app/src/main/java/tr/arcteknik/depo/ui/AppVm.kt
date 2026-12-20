@@ -25,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,7 +60,10 @@ import tr.arcteknik.depo.ui.screens.SendDepotScreen
 import tr.arcteknik.depo.ui.screens.ReceiptListScreen
 import tr.arcteknik.depo.ui.screens.SettingsScreen
 import tr.arcteknik.depo.ui.screens.ShelfQueryScreen
+import tr.arcteknik.depo.ui.screens.SingleShelfListScreen
 import tr.arcteknik.depo.ui.screens.TransferScreen
+import tr.arcteknik.depo.ui.screens.OrderListScreen
+import tr.arcteknik.depo.ui.screens.OrderPickScreen
 
 sealed interface Route {
     data object Login : Route
@@ -67,7 +72,10 @@ sealed interface Route {
     data object Receipts : Route
     data class PutAway(val receiptId: String) : Route
     data class PutAwayProduct(val productId: String) : Route
-    data object Pick : Route
+    /** Yöneticinin "tek rafa düşür" listesindeki ürünler (Rafa Kaldır izniyle açılır). */
+    data object SingleShelfList : Route
+    /** [productId] + [shelf]: Ürün Sorgu'dan "Raftan al" ile gelindi (ürün o raftan 1 adetle sepete girer). */
+    data class Pick(val productId: String? = null, val shelf: String? = null) : Route
     data class ProductQuery(val scan: String? = null) : Route
     data class ShelfQuery(val shelf: String? = null) : Route
     data class Transfer(val productId: String? = null, val from: String? = null) : Route
@@ -79,6 +87,9 @@ sealed interface Route {
     data object SendDepot : Route
     data object ReceiveList : Route
     data class ReceiveDoc(val sevkId: String) : Route
+    /** v3 sipariş hazırlama: açık siparişler ve bir siparişin toplanması. */
+    data object Orders : Route
+    data class OrderPick(val orderId: Long) : Route
 }
 
 /**
@@ -191,6 +202,23 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         repo.deleteDraft(DraftKind.RECEIVE, sevkId)
     }
 
+    private val orderDrafts = HashMap<Long, androidx.compose.runtime.snapshots.SnapshotStateList<TransferLine>>()
+
+    /** Siparişte toplananlar (ürün, raf, adet); sipariş bitene ya da vazgeçilene kadar cihazda saklanır (yarım bırakılabilir). */
+    fun orderDraft(orderId: Long) = orderDrafts.getOrPut(orderId) {
+        mutableStateListOf<TransferLine>().apply { repo.loadDraft(DraftKind.ORDER, orderId.toString())?.let { addAll(it.lines) } }
+    }
+
+    fun saveOrderDraft(orderId: Long) {
+        val l = orderDrafts[orderId] ?: return
+        repo.saveDraft(DraftKind.ORDER, orderId.toString(), DraftData(l.toList()), userName)
+    }
+
+    fun dropOrderDraft(orderId: Long) {
+        orderDrafts.remove(orderId)?.clear()
+        repo.deleteDraft(DraftKind.ORDER, orderId.toString())
+    }
+
     val stack = mutableStateListOf<Route>(Route.Login)
     val route: Route get() = stack.last()
 
@@ -235,8 +263,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     /** Ekranı açmak için gereken izin; birden çoksa herhangi biri yeter. Kısıtsız ekran null. */
     private fun needed(r: Route): List<String>? = when (r) {
-        Route.Receipts, is Route.PutAway, is Route.PutAwayProduct -> listOf(Perm.PUTAWAY)
-        Route.Pick -> listOf(Perm.PICK)
+        Route.Receipts, is Route.PutAway, is Route.PutAwayProduct, Route.SingleShelfList -> listOf(Perm.PUTAWAY)
+        is Route.Pick -> listOf(Perm.PICK)
         is Route.Transfer -> listOf(Perm.TRANSFER)
         Route.Counts -> listOf(Perm.COUNT, Perm.COUNT_FREE)
         // Raf Düzenle sayım ekranlarını kullanır ama kendi iznine bağlıdır (Perm.SHELF_ARRANGE).
@@ -244,6 +272,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         is Route.CountDiff -> if (isArrangeId(r.sessionId)) listOf(Perm.SHELF_ARRANGE) else listOf(Perm.COUNT, Perm.COUNT_FREE)
         Route.SendDepot -> listOf(Perm.DEPOT_SEND)
         Route.ReceiveList, is Route.ReceiveDoc -> listOf(Perm.DEPOT_RECEIVE)
+        Route.Orders, is Route.OrderPick -> listOf(Perm.ORDER_PICK)
         else -> null
     }
 
@@ -279,6 +308,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun login(u: User) {
         user = u
+        recentShelfMap.clear()
         // Raf sınırı: terminal yalnız bu rafları gösterir (Db.shelfScope), sunucu başkasına işlem yaptırmaz.
         repo.db.shelfScope = u.shelves.orEmpty()
         ensureWorkingDepot()
@@ -366,10 +396,26 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun logout() {
         leaveDoc()
         user = null
+        recentShelfMap.clear()
         repo.db.shelfScope = emptyList()
         stack.clear()
         stack += Route.Login
         routed()
+    }
+
+    /** B3: son okutmanın ekran çerçevesi (sıra no, hata mı). Kısa süre görünür; yöneticiden kapatılabilir. */
+    var flash by mutableStateOf<Pair<Int, Boolean>?>(null)
+        private set
+    private var flashJob: Job? = null
+
+    init {
+        feedback.onFlash = { err ->
+            if (repo.prefs.optScanFlash) {
+                flash = (flash?.first ?: 0) + 1 to err
+                flashJob?.cancel()
+                flashJob = viewModelScope.launch { delay(if (err) 900 else 450); flash = null }
+            }
+        }
     }
 
     fun ok(text: String) = show(text, false).also { feedback.ok() }
@@ -403,7 +449,32 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         return repo.db.productTextMatches(t) || (t.any { it.isLowerCase() } && repo.db.searchProducts(t, 1).isNotEmpty())
     }
 
+    /**
+     * Ürün okutulan alanda okunan, ürün olmayan kod raf etiketine benziyor mu: raf kodu biçiminde, ayraçlı (A-12-03, TK1-BJ-77)
+     * ve ilk parçası bilinen bir rafın önekiyle aynı. Tanımlı olmayan ürün barkodu (yalnız rakam) ya da elle yazılan ürün adı
+     * raf sanılmasın diye bu kadar dar tutulur. Sayımda raf sayılırken yeni (tanımsız) raf okutulunca "Raf eklensin mi?" için.
+     */
+    fun looksLikeShelf(raw: String): Boolean {
+        val s = raw.trim().uppercase()
+        return Repo.validShelfCode(s) && s.any { it == '-' || it == '.' || it == '/' } && repo.db.shelfPrefixKnown(s) && !looksLikeProduct(raw)
+    }
+
     /** Tanımsız raf okutuldu: kod raf olabilecekse eklemeyi sor, değilse hata ver. */
+    /**
+     * Son kullanılan raflar (v3 kolaylık B1): bu oturumda okutulan raflar, depo başına en çok 2, en yeni önde. Düğme yalnız
+     * aynı rafa dönmek içindir; ilk seçim her zaman okutmayla olur (liste yalnız okutulan raflardan dolar). Özel raflar
+     * (SIPARIS SATIS) ayrı düğmede durduğu için listeye girmez. Kullanıcı değişince temizlenir.
+     */
+    private val recentShelfMap = androidx.compose.runtime.mutableStateMapOf<Int, List<String>>()
+
+    fun recentShelves(depot: Int = repo.db.depot): List<String> = if (repo.prefs.optRecentShelves) recentShelfMap[depot].orEmpty() else emptyList()
+
+    fun noteShelf(code: String, depot: Int = repo.db.depot) {
+        val s = code.trim().uppercase()
+        if (s.isEmpty() || repo.db.isSpecialShelf(s)) return
+        recentShelfMap[depot] = (listOf(s) + recentShelves(depot).filter { it != s }).take(2)
+    }
+
     fun unknownShelf(code: String, depot: Int = repo.db.depot, onAdded: (String) -> Unit) {
         val s = code.trim().uppercase()
         // Özel raf (SIPARIS SATIS) yalnız Rafa Kaldır'da okutulur; öteki ekranlarda raf olarak eklenmez.
@@ -468,7 +539,8 @@ fun DepoApp(vm: AppVm) {
         Route.Receipts -> ReceiptListScreen(vm, online, version)
         is Route.PutAway -> PutAwayScreen(vm, online, version, r.receiptId)
         is Route.PutAwayProduct -> ProductPutAwayScreen(vm, online, version, r.productId)
-        Route.Pick -> PickScreen(vm, online, version)
+        Route.SingleShelfList -> SingleShelfListScreen(vm, online, version)
+        is Route.Pick -> PickScreen(vm, online, version, r.productId, r.shelf)
         is Route.ProductQuery -> ProductQueryScreen(vm, online, version, r.scan)
         is Route.ShelfQuery -> ShelfQueryScreen(vm, online, version, r.shelf)
         is Route.Transfer -> TransferScreen(vm, online, version, r.productId, r.from)
@@ -479,16 +551,22 @@ fun DepoApp(vm: AppVm) {
         Route.SendDepot -> SendDepotScreen(vm, online, version)
         Route.ReceiveList -> ReceiveListScreen(vm, online, version)
         is Route.ReceiveDoc -> ReceiveDocScreen(vm, online, version, r.sevkId)
+        Route.Orders -> OrderListScreen(vm, online, version)
+        is Route.OrderPick -> OrderPickScreen(vm, online, version, r.orderId)
     }
     }
     }
+    }
+    vm.flash?.let { (_, err) ->
+        // B3: okutma sonucu ekrana bakmadan anlaşılsın; dokunuşları engellemez (yalnız çizer).
+        Box(Modifier.fillMaxSize().border(if (err) 10.dp else 7.dp, if (err) C.Err else C.Ok))
     }
     vm.shelfAsk?.let { a ->
         // Düğmeler odak almaz: el terminalinin okuyucusu Enter gönderir, sonraki okutma kendiliğinden "Ekle"ye basmasın.
         AlertDialog(
             onDismissRequest = { vm.confirmShelf(false) },
             title = { Text("Raf eklensin mi?") },
-            text = { Text("\"${a.code}\" tanımlı bir raf değil. ${vm.repo.db.depotName(a.depot).ifBlank { "Bu" }} deposuna raf olarak eklenir; yönetici programında da açılır.") },
+            text = { Text("\"${a.code}\" tanımlı bir raf değil. ${vm.repo.db.depotName(a.depot).takeIf { it.isNotBlank() }?.let { "$it deposuna" } ?: "Bu depoya"} raf olarak eklenir; yönetici programında da açılır.") },
             confirmButton = { TextButton({ vm.confirmShelf(true) }, Modifier.focusProperties { canFocus = false }) { Text("Rafı ekle") } },
             dismissButton = { TextButton({ vm.confirmShelf(false) }, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç") } },
         )

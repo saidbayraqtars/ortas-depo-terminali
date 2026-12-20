@@ -131,6 +131,8 @@ export const HAREKET = {
   TRANSFER_IN: ['Transfer giriş', 'b-info'],
   TRANSFER_OUT: ['Transfer çıkış', 'b-info'],
   PICK: ['Raftan alma', 'b-warn'],
+  SIPARIS: ['Sipariş toplama', 'b-warn'],
+  SIPARIS_GERI: ['Sipariş toplaması geri alındı', 'b-mute'],
   TRANSFER_OUT_DEPO: ['Depoya gönderim', 'b-info'],
   TRANSFER_IN_DEPO: ['Depodan kabul', 'b-ok'],
   DEPO_BIRLESTIR: ['Bekleme deposu geçişi', 'b-mute'],
@@ -165,7 +167,7 @@ export function git(yol) {
 
 // ---- Bağlam: değişiklik sayacı ve bildirimler ------------------------------------------------
 
-export const Ctx = createContext({ surum: 0, toast: () => {}, durum: null, yenile: () => {} });
+export const Ctx = createContext({ surum: 0, toast: () => {}, durum: null, yenile: () => {}, paletAc: () => {}, yardimAc: () => {}, sayfaTus: {} });
 export const useApp = () => useContext(Ctx);
 
 /** Depo süzgeci ve depo listesi. `qs`: istek sonuna eklenecek "&depo=.." (bütün depolarda boş). */
@@ -187,7 +189,8 @@ export function useDepo() {
  *  - pencere görünmüyorken (simge durumunda, başka sekmede) yenilenmez; görününce bir kez yenilenir.
  */
 export function useVeri(yol, bag = [], { enAz = 4000 } = {}) {
-  const { surum } = useApp();
+  const { surum, yenileSayac } = useApp();
+  const ilkSayac = useRef(yenileSayac);
   const [veri, setVeriHam] = useState(null);
   const [hata, setHata] = useState(null);
   const [yukleniyor, setYukleniyor] = useState(true);
@@ -231,6 +234,12 @@ export function useVeri(yol, bag = [], { enAz = 4000 } = {}) {
   useEffect(() => {
     yukle();
   }, [yukle, ...bag]);
+  // Elle yenileme (R, palet): sayaç artınca beklemeden sessizce yeniden çek.
+  useEffect(() => {
+    if (yenileSayac === ilkSayac.current) return;
+    ilkSayac.current = yenileSayac;
+    yukle({ sessiz: true });
+  }, [yenileSayac, yukle]);
   useEffect(() => {
     if (surum === yuklenenSurum.current) return undefined;
     const t = setTimeout(() => {
@@ -297,11 +306,44 @@ export function Icon({ name, size = 18, className = '' }) {
   return <svg className={`icon ${className}`} width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONS[name] || '' }} />;
 }
 
-export function Btn({ icon, children, kind = '', size = '', busy = false, ...rest }) {
+/** Düğme. `kisayol="X"`: tuş düğmenin üstünde yazılır ve sayfada metin kutusu odakta değilken basılınca düğme tıklanır. */
+export function Btn({ icon, children, kind = '', size = '', busy = false, kisayol = '', ...rest }) {
   return (
-    <button type="button" className={`btn ${kind} ${size}`} disabled={busy || rest.disabled} {...rest}>
+    <button type="button" className={`btn ${kind} ${size}`} disabled={busy || rest.disabled} data-kisayol={kisayol || undefined} {...rest}>
       {busy ? <Icon name="refresh" size={16} className="spin" /> : icon ? <Icon name={icon} size={16} /> : null}
       {children}
+      {kisayol && <kbd className="kbd">{kisayol}</kbd>}
+    </button>
+  );
+}
+
+/** Kısayol tuşu rozeti (yalnız görüntü). */
+export function Tus({ children }) {
+  return <kbd className="kbd">{children}</kbd>;
+}
+
+/** Alt çizgili sekmeler; ← → ile değişir (kısayol yöneticisi data-sekme'yi arar). `sayilar`: { anahtar: sayı } küçük rozet. */
+export function Sekmeler({ sekmeler, deger, degis, ipucu = true }) {
+  return (
+    <div className="sekmeler" data-sekme>
+      {sekmeler.map(([k, ad]) => (
+        <button key={k} type="button" className={deger === k ? 'on' : ''} onClick={() => degis(k)}>
+          {ad}
+        </button>
+      ))}
+      {ipucu && <span className="ip">← → ile sekme değiştir</span>}
+    </div>
+  );
+}
+
+/** Sağ üstteki komut kutusu: tıklayınca ya da Ctrl K ile komut paleti açılır. */
+export function AraDugmesi() {
+  const { paletAc } = useApp();
+  return (
+    <button type="button" className="ara-dugme no-print" onClick={() => paletAc()}>
+      <Icon name="search" size={18} />
+      <span>Ara ya da komut yaz</span>
+      <kbd className="kbd">Ctrl K</kbd>
     </button>
   );
 }
@@ -317,7 +359,7 @@ export function Modal({ baslik, kapat, children, alt, genis = false }) {
       <div className={`modal ${genis ? 'wide' : ''}`} role="dialog" aria-modal="true">
         <div className="modal-head">
           <h2>{baslik}</h2>
-          <Btn kind="ghost" size="sm" icon="x" onClick={kapat} aria-label="Kapat" />
+          <Btn kind="ghost" size="sm" icon="x" onClick={kapat} aria-label="Kapat">Kapat <kbd className="kbd">Esc</kbd></Btn>
         </div>
         <div className="modal-body">{children}</div>
         {alt && <div className="modal-foot">{alt}</div>}
@@ -347,18 +389,19 @@ export function Rozet({ tur, children }) {
   return <span className={`badge ${tur}`}>{children}</span>;
 }
 
-export function Ara({ deger, degis, yer = 'Ara…', otomatik = false }) {
+export function Ara({ deger, degis, yer = 'Ara…', otomatik = false, buyuk = false }) {
   return (
-    <div className="search" style={{ minWidth: 240, flex: '0 1 340px' }}>
-      <Icon name="search" size={16} />
+    <div className={`search ${buyuk ? 'buyuk' : ''}`} style={buyuk ? undefined : { minWidth: 240, flex: '0 1 340px' }}>
+      <Icon name="search" size={buyuk ? 20 : 16} />
       <input className="inp" value={deger} onChange={(e) => degis(e.target.value)} placeholder={yer} autoFocus={otomatik} />
+      {buyuk && <kbd className="kbd">/</kbd>}
     </div>
   );
 }
 
-export function Secim({ secenekler, deger, degis }) {
+export function Secim({ secenekler, deger, degis, sekme = false }) {
   return (
-    <div className="seg">
+    <div className="seg" data-sekme={sekme ? '' : undefined}>
       {secenekler.map(([k, ad]) => (
         <button key={k} className={deger === k ? 'on' : ''} onClick={() => degis(k)} type="button">
           {ad}
@@ -376,7 +419,25 @@ export function Ilerleme({ oran }) {
   );
 }
 
+/** Sayfa başka bir sayfanın içinde (sekme, rapor katalogu) gösterilirken kendi başlığını ve arama kutusunu çizmez; yalnız eylem düğmeleri kalır. */
+export const GomuluCtx = createContext(false);
+
 export function SayfaBaslik({ baslik, alt, geri, children }) {
+  const gomulu = useContext(GomuluCtx);
+  // 'panel': liste + ayrıntı düzeninde ayrıntı bölmesi; küçük başlık solda, eylemler sağda.
+  if (gomulu === 'panel') {
+    return (
+      <div className="panel-baslik">
+        <div className="metin">
+          <h2>{baslik}</h2>
+          {alt && <div className="sub">{alt}</div>}
+        </div>
+        <div className="grow" />
+        {children && <div className="eylem">{children}</div>}
+      </div>
+    );
+  }
+  if (gomulu) return children ? <div className="page-head"><div className="grow" />{children}</div> : null;
   return (
     <>
       {geri && (
@@ -385,12 +446,13 @@ export function SayfaBaslik({ baslik, alt, geri, children }) {
         </a>
       )}
       <div className="page-head">
-        <div>
+        <div className="baslik">
           <h1>{baslik}</h1>
           {alt && <div className="sub">{alt}</div>}
         </div>
         <div className="grow" />
         {children}
+        <AraDugmesi />
       </div>
     </>
   );

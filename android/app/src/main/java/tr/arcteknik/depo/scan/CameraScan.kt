@@ -56,7 +56,7 @@ fun CameraScanner(onResult: (String) -> Unit, onClose: () -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             if (granted) {
                 CameraPreview(onResult)
-                Box(Modifier.fillMaxWidth(0.8f).height(160.dp).border(3.dp, C.Accent, RoundedCornerShape(12.dp)))
+                Box(Modifier.fillMaxWidth(0.8f).height(160.dp).border(3.dp, C.Sea, RoundedCornerShape(12.dp)))
             } else {
                 Text("Kamera izni gerekli", color = Color.White)
             }
