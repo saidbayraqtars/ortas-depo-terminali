@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +39,7 @@ import tr.arcteknik.depo.data.Kapsam
 import tr.arcteknik.depo.data.Repo.Companion.fmt
 import tr.arcteknik.depo.data.Perm
 import tr.arcteknik.depo.data.Product
+import tr.arcteknik.depo.data.CountLine
 import tr.arcteknik.depo.data.CountSession
 import tr.arcteknik.depo.data.SHELFLESS
 import tr.arcteknik.depo.data.isArrangeId
@@ -113,8 +115,15 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
     // Raf Düzenle (Rafa Kaldır gibi): önce ürün, sonra raf okutulur; okutulan ürün o rafa yazılır.
     var pending by remember { mutableStateOf<Product?>(null) }
     var pendingQty by remember { mutableStateOf(1.0) }
-    val lines = remember(version, shelf) { shelf?.let { db.countLines(sessionId, it) }.orEmpty() }
-    val allLines = remember(version) { if (arrange) db.countLines(sessionId) else emptyList() }
+    // Son okutulan en üstte (2.6.2, Said: ada göre sıralı liste son okutulanı bazen ortada, bazen altta bırakıyordu). Sıra okutma anına
+    // göredir: ekran ya da raf açılırken satırların son okutulma anı alınır, ekranda okutulanlar anında üste çıkar; +/- ve elle adet
+    // satırı yerinden oynatmaz (parmağın altından kaçmasın).
+    val scanned = remember(sessionId) { mutableStateMapOf<String, Long>() }
+    val baseTimes = remember(sessionId, shelf) { db.countLineTimes(sessionId) }
+    fun scanAt(l: CountLine) = scanned[l.shelf + "|" + l.product.id] ?: baseTimes[l.shelf + "|" + l.product.id] ?: 0L
+    fun markScan(s: String, p: Product) { scanned[s.uppercase() + "|" + p.id] = System.currentTimeMillis() }
+    val lines = remember(version, shelf) { shelf?.let { db.countLines(sessionId, it) }.orEmpty() }.sortedByDescending { scanAt(it) }
+    val allLines = remember(version) { if (arrange) db.countLines(sessionId) else emptyList() }.sortedByDescending { scanAt(it) }
     // Rafta olması gereken (raf stoku ya da zimmet) ama bu sayımda henüz okutulmayan ürünler.
     val contents = remember(version, shelf, session?.depot) { shelf?.let { db.shelfContents(it, session?.depot ?: db.depot) }.orEmpty() }
     val waiting = remember(contents, lines) {
@@ -172,6 +181,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
         if (arrange) {
             fun assign(p: Product, s: String) {
                 vm.repo.addCount(sessionId, s, p, pendingQty)
+                markScan(s, p)
                 vm.ok("${p.code} → $s" + if (pendingQty > 1) " · ${fmt(pendingQty)}" else "")
                 pending = null
                 pendingQty = 1.0
@@ -248,7 +258,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
             }
             ProductScanField(
                 vm, "Ürün okutun", if (arrange && keep) "Her okutma rafta olana 1 adet ekler; toplam aşağıdan da düzeltilir" else "Her okutma 1 adet ekler; miktar aşağıdan da yazılır",
-                onProduct = { p -> vm.repo.addCount(sessionId, shelf!!, p, 1.0); vm.feedback.ok() },
+                onProduct = { p -> vm.repo.addCount(sessionId, shelf!!, p, 1.0); markScan(shelf!!, p); vm.feedback.ok() },
                 onOther = { code ->
                     val s = code.uppercase()
                     db.shelfExists(s, session.depot).also {
@@ -263,7 +273,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
             Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
                 Caption(if (arrange) "Bu rafta" else "Bu rafta sayılan")
                 if (lines.isEmpty()) Hint("Henüz ürün okutulmadı.", Modifier.padding(bottom = 10.dp))
-                // Okutulan satırların hepsi görünür: ada göre sıralı, yeni okutulan sınırın dışında kalmasın.
+                // Okutulan satırların hepsi görünür: son okutulan en üstte, aynı ürün tek satırda toplanır.
                 LimitedList(lines, { it.product.id }, limit = Int.MAX_VALUE) { l ->
                     Divider()
                     Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -456,35 +466,33 @@ private fun Stat(label: String, value: Int, modifier: Modifier, warn: Boolean = 
  */
 @Composable
 private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: CountSession) {
-    // Aynı ürün ayrı okutma bölümlerinde ayrı satırdır (#RAFSIZ, #RAFSIZ#2 …): sonradan yeniden okutulan ürün önceki sayının üstüne
-    // yazılmaz, yeni satır 1'den başlar (2.5.3, İsmail: "1 okutunca 6 geliyor, yanıltıyor"). Gönderimde ürün başına toplanır.
-    // Son açılan satır en üstte (açılış anına göre; +/- satırı yerinden oynatmaz).
+    // Aynı ürün tek satırdır: yeniden okutulan ürün öncekinin üstüne eklenir (3 + 2 = 5) ve en üste çıkar (2.6.2, Said). 2.5.3'teki
+    // bölümler (#RAFSIZ#2 …) kalktı; cihazda kalmış bölüm satırları ürün başına toplanıp gösterilir, gönderimde de toplanır.
+    // Sıra okutma anına göredir: ekran açılırken satırların son okutulma anı alınır, ekranda okutulan anında üste çıkar; +/- ve elle
+    // adet satırı yerinden oynatmaz.
     val times = remember(version) { vm.repo.db.countLineTimes(session.id) }
-    val lines = remember(version) {
-        val opened = vm.repo.db.countLineFirstTimes(session.id)
-        vm.repo.db.countLines(session.id).filter { it.shelf.startsWith(SHELFLESS) }
-            .sortedByDescending { opened[it.shelf + "|" + it.product.id] ?: 0L }
-    }
+    val raw = remember(version) { vm.repo.db.countLines(session.id).filter { it.shelf.startsWith(SHELFLESS) } }
+    val baseTimes = remember(session.id) { vm.repo.db.countLineTimes(session.id) }
+    val scanned = remember(session.id) { mutableStateMapOf<String, Long>() }
+    val lines = raw.groupBy { it.product.id }.map { (id, g) ->
+        g.first().copy(shelf = SHELFLESS, qty = g.sumOf { it.qty }) to (scanned[id] ?: g.maxOf { baseTimes[it.shelf + "|" + id] ?: 0L })
+    }.sortedByDescending { it.second }.map { it.first }
     val unsent = remember(version) { session.sentAt != null && times.values.any { it > session.sentAt } }
-    // Bölümler karışınca: bu terminalde daha önce sayılan ürün, arka arkaya okutmanın dışında yeniden okutulursa sorulur. Başka terminal
-    // aynı ürünü saydıysa (ilk okutmada sunucu söyler) uyarılır; sayılar toplanacağından aynı malı iki kez saymamak için.
-    var last by remember { mutableStateOf<Pair<String, String>?>(null) } // son okutulan satır: raf, ürün
-    var again by remember { mutableStateOf<Product?>(null) }
+    // Başka terminal aynı ürünü saydıysa (ilk okutmada sunucu söyler) uyarılır; sayılar toplanacağından aynı malı iki kez saymamak için.
     var others by remember { mutableStateOf<Pair<Product, List<CountClaim>>?>(null) }
     val asked = remember { mutableSetOf<String>() }
-    fun counted(p: Product) = lines.filter { it.product.id == p.id }.sumOf { it.qty }
-    fun add(p: Product, shelf: String) {
+    fun counted(p: Product) = raw.filter { it.product.id == p.id }.sumOf { it.qty }
+    fun add(p: Product) {
         val first = counted(p) == 0.0
-        vm.repo.addCount(session.id, shelf, p, 1.0)
-        last = shelf to p.id
+        vm.repo.addCount(session.id, SHELFLESS, p, 1.0)
+        scanned[p.id] = System.currentTimeMillis()
         vm.feedback.ok()
         if (first && asked.add(p.id)) vm.countClaim(session.id, null, p.id) { others = p to it }
     }
-    fun newSection(p: Product): String {
-        val used = lines.filter { it.product.id == p.id }.map { it.shelf }.toSet()
-        var n = 2
-        while ("$SHELFLESS#$n" in used) n++
-        return "$SHELFLESS#$n"
+    // Elle adet: ürünün toplamı yazılır; eski bölüm satırları sıfırlanır, toplam #RAFSIZ satırında durur.
+    fun setTotal(p: Product, qty: Double) {
+        raw.filter { it.product.id == p.id && it.shelf != SHELFLESS && it.qty != 0.0 }.forEach { vm.repo.setCount(session.id, it.shelf, p, 0.0) }
+        vm.repo.setCount(session.id, SHELFLESS, p, qty)
     }
     Screen(session.no, sub = "${session.title} · rafsız sayım", online = online, onBack = { vm.back() }, monoTitle = true, footer = {
         MessageBar(vm.message?.first, vm.message?.second == true)
@@ -499,44 +507,24 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
         }
         ProductScanField(
             vm, "Ürün okutun", "Her okutma 1 adet ekler",
-            onProduct = { p ->
-                val prev = last
-                when {
-                    // Arka arkaya okutma: aynı satır artar.
-                    prev != null && prev.second == p.id && lines.any { it.shelf == prev.first && it.product.id == p.id } -> add(p, prev.first)
-                    // Daha önce sayılmış ürün yeniden: sorulur, onaylanırsa yeni satır 1'den başlar.
-                    counted(p) > 0 -> { again = p; vm.feedback.ok() }
-                    else -> add(p, lines.firstOrNull { it.product.id == p.id }?.shelf ?: SHELFLESS)
-                }
-            },
+            onProduct = { p -> add(p) },
             expects = "ürün",
         )
         Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
             Caption("Bu terminalde sayılan")
             if (lines.isEmpty()) Hint("Henüz ürün okutulmadı.", Modifier.padding(bottom = 10.dp))
-            LimitedList(lines, { it.shelf + "|" + it.product.id }, limit = Int.MAX_VALUE) { l ->
+            LimitedList(lines, { it.product.id }, limit = Int.MAX_VALUE) { l ->
                 Divider()
                 Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text(l.product.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val section = l.shelf.removePrefix(SHELFLESS).removePrefix("#")
-                        MonoText(l.product.code + if (section.isNotEmpty()) " · $section. bölüm" else "", size = 12, weight = FontWeight.Medium, color = C.Muted)
+                        MonoText(l.product.code, size = 12, weight = FontWeight.Medium, color = C.Muted)
                     }
-                    QtyStepper(l.qty, { vm.repo.setCount(session.id, l.shelf, l.product, it) }, small = true)
+                    QtyStepper(l.qty, { setTotal(l.product, it) }, small = true)
                 }
             }
         }
         Notice("Raf miktarları değişmez. Başka terminaller de sayabilir; aynı ürünün sayıları toplanır. Gönderdikten sonra saymaya devam edip yeniden gönderebilirsiniz: yeni gönderim bu terminalin öncekinin yerine geçer.", Tone.Info)
-    }
-    again?.let { p ->
-        val had = counted(p)
-        AlertDialog(
-            onDismissRequest = { again = null },
-            title = { Text("${p.code} daha önce sayıldı") },
-            text = { Text("Bu terminalde ${fmt(had)} adet sayıldı. Başka yerde ayrı mal varsa ekleyin: yeni satır 1'den başlar, gönderirken toplanır. Aynı malı yeniden sayıyorsanız vazgeçin.") },
-            confirmButton = { TextButton(onClick = { again = null; add(p, newSection(p)) }) { Text("Ekle") } },
-            dismissButton = { TextButton(onClick = { again = null; vm.ok("Eklenmedi; ${p.code} ${fmt(had)} adet kaldı") }) { Text("Vazgeç") } },
-        )
     }
     others?.let { (p, l) ->
         val had = counted(p)
@@ -548,7 +536,7 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
             dismissButton = {
                 TextButton(onClick = {
                     others = null
-                    lines.filter { it.product.id == p.id }.forEach { vm.repo.setCount(session.id, it.shelf, p, 0.0) }
+                    raw.filter { it.product.id == p.id }.forEach { vm.repo.setCount(session.id, it.shelf, p, 0.0) }
                     vm.ok("${p.code} bu terminalden silindi (${fmt(had)} adet)")
                 }) { Text("Geri al") }
             },
@@ -558,12 +546,12 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
 
 @Composable
 private fun ShelflessSubmit(vm: AppVm, online: Boolean, version: Int, session: CountSession) {
-    // Ürünün bölümleri (#RAFSIZ, #RAFSIZ#2 …) toplanır; gönderilen de budur. Son açılan ürün en üstte.
+    // Ürünün satırları (2.5.3'ten kalan bölümler dahil) toplanır; gönderilen de budur. Son okutulan ürün en üstte.
     val lines = remember(version) {
-        val opened = vm.repo.db.countLineFirstTimes(session.id)
+        val times = vm.repo.db.countLineTimes(session.id)
         vm.repo.db.countLines(session.id).filter { it.shelf.startsWith(SHELFLESS) && it.qty > 0 }
             .groupBy { it.product.id }.values
-            .sortedByDescending { g -> g.maxOf { opened[it.shelf + "|" + it.product.id] ?: 0L } }
+            .sortedByDescending { g -> g.maxOf { times[it.shelf + "|" + it.product.id] ?: 0L } }
             .map { g -> g.first().copy(shelf = SHELFLESS, qty = g.sumOf { it.qty }) }
     }
     var confirm by remember { mutableStateOf(false) }

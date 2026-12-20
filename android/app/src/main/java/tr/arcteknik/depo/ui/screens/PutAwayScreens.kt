@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,6 +40,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import tr.arcteknik.depo.data.DraftData
 import tr.arcteknik.depo.data.DraftKind
 import tr.arcteknik.depo.data.Fuzzy
@@ -660,7 +664,12 @@ private fun SingleShelfNotice(rows: List<tr.arcteknik.depo.data.Db.SingleShelfRo
 fun SingleShelfBanner(vm: AppVm, version: Int) {
     if (!vm.can(Perm.PUTAWAY)) return
     val db = vm.repo.db
-    val count = remember(version, db.depot) { db.singleShelfCount() }
+    // Sayı arka planda hesaplanır: her "değişti" bildiriminde (okutma, eşitleme) ana iş parçacığı beklemesin. Arka arkaya gelen
+    // bildirimler 300 ms içinde birleşir; hesap bitene dek son bilinen sayı gösterilir.
+    val count by produceState(db.singleShelfLastCount, version, db.depot) {
+        delay(300)
+        value = withContext(Dispatchers.IO) { runCatching { db.singleShelfCount() }.getOrDefault(value) }
+    }
     if (count <= 0) return
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.WarnBg).border(1.5.dp, C.Warn, RoundedCornerShape(10.dp))
@@ -682,7 +691,12 @@ fun SingleShelfListScreen(vm: AppVm, online: Boolean, version: Int) {
     val db = vm.repo.db
     var typed by remember { mutableStateOf("") }
     var scanned by remember { mutableStateOf<Product?>(null) }
-    val all = remember(version, db.depot) { db.singleShelfOverview() }
+    // Liste arka planda okunur (yüzlerce ürün); ilk açılışta null: "yükleniyor".
+    val loaded by produceState<List<Pair<Product, List<tr.arcteknik.depo.data.Db.SingleShelfRow>>>?>(null, version, db.depot) {
+        if (value != null) delay(300)
+        value = withContext(Dispatchers.IO) { runCatching { db.singleShelfOverview() }.getOrDefault(value ?: emptyList()) }
+    }
+    val all = loaded.orEmpty()
     val text = typed.trim()
     val rows = remember(all, text, scanned) {
         when {
@@ -691,7 +705,7 @@ fun SingleShelfListScreen(vm: AppVm, online: Boolean, version: Int) {
             else -> all.filter { (p, r) -> p.code.contains(text, true) || p.name.contains(text, true) || r.any { it.shelf.contains(text, true) } }
         }
     }
-    Screen("Tek rafa düşürülecek", sub = "${db.depotName(db.depot)} · ${all.size} ürün", online = online, onBack = { vm.back() }, scroll = false) {
+    Screen("Tek rafa düşürülecek", sub = "${db.depotName(db.depot)} · ${loaded?.size ?: "…"} ürün", online = online, onBack = { vm.back() }, scroll = false) {
         ProductScanField(
             vm, "Ürün okutun ya da arayın", "Ürün adı, kodu ya da raf yazarak süzülür",
             onProduct = { scanned = it; typed = ""; vm.feedback.ok() },
@@ -710,6 +724,10 @@ fun SingleShelfListScreen(vm: AppVm, online: Boolean, version: Int) {
                 )
                 Text("Temizle", color = C.Info, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
+        }
+        if (loaded == null) {
+            Hint("Liste hazırlanıyor…")
+            return@Screen
         }
         if (all.isEmpty()) {
             Notice("Tek rafa düşürülecek ürün kalmadı. Yönetici yeni liste yüklediğinde burada görünür.", Tone.Ok, icon = Ic.Inbox)

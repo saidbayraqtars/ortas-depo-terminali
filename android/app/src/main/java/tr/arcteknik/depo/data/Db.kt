@@ -949,41 +949,78 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 12) {
     fun singleShelfRows(productId: String, d: Int = depot): List<SingleShelfRow>? {
         val s = singleShelf ?: return null
         if (s.depot != d || productId !in s.products || productId in singleShelfSkipped) return null
-        val counted = { shelf: String -> s.exclude.isEmpty() || Kapsam.icinde(shelf.uppercase(), s.exclude.map { "-$it" }) }
-        val homes = homeShelves(productId, d).filter(counted)
-        if (homes.size < 2) return null
-        val stock = locationsOf(productId, d).filter { counted(it.shelf) }.associate { it.shelf to it.qty }
-        return (homes.map { SingleShelfRow(it, stock[it] ?: 0.0, true) } +
-            stock.filterKeys { it !in homes }.map { SingleShelfRow(it.key, it.value, false) }).sortedWith(compareBy(Kapsam.order) { it.shelf })
+        val homes = singleShelfHomes(s, listOf(productId), d)[productId] ?: return null
+        return singleShelfRowsOf(homes, singleShelfStock(s, listOf(productId), d)[productId].orEmpty())
+    }
+
+    /** Hariç önekli (Toybelen'in TK) raflar sayılmaz. */
+    private fun singleShelfCounted(s: SingleShelfList): (String) -> Boolean {
+        val prefixes = s.exclude.map { "-$it" }
+        return { shelf -> prefixes.isEmpty() || Kapsam.icinde(shelf.uppercase(), prefixes) }
     }
 
     /**
-     * Listedeki ürünlerden çalışılan depoda hâlâ birden fazla (hariç önekler dışında) raf adresi olanların kimlikleri.
-     * Tek sorguyla bütün adresler okunur: ana ekran her yenilenişte sayı için çağırır, ürün başına sorgu atmaz.
+     * Verilen ürünlerin sayılan raf adresleri, yalnız 2 ve daha fazla adresi olanlar. Sorgu yalnız listedeki kimlikleri birincil
+     * anahtarla okur (400'lük parçalar): depodaki bütün adres tablosunu taramaz. 2.6.1'de ana ekran bütün `home` tablosunu
+     * her "değişti" bildiriminde ana iş parçacığında tarıyordu; terminaller kasıyordu.
      */
-    fun singleShelfCandidates(d: Int = depot): List<String> {
-        val s = singleShelf ?: return emptyList()
-        val ids = s.products - singleShelfSkipped
-        if (s.depot != d || ids.isEmpty()) return emptyList()
-        val prefixes = s.exclude.map { "-$it" }
-        val counted = { shelf: String -> s.exclude.isEmpty() || Kapsam.icinde(shelf.uppercase(), prefixes) }
-        val homes = HashMap<String, Int>()
-        query("SELECT product_id, shelf FROM home WHERE depot=?", d.toString()) { it.getString(0) to it.getString(1) }.forEach { (p, sh) ->
-            if (p in ids && shelfAllowed(sh) && counted(sh)) homes[p] = (homes[p] ?: 0) + 1
+    private fun singleShelfHomes(s: SingleShelfList, ids: Collection<String>, d: Int): Map<String, List<String>> {
+        val counted = singleShelfCounted(s)
+        val out = HashMap<String, MutableList<String>>()
+        ids.chunked(400).forEach { part ->
+            val marks = part.joinToString(",") { "?" }
+            query("SELECT product_id, shelf FROM home WHERE depot=? AND product_id IN ($marks)", d.toString(), *part.toTypedArray()) {
+                it.getString(0) to it.getString(1)
+            }.forEach { (p, sh) -> if (shelfAllowed(sh) && counted(sh)) out.getOrPut(p) { ArrayList() } += sh }
         }
-        return homes.filterValues { it >= 2 }.keys.toList()
+        return out.filterValues { it.size >= 2 }
     }
 
-    /** Ana ekranın ve Rafa Kaldır'ın uyarı sayısı: bugün hâlâ tek rafa düşürülmesi gereken ürün adedi. */
-    fun singleShelfCount(d: Int = depot): Int = singleShelfCandidates(d).size
+    /** Verilen ürünlerin bu depodaki stoklu rafları (sayılan raflar): ürün → raf → miktar. */
+    private fun singleShelfStock(s: SingleShelfList, ids: Collection<String>, d: Int): Map<String, Map<String, Double>> {
+        val counted = singleShelfCounted(s)
+        val out = HashMap<String, MutableMap<String, Double>>()
+        ids.chunked(400).forEach { part ->
+            val marks = part.joinToString(",") { "?" }
+            query("SELECT product_id, shelf, qty FROM location WHERE depot=? AND qty>0 AND product_id IN ($marks)", d.toString(), *part.toTypedArray()) {
+                Triple(it.getString(0), it.getString(1), it.getDouble(2))
+            }.forEach { (p, sh, q) -> if (shelfAllowed(sh) && counted(sh)) out.getOrPut(p) { HashMap() }[sh] = q }
+        }
+        return out
+    }
 
-    /** "Tek rafa düşürülecek" ekranının listesi: ürün ve rafları; ürün koduna göre sıralı. */
-    fun singleShelfOverview(d: Int = depot): List<Pair<Product, List<SingleShelfRow>>> =
-        singleShelfCandidates(d).mapNotNull { id ->
-            val p = productById(id, d) ?: return@mapNotNull null
-            val rows = singleShelfRows(id, d) ?: return@mapNotNull null
-            p to rows
-        }.sortedBy { it.first.code }
+    private fun singleShelfRowsOf(homes: List<String>, stock: Map<String, Double>): List<SingleShelfRow> =
+        (homes.map { SingleShelfRow(it, stock[it] ?: 0.0, true) } +
+            stock.filterKeys { it !in homes }.map { SingleShelfRow(it.key, it.value, false) }).sortedWith(compareBy(Kapsam.order) { it.shelf })
+
+    /** Listedeki ürünlerden çalışılan depoda hâlâ birden fazla (hariç önekler dışında) raf adresi olanların adresleri. */
+    private fun singleShelfCandidates(d: Int): Map<String, List<String>> {
+        val s = singleShelf ?: return emptyMap()
+        val ids = s.products - singleShelfSkipped
+        if (s.depot != d || ids.isEmpty()) return emptyMap()
+        return singleShelfHomes(s, ids, d)
+    }
+
+    /** Son hesaplanan uyarı sayısı: ekran açılırken bant arka plandaki hesap bitene dek bununla çizilir (yanıp sönmesin). */
+    @Volatile var singleShelfLastCount: Int = 0
+        private set
+
+    /** Ana ekranın ve Rafa Kaldır'ın uyarı sayısı: bugün hâlâ tek rafa düşürülmesi gereken ürün adedi. Arka planda çağrılır. */
+    fun singleShelfCount(d: Int = depot): Int = singleShelfCandidates(d).size.also { singleShelfLastCount = it }
+
+    /** "Tek rafa düşürülecek" ekranının listesi: ürün ve rafları; ürün koduna göre sıralı. Toplu sorgularla, arka planda çağrılır. */
+    fun singleShelfOverview(d: Int = depot): List<Pair<Product, List<SingleShelfRow>>> {
+        val s = singleShelf ?: return emptyList()
+        val homes = singleShelfCandidates(d)
+        if (homes.isEmpty()) return emptyList()
+        val stock = singleShelfStock(s, homes.keys, d)
+        val products = HashMap<String, Product>()
+        homes.keys.chunked(400).forEach { part ->
+            val marks = part.joinToString(",") { "?" }
+            query("SELECT ${productCols(d)} FROM product p WHERE p.id IN ($marks)", *part.toTypedArray()) { it.product() }.forEach { products[it.id] = it }
+        }
+        return homes.mapNotNull { (id, hs) -> products[id]?.let { it to singleShelfRowsOf(hs, stock[id].orEmpty()) } }.sortedBy { it.first.code }
+    }
 
     /** Rafa Kaldır'ın belgeye bağlı olmadığı depolar (sunucunun `freePutAwayDepots`'u; Ortaş: 108 Toybelen). */
     @Volatile var freePutAwayDepots: Set<Int> = emptySet()
