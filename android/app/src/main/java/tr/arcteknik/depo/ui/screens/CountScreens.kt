@@ -87,7 +87,7 @@ fun CountListScreen(vm: AppVm, online: Boolean, version: Int) {
                     if (s.scope.isNotEmpty()) MonoText("Raflar: " + s.scope.joinToString(", "), size = 13, weight = FontWeight.Medium, color = C.Text2)
                     if (s.shelfless) {
                         val counted = remember(version) { vm.repo.db.countLines(s.id).filter { it.qty > 0 } }
-                        Hint("Rafsız sayım · " + (if (counted.isEmpty()) "henüz ürün okutulmadı" else "${counted.distinctBy { it.product.id }.size} ürün, ${fmt(counted.sumOf { it.qty })} adet okutuldu") + (s.sentAt?.let { " · son gönderim ${draftWhen(it)}" } ?: ""))
+                        Hint("Rafsız sayım · " + (if (s.products.isNotEmpty()) "yalnız ${s.products.size} ürün · " else "") + (if (counted.isEmpty()) "henüz ürün okutulmadı" else "${counted.distinctBy { it.product.id }.size} ürün, ${fmt(counted.sumOf { it.qty })} adet okutuldu") + (s.sentAt?.let { " · son gönderim ${draftWhen(it)}" } ?: ""))
                     } else Hint(
                         (if (s.products.isNotEmpty()) "Yalnız ${s.products.size} ürün · " else "") + when {
                             s.scope.isNotEmpty() -> "Bu cihazda $lines / $inScope raf sayıldı"
@@ -276,6 +276,9 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
             })
             if (shelves.isNotEmpty()) Hint((if (arrange) "Düzenlenen raflar: " else "Sayılan raflar: ") + shelves.joinToString(", "))
             if (left.isNotEmpty()) Hint("Bu cihazda sayılmayan: " + left.take(40).joinToString(", ") + if (left.size > 40) " … (+${left.size - 40})" else "")
+            // Ürün bazlı sayım (yeniden sayım): sayılacak ürünler iş emri gibi listelenir; ürünün bir satırı varsa sayılmış işaretlenir.
+            val workDone = remember(version) { db.countLines(sessionId).map { it.product.id }.toSet() }
+            WorkProducts(vm, session, workDone)
         } else {
             ShelfCard(if (arrange) "Düzenlenen raf" else "Sayılan raf", shelf!!, { shelf = null })
             ProductScanField(
@@ -517,6 +520,8 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
     val asked = remember { mutableSetOf<String>() }
     fun counted(p: Product) = raw.filter { it.product.id == p.id }.sumOf { it.qty }
     fun add(p: Product) {
+        // Ürün bazlı sayım (yeniden sayım): listedeki ürünler dışında okutulan mal sayıma girmez.
+        if (!session.covers(p.id)) { vm.error("${p.code} bu sayımda değil; yalnız ${session.products.size} ürün sayılır"); return }
         val first = counted(p) == 0.0
         vm.repo.addCount(session.id, SHELFLESS, p, 1.0)
         scanned[p.id] = System.currentTimeMillis()
@@ -528,7 +533,7 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
         raw.filter { it.product.id == p.id && it.shelf != SHELFLESS && it.qty != 0.0 }.forEach { vm.repo.setCount(session.id, it.shelf, p, 0.0) }
         vm.repo.setCount(session.id, SHELFLESS, p, qty)
     }
-    Screen("Sayım", sub = "${session.no} · ${session.title} · rafsız", online = online, onBack = { vm.back() }, footer = {
+    Screen("Sayım", sub = "${session.no} · ${session.title} · rafsız" + (if (session.products.isNotEmpty()) " · ${session.products.size} ürün" else ""), online = online, onBack = { vm.back() }, footer = {
         MessageBar(vm.message?.first, vm.message?.second == true)
         ActionRow("Geri", { vm.back() }, if (session.sentAt == null) "Sayımı bitir" else "Yeniden gönder", { vm.go(Route.CountDiff(session.id)) }, primaryEnabled = lines.any { it.qty > 0 })
     }) {
@@ -544,6 +549,7 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
             onProduct = { p -> add(p) },
             expects = "ürün",
         )
+        WorkProducts(vm, session, raw.filter { it.qty > 0 }.map { it.product.id }.toSet())
         Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
             Caption("Bu terminalde sayılan")
             if (lines.isEmpty()) Hint("Henüz ürün okutulmadı.", Modifier.padding(bottom = 10.dp))
@@ -575,6 +581,32 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
                 }) { Text("Geri al") }
             },
         )
+    }
+}
+
+/**
+ * Ürün bazlı sayımda (yönetici "Yeniden say" ile ya da ürün listesiyle açtığında) sayılacak ürünler, iş emri gibi: ad, kod ve bu
+ * cihazda sayıldı mı. Ürün bazlı değilse (products boş) hiçbir şey göstermez.
+ */
+@Composable
+private fun WorkProducts(vm: AppVm, session: CountSession, doneIds: Set<String>) {
+    if (session.products.isEmpty()) return
+    val items = remember(session.id, session.products) {
+        session.products.mapNotNull { vm.repo.db.productById(it, session.depot) }.sortedBy { it.name }
+    }
+    Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
+        Caption("Sayılacak ürünler (${session.products.count { it in doneIds }} / ${session.products.size})")
+        LimitedList(items, { it.id }, limit = Int.MAX_VALUE) { p ->
+            Divider()
+            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    MonoText(p.code, size = 12, weight = FontWeight.Medium, color = C.Muted)
+                }
+                if (p.id in doneIds) Text("sayıldı", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = C.Ok)
+            }
+        }
+        if (items.size < session.products.size) Hint("${session.products.size - items.size} ürün bu cihazın ürün listesinde yok; ana veri eşitlenince görünür.", Modifier.padding(bottom = 10.dp))
     }
 }
 

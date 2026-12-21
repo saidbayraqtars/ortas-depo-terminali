@@ -912,8 +912,11 @@ function yoneticiApi() {
     const satir = new Map(db.all('SELECT session_id, COUNT(*) AS n, SUM(CASE WHEN ABS(counted-server_before)>0.000001 THEN 1 ELSE 0 END) AS fark FROM count_line GROUP BY session_id').map((x) => [x.session_id, x]));
     const raf = new Map(db.all('SELECT session_id, COUNT(*) AS n FROM count_shelf GROUP BY session_id').map((x) => [x.session_id, x.n]));
     const urunSay = new Map(db.all('SELECT session_id, COUNT(*) AS n FROM count_product GROUP BY session_id').map((x) => [x.session_id, x.n]));
-    return db.all('SELECT * FROM count_session ORDER BY created_at DESC LIMIT 500').map((s) => ({
+    const tumu = db.all('SELECT * FROM count_session ORDER BY created_at DESC LIMIT 500');
+    const noBul = new Map(tumu.map((x) => [x.id, x.no]));
+    return tumu.map((s) => ({
       ...s,
+      kaynakNo: s.kaynak ? noBul.get(s.kaynak) || '' : '',
       depoAd: depo.depoAdi(s.depo),
       vega_docs: s.vega_docs ? JSON.parse(s.vega_docs).docs : null,
       kalem: satir.get(s.id)?.n || 0,
@@ -978,6 +981,11 @@ function yoneticiApi() {
     depo.degisti();
     log.bilgi(`Sayım açıldı: ${no}${urunKimlikleri.length ? ` (yalnız ${urunKimlikleri.length} ürün)` : ''}`);
     return { id, no };
+  }));
+  // Yeniden sayım: sayımdan seçilen ürünler yeni bir ürün bazlı sayım olarak terminale verilir (kaynak sayıma dokunulmaz).
+  r.post('/sayim/:id/yeniden-say', sar((req) => {
+    const b = req.body || {};
+    return depo.yenidenSayimAc(req.params.id, { urunler: b.urunler, title: b.title, blind: b.blind, note: b.note });
   }));
   r.get('/sayim/:id', sar((req) => {
     const o = depo.sayimOzet(req.params.id, { dahilSayilmayan: req.query.dahil === '1' });

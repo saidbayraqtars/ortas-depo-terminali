@@ -630,6 +630,10 @@ function migrate() {
     product_id TEXT NOT NULL,
     PRIMARY KEY(session_id, product_id)
   )`);
+  // Yeniden sayım (2026-12-21): biten bir sayımdan seçilen ürünler yeni bir sayım olarak terminale verilir; `kaynak` o sayımın kimliği
+  // (boş = elle açılmış sayım). Şema sürümüne bağlı değil (tek_raf ile aynı gerekçe).
+  const sayimSutunlar = new Set(db.prepare('PRAGMA table_info(count_session)').all().map((c) => c.name));
+  if (!sayimSutunlar.has('kaynak')) db.exec("ALTER TABLE count_session ADD COLUMN kaynak TEXT NOT NULL DEFAULT ''");
   // "Tekilleştirilemiyor" sütunları tablonun ilk halinde yoktu (geliştirme sırasında açılmış veritabanları için eklenir).
   const tekRafSutunlar = new Set(db.prepare('PRAGMA table_info(tek_raf)').all().map((c) => c.name));
   for (const [ad, tanim] of [['skip_at', 'INTEGER'], ['skip_by', "TEXT NOT NULL DEFAULT ''"], ['skip_device', "TEXT NOT NULL DEFAULT ''"], ['skip_reason', "TEXT NOT NULL DEFAULT ''"]]) {

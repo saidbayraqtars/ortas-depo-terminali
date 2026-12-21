@@ -1,0 +1,211 @@
+// Yeniden sayım (Said, 2026-12-21): biten bir sayımdan seçilen ürünler, komple sayımı geri çevirmeden, yeni bir ürün bazlı sayım
+// olarak terminale verilir. Kaynak sayıma dokunulmaz; yeni sayım kaynağını (kaynak) ve seçilen ürünleri (count_product) taşır.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ortas-yenisayim-'));
+const config = require('../server/config');
+const db = require('../server/db');
+const depo = require('../server/depo');
+config.init(path.join(dir, 'config.json'));
+config.update({ vega: { depo: 1 } });
+db.open(path.join(dir, 'depo.db'), { varsayilanDepo: 1 });
+
+const T = Date.now() - 3600 * 1000;
+depo._goruntuKur({
+  surum: 2,
+  at: Date.now(),
+  depolar: [{ ind: 1, ad: 'MERKEZ' }],
+  products: [
+    { id: '101', code: 'YF-1042', name: 'Yağ filtresi', unit: 'Adet' },
+    { id: '102', code: 'HF-0310', name: 'Hava filtresi', unit: 'Adet' },
+    { id: '103', code: 'AN-0040', name: 'Antifriz 4 L', unit: 'Adet' },
+    { id: '104', code: 'BJ-0001', name: 'Bujı', unit: 'Adet' },
+  ],
+  stock: { 1: { 101: 10, 102: 4, 103: 6, 104: 0 } },
+  moved: [],
+  barcodes: {},
+  receipts: [],
+});
+for (const r of ['A-01', 'A-02', 'A-03']) depo.rafEkle(1, r);
+const koy = (pid, raf, q) => db.tx(() => depo.miktarAyarla(1, pid, raf, q, { kind: 'ADJUST', ts: T - 600000 }));
+koy('101', 'A-01', 6);
+koy('101', 'A-02', 4);
+koy('102', 'A-01', 4);
+koy('103', 'A-03', 6);
+
+let n = 0;
+const gonder = (type, payload) =>
+  depo.islemler('TRM-01', 'ali', [{ id: `y-${++n}`, type, createdAt: Date.now(), payload: { user: 'ali', device: 'TRM-01', ...payload } }], { sentAt: Date.now() });
+const oturum = (id, kind = 'RAF', durum = 'OPEN', scope = '') =>
+  db.run("INSERT INTO count_session(id, no, title, blind, kind, status, source, created_at, depo, scope) VALUES(?,?,'Kaynak',1,?,?,'ADMIN',?,1,?)", id, 'SAY-' + id, kind, durum, Date.now() - 600000, scope);
+
+// Kaynak raf sayımı: 101 iki rafta sayıldı, 102 A-01'de sayıldı, 103 A-03'te sıfır sayıldı (rafta yoktu), 104 hiç sayılmadı.
+oturum('K1', 'RAF', 'CLOSED', 'A-01,A-02,A-03');
+assert.ok(gonder('COUNT_SUBMIT', {
+  sessionId: 'K1', no: 'SAY-K1', depot: 1, shelves: ['A-01', 'A-02', 'A-03'],
+  lines: [
+    { shelf: 'A-01', productId: '101', system: 6, counted: 5 },
+    { shelf: 'A-02', productId: '101', system: 4, counted: 4 },
+    { shelf: 'A-01', productId: '102', system: 4, counted: 4 },
+  ],
+})[0].ok);
+
+test('seçilen ürünler yeni ürün bazlı sayım olur; kapsam ürünlerin sayıldığı raflardır', () => {
+  const r = depo.yenidenSayimAc('K1', { urunler: ['101', '102'] });
+  assert.strictEqual(r.urun, 2);
+  assert.strictEqual(r.raf, 2);
+  assert.deepStrictEqual(r.atlanan, []);
+  const y = db.get('SELECT * FROM count_session WHERE id=?', r.id);
+  assert.strictEqual(y.kind, 'RAF');
+  assert.strictEqual(y.status, 'OPEN');
+  assert.strictEqual(y.kaynak, 'K1');
+  assert.strictEqual(y.blind, 1, 'yeniden sayım varsayılan kör');
+  assert.strictEqual(y.title, 'SAY-K1 yeniden sayım');
+  assert.strictEqual(y.depo, 1);
+  assert.strictEqual(y.scope, 'A-01,A-02');
+  assert.deepStrictEqual(db.all('SELECT product_id FROM count_product WHERE session_id=? ORDER BY product_id', r.id).map((x) => x.product_id), ['101', '102']);
+  assert.notStrictEqual(r.no, 'SAY-K1');
+});
+
+test('kaynak sayıma dokunulmaz: durum, satırlar ve ürün sayısı aynı kalır', () => {
+  const k = db.get('SELECT status, kind FROM count_session WHERE id=?', 'K1');
+  assert.strictEqual(k.status, 'CLOSED');
+  assert.strictEqual(db.all('SELECT * FROM count_line WHERE session_id=?', 'K1').length, 4, 'üç satır + A-03\'te sıfırlanan satır');
+  assert.strictEqual(depo.sayimOzet('K1').oturum.urunSayisi, 0, 'kaynak sayım ürün bazlı değil');
+});
+
+test('sıfır sayılan ve şimdi rafta olmayan ürünün kaynak sayımdaki rafı da kapsama girer', () => {
+  // 103 A-03'te (sayımdan önce 6'ydı) sayımda 0 sayıldı: şimdi A-03'te stoku yok ama kaynak satırında raf var.
+  koy('103', 'A-03', 0);
+  db.run("INSERT OR REPLACE INTO count_line(session_id, shelf, product_id, terminal_system, server_before, counted, user, device, submitted_at) VALUES('K1','A-03','103',6,6,0,'ali','TRM-01',?)", Date.now());
+  const r = depo.yenidenSayimAc('K1', { urunler: ['103'], title: 'Antifriz kontrol', blind: false, note: 'Depocu bir daha baksın' });
+  const y = db.get('SELECT * FROM count_session WHERE id=?', r.id);
+  assert.strictEqual(y.scope, 'A-03');
+  assert.strictEqual(y.title, 'Antifriz kontrol');
+  assert.strictEqual(y.blind, 0);
+  assert.strictEqual(y.note, 'Depocu bir daha baksın');
+});
+
+test('rafı olmayan ürün atlanır; hepsi rafsızsa açılmaz', () => {
+  const r = depo.yenidenSayimAc('K1', { urunler: ['101', '104'] });
+  assert.strictEqual(r.urun, 1);
+  assert.deepStrictEqual(r.atlanan, ['BJ-0001']);
+  assert.deepStrictEqual(db.all('SELECT product_id FROM count_product WHERE session_id=?', r.id).map((x) => x.product_id), ['101']);
+  assert.throws(() => depo.yenidenSayimAc('K1', { urunler: ['104'] }), /sayılacak rafı yok/);
+});
+
+test('geçersiz istekler reddedilir: ürün yok, Vega\'da olmayan ürün, çok ürün, iptal sayım, olmayan sayım', () => {
+  assert.throws(() => depo.yenidenSayimAc('K1', { urunler: [] }), /ürün seçilmedi/);
+  assert.throws(() => depo.yenidenSayimAc('K1', {}), /ürün seçilmedi/);
+  assert.throws(() => depo.yenidenSayimAc('K1', { urunler: ['999'] }), /Vega'da bulunamayan ürün: 999/);
+  assert.throws(() => depo.yenidenSayimAc('K1', { urunler: Array.from({ length: 301 }, (_, i) => String(1000 + i)) }), /en çok 300/);
+  assert.throws(() => depo.yenidenSayimAc('YOK', { urunler: ['101'] }), (e) => e.status === 404);
+  oturum('K2', 'RAF', 'CANCELLED');
+  assert.throws(() => depo.yenidenSayimAc('K2', { urunler: ['101'] }), (e) => e.status === 400 && /İptal/.test(e.message));
+});
+
+test('onaylanmış sayımdan da açılabilir', () => {
+  oturum('K3', 'RAF', 'APPROVED');
+  db.run("INSERT INTO count_line(session_id, shelf, product_id, terminal_system, server_before, counted, user, device, submitted_at) VALUES('K3','A-01','102',4,4,4,'ali','TRM-01',?)", Date.now());
+  const r = depo.yenidenSayimAc('K3', { urunler: ['102'] });
+  assert.strictEqual(db.get('SELECT kaynak FROM count_session WHERE id=?', r.id).kaynak, 'K3');
+});
+
+test('terminale ürün listesiyle gider; yeni sayımda yalnız seçilen ürün işlenir, öteki raf içeriğine dokunulmaz', () => {
+  const r = depo.yenidenSayimAc('K1', { urunler: ['101'] });
+  const bas = JSON.parse(depo.master().json);
+  const c = bas.counts.find((x) => x.id === r.id);
+  assert.deepStrictEqual(c.products, ['101']);
+  assert.deepStrictEqual(c.scope, ['A-01', 'A-02']);
+  const g = gonder('COUNT_SUBMIT', {
+    sessionId: r.id, no: r.no, depot: 1, shelves: ['A-01', 'A-02'],
+    lines: [
+      { shelf: 'A-01', productId: '101', system: 5, counted: 7 },
+      { shelf: 'A-02', productId: '101', system: 4, counted: 4 },
+      { shelf: 'A-01', productId: '102', system: 4, counted: 0 },
+    ],
+  });
+  assert.ok(g[0].ok, g[0].error);
+  assert.strictEqual(depo.miktar(1, '101', 'A-01'), 7, 'yeniden sayılan ürün güncellendi');
+  assert.strictEqual(depo.miktar(1, '102', 'A-01'), 4, 'seçilmeyen ürüne dokunulmadı');
+});
+
+test('kaynak sayımın özeti: ürün başına yeniden sayım, iptal edilen sayılmaz; yeni sayımın kaynak numarası', () => {
+  const ad = depo.sayimOzet('K1');
+  const u101 = ad.urunler.find((u) => u.productId === '101');
+  assert.ok(u101.yenidenSayim, '101 yeniden sayıma verildi');
+  assert.strictEqual(u101.yenidenSayim.status, 'OPEN');
+  const yeni = db.get('SELECT id, no FROM count_session WHERE id=?', u101.yenidenSayim.id);
+  assert.strictEqual(u101.yenidenSayim.no, yeni.no);
+  assert.strictEqual(depo.sayimOzet(yeni.id).oturum.kaynakNo, 'SAY-K1');
+  assert.strictEqual(depo.sayimOzet(yeni.id).oturum.urunSayisi, 1);
+  // Yeniden sayımı iptal edince kaynakta görünmez.
+  const iptal = depo.yenidenSayimAc('K1', { urunler: ['102'] });
+  assert.strictEqual(depo.sayimOzet('K1').urunler.find((u) => u.productId === '102').yenidenSayim.id, iptal.id, 'en son açılan');
+  db.run("UPDATE count_session SET status='CANCELLED' WHERE id=?", iptal.id);
+  const sonra = depo.sayimOzet('K1').urunler.find((u) => u.productId === '102').yenidenSayim;
+  assert.ok(!sonra || sonra.id !== iptal.id, 'iptal edilen yeniden sayım artık görünmez');
+});
+
+// ---- Rafsız kaynak -----------------------------------------------------------------------------
+oturum('R1', 'RAFSIZ', 'CLOSED');
+const rsatir = (productId, counted) => ({ shelf: 'RAFSIZ', productId, system: 0, counted, at: Date.now() - 1000 });
+assert.ok(gonder('COUNT_SUBMIT', { sessionId: 'R1', no: 'SAY-R1', depot: 1, shelfless: true, lines: [rsatir('101', 8), rsatir('102', 3)] })[0].ok);
+
+test('rafsız kaynaktan rafsız ürün bazlı sayım açılır ve terminale rafsız + ürün listesiyle gider', () => {
+  const r = depo.yenidenSayimAc('R1', { urunler: ['102'] });
+  assert.strictEqual(r.raf, 0);
+  const y = db.get('SELECT * FROM count_session WHERE id=?', r.id);
+  assert.strictEqual(y.kind, 'RAFSIZ');
+  assert.strictEqual(y.scope, '');
+  assert.strictEqual(y.kaynak, 'R1');
+  const c = JSON.parse(depo.master().json).counts.find((x) => x.id === r.id);
+  assert.strictEqual(c.shelfless, true);
+  assert.deepStrictEqual(c.products, ['102']);
+  assert.strictEqual(depo.sayimOzet(r.id).oturum.urunSayisi, 1);
+});
+
+test('rafsız yeniden sayımda seçilmeyen ürünün satırı yok sayılır', () => {
+  const r = depo.yenidenSayimAc('R1', { urunler: ['102'] });
+  const g = gonder('COUNT_SUBMIT', { sessionId: r.id, no: r.no, depot: 1, shelfless: true, lines: [rsatir('102', 5), rsatir('101', 9)] });
+  assert.ok(g[0].ok, g[0].error);
+  const o = depo.sayimOzet(r.id);
+  assert.deepStrictEqual(o.urunler.map((u) => u.productId), ['102']);
+  assert.strictEqual(o.urunler[0].sayilan, 5);
+  assert.deepStrictEqual(depo.sayimOzet('R1').urunler.find((u) => u.productId === '101').yenidenSayim, null, '101 rafsız kaynakta yeniden sayıma verilmedi');
+});
+
+test('rafsız yeniden sayımda "sayılmayanları ekle" yalnız seçilen ürünleri getirir', () => {
+  const r = depo.yenidenSayimAc('R1', { urunler: ['101', '103'] });
+  const o = depo.sayimOzet(r.id, { dahilSayilmayan: true });
+  assert.deepStrictEqual(o.urunler.map((u) => u.productId).sort(), ['101', '103']);
+  assert.ok(o.urunler.every((u) => u.sayilmadi && u.sayilan === 0));
+});
+
+test('ürün bazlı sayımda her ürün sayıldı / sayılmadı görünür; raflı sayımda sayılmayı bekleyen raf sayısı da', () => {
+  const r = depo.yenidenSayimAc('K1', { urunler: ['101', '102'] });
+  let o = depo.sayimOzet(r.id);
+  assert.deepStrictEqual(o.urunDurum.map((d) => [d.productId, d.sayildi]).sort(), [['101', false], ['102', false]]);
+  assert.strictEqual(o.urunDurum.find((d) => d.productId === '101').kalanRaf, 2, '101 iki rafta (A-01, A-02)');
+  assert.strictEqual(o.urunDurum.find((d) => d.productId === '102').kalanRaf, 1);
+  // Yalnız A-02 sayıldı (orada yalnız 101 var): 101 sayıldı ama A-01 kaldı; 102 A-01'de, henüz sayılmadı.
+  assert.ok(gonder('COUNT_SUBMIT', { sessionId: r.id, no: r.no, depot: 1, shelves: ['A-02'], lines: [{ shelf: 'A-02', productId: '101', system: 4, counted: 4 }] })[0].ok);
+  o = depo.sayimOzet(r.id);
+  const d101 = o.urunDurum.find((d) => d.productId === '101');
+  assert.strictEqual(d101.sayildi, true);
+  assert.strictEqual(d101.kalanRaf, 1, 'A-01 kaldı');
+  assert.strictEqual(o.urunDurum.find((d) => d.productId === '102').sayildi, false);
+  assert.deepStrictEqual(o.urunDurum.map((d) => d.productId), ['102', '101'], 'sayılmayanlar önce');
+  assert.strictEqual(depo.sayimOzet('K1').urunDurum, null, 'ürün bazlı olmayan sayımda yok');
+});
+
+test('rafsız yeniden sayımda ürün durumu: raf sayısı yok', () => {
+  const r = depo.yenidenSayimAc('R1', { urunler: ['101', '102'] });
+  assert.ok(gonder('COUNT_SUBMIT', { sessionId: r.id, no: r.no, depot: 1, shelfless: true, lines: [rsatir('101', 8)] })[0].ok);
+  const o = depo.sayimOzet(r.id);
+  assert.deepStrictEqual(o.urunDurum.map((d) => [d.productId, d.sayildi, d.kalanRaf]), [['102', false, 0], ['101', true, 0]]);
+});
