@@ -1056,6 +1056,14 @@ function yoneticiApi() {
     await depo.sayimGeriAl(req.params.id);
     return { ok: true };
   }));
+  // Satır kararları (İsmail, 2026-12-21): ürünün sağındaki düğmeden kabul / Vega stoğunu düzelt. "Sayıma gönder" = /sayim/:id/yeniden-say.
+  // `dahil`: sayım ekranında "Sayılmayan stoklu ürünleri ekle" açıkken satır o listeden geldi.
+  r.post('/sayim/:id/urun/:pid/kabul', sar((req) => {
+    const b = req.body || {};
+    return depo.sayimUrunKabul(req.params.id, req.params.pid, { dahilSayilmayan: Boolean(b.dahil), kaldir: Boolean(b.kaldir), not: b.not });
+  }));
+  r.post('/sayim/:id/urun/:pid/duzelt', sar(async (req) => depo.sayimUrunDuzelt(req.params.id, req.params.pid, { dahilSayilmayan: Boolean((req.body || {}).dahil) })));
+  r.post('/sayim/:id/urun/:pid/duzeltme-geri-al', sar(async (req) => depo.sayimUrunDuzeltmeGeriAl(req.params.id, req.params.pid)));
 
   // Hareketler ve işlem günlüğü
   const hareketSorgu = (q) => {

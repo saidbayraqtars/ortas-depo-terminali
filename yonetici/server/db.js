@@ -634,6 +634,21 @@ function migrate() {
   // (boş = elle açılmış sayım). Şema sürümüne bağlı değil (tek_raf ile aynı gerekçe).
   const sayimSutunlar = new Set(db.prepare('PRAGMA table_info(count_session)').all().map((c) => c.name));
   if (!sayimSutunlar.has('kaynak')) db.exec("ALTER TABLE count_session ADD COLUMN kaynak TEXT NOT NULL DEFAULT ''");
+  // Satır kararı (2026-12-21, İsmail): sayım ekranında ürün başına verilen karar. KABUL: sayım doğru kabul edildi ("sayıldı" notu);
+  // DUZELTME: Vega stoku sayılana çekildi (fiş `belge`de, geri alınabilsin diye). `sayilan` karar anındaki sayılan toplam: ürün sonradan
+  // yeniden sayılıp toplam değişirse karar geçersiz olur. "Sayıma gönder" kararı burada tutulmaz (count_session.kaynak'tan bulunur).
+  db.exec(`CREATE TABLE IF NOT EXISTS count_karar(
+    session_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    karar TEXT NOT NULL,
+    sayilan REAL NOT NULL DEFAULT 0,
+    fark REAL NOT NULL DEFAULT 0,
+    belge TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL,
+    kullanici TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(session_id, product_id)
+  )`);
   // "Tekilleştirilemiyor" sütunları tablonun ilk halinde yoktu (geliştirme sırasında açılmış veritabanları için eklenir).
   const tekRafSutunlar = new Set(db.prepare('PRAGMA table_info(tek_raf)').all().map((c) => c.name));
   for (const [ad, tanim] of [['skip_at', 'INTEGER'], ['skip_by', "TEXT NOT NULL DEFAULT ''"], ['skip_device', "TEXT NOT NULL DEFAULT ''"], ['skip_reason', "TEXT NOT NULL DEFAULT ''"]]) {

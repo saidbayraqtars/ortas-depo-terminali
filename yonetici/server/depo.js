@@ -3111,6 +3111,8 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     }
   }
   const sayilanRaflar = rafsiz ? new Set() : new Set([...satirlar.map((l) => l.shelf), ...db.all('SELECT shelf FROM count_shelf WHERE session_id=?', id).map((r) => r.shelf)]);
+  // Satır kararları (kabul / Vega düzeltildi); bkz. sayimUrunKabul, sayimUrunDuzelt.
+  const kararlar = new Map(db.all('SELECT * FROM count_karar WHERE session_id=?', id).map((r) => [r.product_id, r]));
   const liste = [...urunler.values()].map((u) => {
     const p = urun(u.productId);
     const rafToplam = raf.get(u.productId)?.q || 0;
@@ -3133,6 +3135,10 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     // Sayım anına yakın Vega'da sevk görüldüyse (fatura kesildi, terminal eşitlemesi arada kaldı) dondurulan fark kesin değildir.
     const sonSevk = !rafsiz && donmus ? require('./siparis').sonSevk(depo, u.productId) : null;
     const sevkYakin = Boolean(sonSevk && d.dondu_at && Math.abs(sonSevk - d.dondu_at) < 30 * 60000);
+    // Karar yalnız karar anındaki sayılanla geçerlidir; ürün sonradan yeniden sayılıp toplam değiştiyse yeniden karar beklenir.
+    const kr = kararlar.get(u.productId);
+    const krGecerli = Boolean(kr) && Math.abs(kr.sayilan - yuvarla(u.sayilan)) < EPS;
+    const duzeltildi = krGecerli && kr.karar === 'DUZELTME';
     return {
       ...u,
       sayilan: yuvarla(u.sayilan),
@@ -3159,7 +3165,22 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       sevkBekleyen: yuvarla(sv),
       hedef,
       vegaStock: vs,
-      fark: donmus ? yuvarla(d.fark) : farkSimdi,
+      // Vega stoku bu satırdan düzeltildiyse (henüz yeni Vega okuması gelmemiş olabilir) fark kapanmış sayılır.
+      fark: duzeltildi ? 0 : donmus ? yuvarla(d.fark) : farkSimdi,
+      duzeltildi,
+      kabul: krGecerli && kr.karar === 'KABUL',
+      karar: kr
+        ? {
+            tur: kr.karar,
+            gecerli: krGecerli,
+            sayilan: kr.sayilan,
+            fark: kr.fark,
+            zaman: kr.at,
+            kullanici: kr.kullanici,
+            not: kr.note,
+            belgeler: kr.belge ? JSON.parse(kr.belge).docs || [] : [],
+          }
+        : null,
       yenidenSayim: yeniden.get(String(u.productId)) || null,
     };
   });
@@ -3367,7 +3388,8 @@ async function sayimOnaylaAsil(id, { vegaYaz = false, stoknolar = null, dahilSay
   if (vegaYaz) {
     const secili = stoknolar ? new Set(stoknolar.map(String)) : null;
     const kalemler = ozet.urunler
-      .filter((u) => u.vegadaVar && /^\d+$/.test(u.productId) && (!secili || secili.has(u.productId)))
+      // Satırdan "Stoğu düzelt" ile Vega'ya zaten yazılmış ürün tekrar yazılmaz (çift düzeltme olurdu).
+      .filter((u) => u.vegadaVar && !u.duzeltildi && /^\d+$/.test(u.productId) && (!secili || secili.has(u.productId)))
       // Dondurulmuş fark doğrudan yazılır (sayımdan sonraki satış fişe karışmaz); dondurulmamışsa olması gereken stok (hedef).
       .map((u) => (u.donmus ? { stokno: Number(u.productId), fark: u.fark } : { stokno: Number(u.productId), hedef: u.hedef }));
     if (kalemler.length) {
@@ -3406,7 +3428,114 @@ async function sayimGeriAlAsil(id) {
   vegaYenile('sayım geri alındı').catch(() => {});
 }
 
+/**
+ * Sayım satırı kararları (Ortaş İsmail, 2026-12-21): sayım ekranında ürünün sağındaki düğmeden üç yol.
+ *  1. Sayımı kabul et (bu işlev): sayılan doğru kabul edilir, ürüne "sayıldı" notu düşer. Vega'ya yazmaz; fark onayda yazılabilir.
+ *  2. Stoğu düzelt (sayimUrunDuzelt): sayılan doğru sayılır, ilgili depoda Vega stoku şimdi düzeltilir (sayım giriş 93 / çıkış 94).
+ *  3. Sayıma gönder: yenidenSayimAc (kaynak sayımın deposunda açılır; Toybelen sayımı Merkez'e düşmez).
+ * `kaldir`: kararı geri çek (yalnız kabul; düzeltme için sayimUrunDuzeltmeGeriAl).
+ */
+function sayimUrunKabul(id, productId, { dahilSayilmayan = false, kaldir = false, not = '', kullanici = 'yönetici' } = {}) {
+  const hata = (m, status = 400) => Object.assign(new Error(m), { status });
+  const s = db.get('SELECT status FROM count_session WHERE id=?', String(id || ''));
+  if (!s) throw hata('Sayım bulunamadı', 404);
+  if (s.status === 'CANCELLED') throw hata('İptal edilmiş sayımda karar verilemez');
+  const pid = String(productId ?? '').trim();
+  const k = db.get('SELECT * FROM count_karar WHERE session_id=? AND product_id=?', id, pid);
+  if (kaldir) {
+    if (!k) return { ok: true };
+    if (k.karar === 'DUZELTME') throw hata('Vega stoku düzeltilmiş ürünün kararı kaldırılamaz; önce düzeltmeyi geri alın');
+    db.run('DELETE FROM count_karar WHERE session_id=? AND product_id=?', id, pid);
+    degisti();
+    return { ok: true };
+  }
+  const u = (sayimOzet(id, { dahilSayilmayan })?.urunler || []).find((x) => x.productId === pid);
+  if (!u) throw hata('Ürün bu sayımda yok');
+  if (u.sayilmadi) throw hata('Hiç okutulmamış ürün kabul edilemez; sayıma gönderin ya da stoğu düzeltin (0 sayılır)');
+  // Düzeltme kararı (eskimiş olsa da) Vega fişlerini taşır; kabulle ezilirse fişler geri alınamaz olurdu.
+  if (k && k.karar === 'DUZELTME') throw hata('Bu ürünün Vega stoku düzeltilmiş; kabul etmeden önce düzeltmeyi geri alın');
+  db.run(
+    'INSERT OR REPLACE INTO count_karar(session_id, product_id, karar, sayilan, fark, belge, note, at, kullanici) VALUES(?,?,?,?,?,NULL,?,?,?)',
+    id,
+    pid,
+    'KABUL',
+    u.sayilan,
+    u.fark,
+    String(not || 'sayıldı').trim().slice(0, 200),
+    now(),
+    kullanici,
+  );
+  degisti();
+  return { ok: true };
+}
+
+async function sayimUrunDuzelt(id, productId, secenekler = {}) {
+  // Onayla ile aynı anahtar: aynı sayımda onay yazılırken ya da başka bir düzeltme sürerken ikinci Vega yazımı başlamaz.
+  return tekSeferde(`sayim:${id}`, () => sayimUrunDuzeltAsil(id, productId, secenekler), 'Bu sayım şu an işleniyor; bitince yeniden deneyin');
+}
+
+async function sayimUrunDuzeltAsil(id, productId, { dahilSayilmayan = false, kullanici = 'yönetici' } = {}) {
+  const hata = (m, status = 400) => Object.assign(new Error(m), { status });
+  // Dondurma bekleyen ürün varsa tamamlansın; olmazsa fark şu anki Vega stokuna göre yazılır (onayla aynı).
+  await sayimDondur().catch((e) => log.uyari(`Sayım farkı dondurulamadı: ${e.message}`));
+  const ozet = sayimOzet(id, { dahilSayilmayan });
+  if (!ozet) throw hata('Sayım bulunamadı', 404);
+  const s = ozet.oturum;
+  if (s.status === 'APPROVED') throw hata('Sayım onaylanmış; onayı geri almadan satırdan düzeltme yapılamaz');
+  if (s.status === 'CANCELLED') throw hata('İptal edilmiş sayımda Vega düzeltmesi yapılamaz');
+  const pid = String(productId ?? '').trim();
+  const u = ozet.urunler.find((x) => x.productId === pid);
+  if (!u) throw hata('Ürün bu sayımda yok');
+  if (!u.vegadaVar || !/^\d+$/.test(u.productId)) throw hata("Ürünün Vega kartı bulunamadı; stok düzeltilemez");
+  if (u.duzeltildi) throw hata('Bu ürünün Vega stoku zaten düzeltildi');
+  if (Math.abs(u.fark) <= EPS) throw hata('Vega ile fark yok; düzeltilecek bir şey yok');
+  // Dondurulmuş fark doğrudan yazılır (sayımdan sonraki satış fişe karışmaz); dondurulmamışsa olması gereken stok (hedef). Onayla aynı kural.
+  const kalem = u.donmus ? { stokno: Number(u.productId), fark: u.fark } : { stokno: Number(u.productId), hedef: u.hedef };
+  const sonuc = await veriKaynagi.sayimYaz(config.load(), [kalem], { aciklama: `Sayım ${s.no} · ${u.code}`, depo: s.depo, stokDepolari: bekleme.grupDepolari(s.depo) });
+  const docs = sonuc?.docs || [];
+  // Ürün düzeltildikten sonra yeniden sayılıp bir daha düzeltilirse önceki fişler de kayıtta kalır: geri alma hepsini siler.
+  const onceki = db.get("SELECT belge FROM count_karar WHERE session_id=? AND product_id=? AND karar='DUZELTME'", id, pid);
+  const eskiDocs = onceki?.belge ? JSON.parse(onceki.belge).docs || [] : [];
+  const tumDocs = [...eskiDocs, ...docs];
+  db.run(
+    'INSERT OR REPLACE INTO count_karar(session_id, product_id, karar, sayilan, fark, belge, note, at, kullanici) VALUES(?,?,?,?,?,?,?,?,?)',
+    id,
+    pid,
+    'DUZELTME',
+    u.sayilan,
+    u.fark,
+    tumDocs.length ? JSON.stringify({ ...sonuc, docs: tumDocs }) : null,
+    'Vega stoku sayılana çekildi',
+    now(),
+    kullanici,
+  );
+  log.bilgi(`Sayım ${s.no} (${s.depoAd}) ${u.code} Vega'ya yazıldı: ${docs.map((d) => d.belgeNo).join(', ') || 'fark yok'}`);
+  degisti();
+  if (docs.length) vegaYenile('sayım').catch(() => {});
+  return { ok: true, docs, fark: u.fark };
+}
+
+/** Satırdan yapılan Vega düzeltmesini geri alır: kesilen fiş Vega'dan silinir, ürün yeniden karar bekler. */
+async function sayimUrunDuzeltmeGeriAl(id, productId) {
+  return tekSeferde(`sayim:${id}`, async () => {
+    const hata = (m, status = 400) => Object.assign(new Error(m), { status });
+    const pid = String(productId ?? '').trim();
+    const k = db.get('SELECT * FROM count_karar WHERE session_id=? AND product_id=?', String(id || ''), pid);
+    if (!k || k.karar !== 'DUZELTME') throw hata('Bu ürün için geri alınacak bir Vega düzeltmesi yok');
+    const docs = k.belge ? JSON.parse(k.belge).docs || [] : [];
+    if (docs.length) await veriKaynagi.sayimGeriAl(config.load(), docs);
+    db.run('DELETE FROM count_karar WHERE session_id=? AND product_id=?', id, pid);
+    log.bilgi(`Sayım satır düzeltmesi geri alındı (${docs.map((d) => d.belgeNo).join(', ') || 'Vega fişi yoktu'})`);
+    degisti();
+    if (docs.length) vegaYenile('sayım geri alındı').catch(() => {});
+    return { ok: true };
+  }, 'Bu sayım şu an işleniyor; bitince yeniden deneyin');
+}
+
 module.exports = {
+  sayimUrunKabul,
+  sayimUrunDuzelt,
+  sayimUrunDuzeltmeGeriAl,
   sayimMesgul: (id) => mesgul(`sayim:${id}`),
   _goruntuKur: (g) => goruntuKur(g, true),
   yenidenKur,
