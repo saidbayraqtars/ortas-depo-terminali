@@ -3113,8 +3113,22 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
   const sayilanRaflar = rafsiz ? new Set() : new Set([...satirlar.map((l) => l.shelf), ...db.all('SELECT shelf FROM count_shelf WHERE session_id=?', id).map((r) => r.shelf)]);
   // Satır kararları (kabul / Vega düzeltildi); bkz. sayimUrunKabul, sayimUrunDuzelt.
   const kararlar = new Map(db.all('SELECT * FROM count_karar WHERE session_id=?', id).map((r) => [r.product_id, r]));
+  // Sayılması gereken ama bu sayımda sayılmamış raflar: ürünün stoklu olduğu raflar + yeniden sayımda kaynak sayımda sayıldığı
+  // raflar. Hedef bu raflardaki kaydı olduğu gibi varsayar; raf kaldıkça fark kesin değildir (İsmail, 2026-12-22).
+  const kalanRaflari = (pid) => {
+    if (rafsiz) return [];
+    const beklenen = new Map(db.all('SELECT shelf, qty FROM location WHERE depo=? AND product_id=? AND qty>0', depo, pid).map((r) => [r.shelf, r.qty]));
+    if (s.kaynak) for (const r of db.all('SELECT DISTINCT shelf FROM count_line WHERE session_id=? AND product_id=?', s.kaynak, pid)) if (!beklenen.has(r.shelf)) beklenen.set(r.shelf, 0);
+    return [...beklenen]
+      .filter(([r]) => r && !r.startsWith(RAFSIZ_ONEK) && !ozelRafMi(r) && !sayilanRaflar.has(r))
+      .map(([shelf, qty]) => ({ shelf, qty: yuvarla(qty) }))
+      .sort((a, b) => a.shelf.localeCompare(b.shelf, 'tr'));
+  };
+  // Onaylanmış / iptal sayım geçmiştir; rafların bugünkü hali onu "eksik" yapmaz.
+  const surecte = ['OPEN', 'CLOSED'].includes(s.status);
   const liste = [...urunler.values()].map((u) => {
     const p = urun(u.productId);
+    const sayilmayanRaflar = surecte ? kalanRaflari(u.productId) : [];
     const rafToplam = raf.get(u.productId)?.q || 0;
     const b = bek.get(u.productId) || 0;
     const sv = sevkB.get(u.productId) || 0;
@@ -3182,6 +3196,7 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
           }
         : null,
       yenidenSayim: yeniden.get(String(u.productId)) || null,
+      sayilmayanRaflar,
     };
   });
   liste.sort((a, b) => Math.abs(b.fark) - Math.abs(a.fark) || a.name.localeCompare(b.name, 'tr'));
@@ -3214,13 +3229,8 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     urunDurum = [...urunSinirOzet].map((pid) => {
       const p = urun(pid);
       const bu = yapilan.get(pid) || new Set();
-      let kalanRaf = 0;
-      if (!rafsiz) {
-        const beklenen = new Set(db.all('SELECT shelf FROM location WHERE depo=? AND product_id=? AND qty>0', depo, pid).map((r) => r.shelf));
-        if (s.kaynak) for (const r of db.all('SELECT DISTINCT shelf FROM count_line WHERE session_id=? AND product_id=?', s.kaynak, pid)) beklenen.add(r.shelf);
-        kalanRaf = [...beklenen].filter((r) => r && !r.startsWith(RAFSIZ_ONEK) && !ozelRafMi(r) && !bu.has(r)).length;
-      }
-      return { productId: pid, code: p ? p.code : '?', name: p ? p.name : "Vega'da bulunamayan kart", sayildi: bu.size > 0, kalanRaf };
+      const raflarKalan = kalanRaflari(pid);
+      return { productId: pid, code: p ? p.code : '?', name: p ? p.name : "Vega'da bulunamayan kart", sayildi: bu.size > 0, kalanRaf: raflarKalan.length, raflar: raflarKalan };
     }).sort((a, b) => Number(a.sayildi) - Number(b.sayildi) || String(a.code).localeCompare(String(b.code), 'tr'));
   }
   const onekler = s.scope ? s.scope.split(',') : [];
@@ -3261,6 +3271,7 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       // Rafsız sayımda sayan terminal sayısı ve hiç okutulmayan (sayılmadı) ürün sayısı.
       terminal: rafsiz ? new Set(satirlar.map((l) => l.shelf)).size : 0,
       sayilmadi: liste.filter((u) => u.sayilmadi).length,
+      eksikRaf: liste.filter((u) => u.sayilmayanRaflar.length).length,
     },
   };
 }
@@ -3281,12 +3292,13 @@ async function sayimExcel(id, { depolar: secili = [], dahilSayilmayan = false } 
   wb.creator = 'Ortaş Depo Yönetici';
   const ws = wb.addWorksheet(s.no);
   ws.addRow([`${s.no} · ${s.title} · ${s.depoAd} · ${s.kind === 'RAFSIZ' ? 'rafsız sayım' : s.kind === 'GENEL' ? 'genel sayım' : 'raf sayımı'} · ${new Date().toLocaleString('tr-TR')}`]).font = { bold: true };
-  const baslik = ws.addRow(['Stok Kodu', 'Ürün Adı', 'Sayılan Adet', ...sutunlar.map((d) => d.ad), `Fark (${s.depoAd})`]);
+  const eksikVar = ozet.toplam.eksikRaf > 0;
+  const baslik = ws.addRow(['Stok Kodu', 'Ürün Adı', 'Sayılan Adet', ...sutunlar.map((d) => d.ad), `Fark (${s.depoAd})`, ...(eksikVar ? ['SAYILMAYAN RAF (fark kesin değil)'] : [])]);
   baslik.font = { bold: true, color: { argb: 'FF8B0000' } };
   baslik.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } };
   const sirali = [...ozet.urunler].sort((a, b) => String(a.code).localeCompare(String(b.code), 'tr'));
   for (const u of sirali) {
-    ws.addRow([u.code, u.name, u.sayilan, ...sutunlar.map((d) => yuvarla(vegaStok(u.productId, d.ind))), u.fark]);
+    ws.addRow([u.code, u.name, u.sayilan, ...sutunlar.map((d) => yuvarla(vegaStok(u.productId, d.ind))), u.fark, ...(eksikVar ? [u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', ')] : [])]);
   }
   ws.columns.forEach((c, i) => { c.width = i === 0 ? 24 : i === 1 ? 40 : 16; });
   ws.views = [{ state: 'frozen', xSplit: 1, ySplit: 2 }];

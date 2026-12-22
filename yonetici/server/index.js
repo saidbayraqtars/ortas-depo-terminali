@@ -1007,8 +1007,8 @@ function yoneticiApi() {
       return csv(res, `${o.oturum.no}-raflar.csv`, ['Raf', 'Kod', 'Ad', 'Önceki', 'Sayılan', 'Fark', 'Sayan', 'Cihaz', 'Zaman'],
         o.satirlar.map((l) => [l.shelf, l.urunKod, l.urunAd, l.server_before, l.counted, l.fark, l.user, l.device, tarihSaat(l.submitted_at)]));
     }
-    csv(res, `${o.oturum.no}-urunler.csv`, ['Kod', 'Ad', 'Birim', 'Sayılan', 'Diğer raflar', 'Rafa kaldırılacak', 'Olması gereken', 'Vega stok', 'Fark'],
-      o.urunler.map((u) => [u.code, u.name, u.unit, u.sayilan, u.digerRaflar, u.bekleyen, u.hedef, u.vegaStock, u.fark]));
+    csv(res, `${o.oturum.no}-urunler.csv`, ['Kod', 'Ad', 'Birim', 'Sayılan', 'Diğer raflar', 'Rafa kaldırılacak', 'Olması gereken', 'Vega stok', 'Fark', 'Sayılmayan raf (fark kesin değil)'],
+      o.urunler.map((u) => [u.code, u.name, u.unit, u.sayilan, u.digerRaflar, u.bekleyen, u.hedef, u.vegaStock, u.fark, u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', ')]));
   }));
   // Excel: stok kodu, sayılan, seçilen depoların Vega stoku (depolar=1,108,110; boş = kullanılan bütün depolar).
   r.get('/sayim/:id/xlsx', sar(async (req, res) => {

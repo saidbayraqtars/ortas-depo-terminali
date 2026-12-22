@@ -209,3 +209,23 @@ test('rafsız yeniden sayımda ürün durumu: raf sayısı yok', () => {
   const o = depo.sayimOzet(r.id);
   assert.deepStrictEqual(o.urunDurum.map((d) => [d.productId, d.sayildi, d.kalanRaf]), [['102', false, 0], ['101', true, 0]]);
 });
+
+// İsmail 2026-12-22: rafı sayılmamış üründe fark 0 görünüyordu; program sayılmayan raftaki kaydı var sayıyor, bunu söylemeli.
+test('sayılmayan raf adıyla bildirilir; raf sayılınca uyarı kalkar ve eksik ortaya çıkar', () => {
+  koy('104', 'A-02', 1);
+  koy('104', 'A-03', 1);
+  oturum('E1', 'RAF', 'OPEN', 'A-02,A-03');
+  db.run("INSERT INTO count_product(session_id, product_id) VALUES('E1','104')");
+  assert.ok(gonder('COUNT_SUBMIT', { sessionId: 'E1', no: 'SAY-E1', depot: 1, shelves: ['A-02'], lines: [{ shelf: 'A-02', productId: '104', system: 1, counted: 1 }] })[0].ok);
+  let o = depo.sayimOzet('E1');
+  assert.deepStrictEqual(o.urunler[0].sayilmayanRaflar, [{ shelf: 'A-03', qty: 1 }]);
+  assert.strictEqual(o.toplam.eksikRaf, 1);
+  assert.deepStrictEqual(o.urunDurum[0].raflar, [{ shelf: 'A-03', qty: 1 }]);
+  const once = o.urunler[0].fark;
+  assert.ok(gonder('COUNT_SUBMIT', { sessionId: 'E1', no: 'SAY-E1', depot: 1, shelves: ['A-03'], lines: [] })[0].ok);
+  o = depo.sayimOzet('E1');
+  assert.deepStrictEqual(o.urunler[0].sayilmayanRaflar, []);
+  assert.strictEqual(o.toplam.eksikRaf, 0);
+  assert.strictEqual(o.urunler[0].hedef, 1);
+  assert.ok(o.urunler[0].fark <= once);
+});
