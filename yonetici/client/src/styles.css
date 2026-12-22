@@ -354,6 +354,11 @@ hr.sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 0; }
 @media (max-width: 1000px) { .bolme { grid-template-columns: 1fr; } }
 .bolme-kaydir { max-height: calc(100vh - 330px); overflow-y: auto; }
 .kirp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Ürünler: depo / aktif / sayım şeridi; sayılmış ürün yarı görünür. */
+.ek-bar { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding: 10px 16px; margin-top: 12px; }
+.ek-bar .grow { flex: 1; }
+.liste-oge.sayildi > * { opacity: .45; }
+.ek-bar + .bolme .bolme-kaydir { max-height: max(260px, calc(100vh - 400px)); }
 .durum-nokta { font-size: 12px; white-space: nowrap; flex: none; }
 .durum-nokta.ok { color: var(--muted); }
 .durum-nokta.ok::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }

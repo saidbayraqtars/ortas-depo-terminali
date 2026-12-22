@@ -13,12 +13,22 @@ function useGecikmeli(deger, ms = 300) {
 
 const FILTRE = [
   ['hepsi', 'Stoklu / rafta'],
+  ['sayilmamis', 'Sayılmamış ürünler'],
+  ['sayilmis', 'Sayılmış ürünler'],
   ['rafta', 'Rafta'],
   ['yerlesmemis', 'Yerleşmemiş'],
   ['bekleyen', 'Rafa kaldırılacak'],
   ['fazla', 'Raf fazlası'],
   ['adressiz', 'Raf adresi yok'],
 ];
+
+const kisaTarih = (ts) => new Date(ts).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+
+function SayimRozeti({ s }) {
+  if (!s) return <Rozet tur="b-warn">Sayılmadı</Rozet>;
+  if (s.durum === 'eksik') return <Rozet tur="b-warn">Eksik sayıldı{s.raflar.length ? ` · kalan raf ${s.raflar.slice(0, 3).join(', ')}` : ''}</Rozet>;
+  return <Rozet tur="b-ok">✓ Sayıldı {kisaTarih(s.tarih)}</Rozet>;
+}
 
 const ZIMMET = { VEGA: ['Vega kartı', 'b-info'], IMPORT: ['Excel', 'b-mute'], ADMIN: ['Elle', 'b-mute'], TERMINAL: ['Terminal', 'b-info'] };
 
@@ -29,10 +39,13 @@ const ZIMMET = { VEGA: ['Vega kartı', 'b-info'], IMPORT: ['Excel', 'b-mute'], A
 export default function Urunler({ secili = '' }) {
   const [q, setQ] = useState('');
   const [filtre, setFiltre] = useState('hepsi');
+  const [aktif, setAktif] = useState(true);
+  const [emir, setEmir] = useState(null);
   const ara = useGecikmeli(q);
-  const { qs, depo, ad } = useDepo();
-  const yol = `/urunler?filtre=${filtre}&q=${encodeURIComponent(ara)}${qs}`;
-  const { veri, hata, yukleniyor } = useVeri(yol, [yol], { enAz: 20000 });
+  const { qs, depo, setDepo, depolar, cok, ad } = useDepo();
+  const sorgu = `filtre=${filtre}&q=${encodeURIComponent(ara)}${aktif ? '&aktif=1' : ''}${qs}`;
+  const yol = `/urunler?${sorgu}`;
+  const { veri, hata, yukleniyor, yukle } = useVeri(yol, [yol], { enAz: 20000 });
   const { toast } = useApp();
   const [isaretli, setIsaretli] = useState(() => new Set());
   const [etiket, setEtiket] = useState(false);
@@ -45,14 +58,41 @@ export default function Urunler({ secili = '' }) {
   const [tani, setTani] = useState(false);
   const gorunen = veri?.liste || [];
   const aktifId = secili || (gorunen[0] ? String(gorunen[0].id) : '');
+  // İş emri: işaretli ürün varsa onların, yoksa listedekilerin sayılmamışları (bir emre en çok 300). Sayım tek depoya açılır.
+  const emirDepo = depo || (!cok && depolar[0] ? String(depolar[0].ind) : '');
+  const isaretliGorunen = gorunen.filter((u) => isaretli.has(u.id));
+  const hedef = (isaretliGorunen.length ? isaretliGorunen : gorunen).filter((u) => u.sayim?.durum !== 'sayildi' && !u.isEmri).slice(0, 300);
   return (
     <>
       <SayfaBaslik baslik="Ürünler" alt={`Ad, kod ya da barkod${depo ? ` · ${ad(depo)} deposu` : ''}`}>
         <Btn icon="search" kisayol="T" onClick={() => setTani(true)}>Neden terminalde yok?</Btn>
         <Btn icon="barcode" kisayol="E" disabled={!isaretli.size} onClick={() => setEtiket(true)}>Etiket bas{isaretli.size ? ` (${isaretli.size})` : ''}</Btn>
-        <Btn icon="export" kisayol="X" onClick={() => indir(`/urunler.csv?filtre=${filtre}&q=${encodeURIComponent(ara)}${qs}`, 'urunler.csv').catch((e) => toast(e.message, true))}>Excel</Btn>
+        <Btn icon="export" kisayol="X" onClick={() => indir(`/urunler.csv?${sorgu}`, 'urunler.csv').catch((e) => toast(e.message, true))}>Excel</Btn>
       </SayfaBaslik>
       <Ara buyuk deger={q} degis={setQ} yer="Kod, ad ya da barkod yazın" otomatik />
+      <div className="card ek-bar">
+        <label className="check"><input type="checkbox" checked={aktif} onChange={(e) => setAktif(e.target.checked)} /><b>Yalnız aktif ürünler</b></label>
+        {cok && (
+          <label className="row" style={{ gap: 8 }}>
+            <b>Depo</b>
+            <select className="inp" value={depo} onChange={(e) => setDepo(e.target.value)} style={{ width: 'auto' }}>
+              <option value="">Tüm depolar</option>
+              {depolar.map((d) => <option key={d.ind} value={d.ind}>{d.ad}</option>)}
+            </select>
+          </label>
+        )}
+        {veri?.sayac && (
+          <span className="row" style={{ gap: 6 }}>
+            <Rozet tur="b-warn">Sayılmamış {miktar(veri.sayac.sayilmamis)}</Rozet>
+            <Rozet tur="b-ok">Sayılmış {miktar(veri.sayac.sayilmis)}</Rozet>
+          </span>
+        )}
+        <div className="grow" />
+        {!emirDepo && <span className="muted small">İş emri için depo seçin</span>}
+        <Btn kind="primary" icon="count" disabled={!emirDepo || !hedef.length} onClick={() => setEmir({ urunler: hedef, depo: emirDepo })}>
+          {isaretliGorunen.length ? 'Seçili sayılmamışlara' : 'Sayılmamışlara'} sayım iş emri ver{hedef.length ? ` (${hedef.length})` : ''}
+        </Btn>
+      </div>
       <div className="bolme" style={{ marginTop: 14 }}>
         <div className="card bolme-liste">
           <div className="toolbar">
@@ -65,10 +105,10 @@ export default function Urunler({ secili = '' }) {
           <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={veri && veri.liste.length === 0 && 'Eşleşen ürün yok.'}>
             <div className="bolme-kaydir">
               {gorunen.map((u) => (
-                <a key={u.id} href={`#/urun/${encodeURIComponent(u.id)}`} className={`liste-oge ${String(u.id) === aktifId ? 'on' : ''}`}>
+                <a key={u.id} href={`#/urun/${encodeURIComponent(u.id)}`} className={`liste-oge ${u.sayim?.durum === 'sayildi' ? 'sayildi' : ''} ${String(u.id) === aktifId ? 'on' : ''}`}>
                   <div className="u">
                     <span className="row" style={{ gap: 8, minWidth: 0 }}>
-                      <input type="checkbox" checked={isaretli.has(u.id)} onClick={(e) => e.stopPropagation()} onChange={() => isaretle(u.id)} aria-label="Etiket için seç" />
+                      <input type="checkbox" checked={isaretli.has(u.id)} onClick={(e) => e.stopPropagation()} onChange={() => isaretle(u.id)} aria-label="Etiket ya da sayım için seç" />
                       <b className="kirp">{u.name}</b>
                     </span>
                     {u.terminalde ? <span className="durum-nokta ok">Terminalde</span> : <span className="durum-nokta yok">Terminalde yok</span>}
@@ -78,6 +118,10 @@ export default function Urunler({ secili = '' }) {
                     {` · Vega ${miktar(u.vegaStock)} · rafta ${miktar(u.raf)}`}
                     {u.bekleyen ? ` · bekleyen ${miktar(u.bekleyen)}` : ''}
                     {u.fark ? <span className={u.fark > 0 ? 'neg' : 'pos'}>{` · yerleşmemiş ${miktar(u.fark, true)}`}</span> : null}
+                  </div>
+                  <div className="rozet row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <SayimRozeti s={u.sayim} />
+                    {u.isEmri && <Rozet tur="b-info">İş emrinde</Rozet>}
                   </div>
                 </a>
               ))}
@@ -99,7 +143,59 @@ export default function Urunler({ secili = '' }) {
       </div>
       {etiket && <EtiketPenceresi tur="urun" urunler={[...isaretli]} kapat={() => setEtiket(false)} />}
       {tani && <StokTani kapat={() => setTani(false)} />}
+      {emir && (
+        <SayimEmriPenceresi
+          urunler={emir.urunler}
+          depo={emir.depo}
+          depoAd={ad(emir.depo)}
+          toplam={isaretliGorunen.length ? 0 : veri?.sayac?.sayilmamis || 0}
+          kapat={() => setEmir(null)}
+          tamam={() => { setEmir(null); setIsaretli(new Set()); yukle(); }}
+        />
+      )}
     </>
+  );
+}
+
+/** Sayılmamış ürünleri deponun terminallerine sayım iş emri olarak verir. */
+function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
+  const { toast } = useApp();
+  const rafli = urunler.filter((u) => u.rafSayisi > 0).length;
+  const [rafsiz, setRafsiz] = useState(rafli === 0);
+  const [baslik, setBaslik] = useState(`${depoAd} sayılmamış ürünler`);
+  const [kor, setKor] = useState(true);
+  const [mesgul, setMesgul] = useState(false);
+  const girecek = rafsiz ? urunler.length : rafli;
+  const ver = async () => {
+    setMesgul(true);
+    try {
+      const r = await api('/sayim-emri', { method: 'POST', body: { depo, urunler: urunler.map((u) => u.id), rafsiz, title: baslik, blind: kor } });
+      toast(`${r.no} terminale verildi: ${r.urun} ürün${r.atlanan.length ? `, ${r.atlanan.length} ürünün rafı yok` : ''}`);
+      tamam();
+    } catch (e) {
+      toast(e.message, true);
+      setMesgul(false);
+    }
+  };
+  return (
+    <Modal baslik={`Sayım iş emri · ${depoAd}`} kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" busy={mesgul} disabled={!girecek} onClick={ver}>Terminale ver ({girecek})</Btn></>}>
+      <div className="notice info">
+        <Icon name="info" />
+        <p><b>{urunler.length} sayılmamış ürün</b> yalnız <b>{depoAd}</b> deposunun terminallerine verilir.{urunler.length === 300 && toplam > 300 ? ` Sayılmamış ${miktar(toplam)} ürün var; bir iş emrine en çok 300 ürün girer.` : ''}</p>
+      </div>
+      <div style={{ maxHeight: 160, overflowY: 'auto' }}>
+        {urunler.map((u) => <div key={u.id} style={{ padding: '3px 0' }}><span className="mono small">{u.code}</span> {u.name}{u.rafSayisi ? '' : <span className="muted small"> · rafı yok</span>}</div>)}
+      </div>
+      <Alan etiket="Sayım türü">
+        <select className="inp" value={rafsiz ? 'rafsiz' : 'rafli'} onChange={(e) => setRafsiz(e.target.value === 'rafsiz')}>
+          <option value="rafli" disabled={!rafli}>Raflı: raf okutularak ({rafli} ürünün rafı var)</option>
+          <option value="rafsiz">Rafsız: yalnız ürün okutulur ({urunler.length} ürün)</option>
+        </select>
+      </Alan>
+      {!rafsiz && rafli < urunler.length && <div className="notice warn"><Icon name="warning" /><p>{urunler.length - rafli} ürünün rafı yok; raflı sayıma girmez.</p></div>}
+      <Alan etiket="Başlık"><input className="inp" value={baslik} onChange={(e) => setBaslik(e.target.value)} /></Alan>
+      <label className="check"><input type="checkbox" checked={kor} onChange={(e) => setKor(e.target.checked)} /><span><b>Kör sayım</b></span></label>
+    </Modal>
   );
 }
 
@@ -319,7 +415,9 @@ function Zimmetle({ urun, kapat, tamam }) {
 }
 
 export function UrunDetay({ id }) {
-  const { veri: d, hata, yukleniyor, yukle } = useVeri(`/urun/${encodeURIComponent(id)}`);
+  const { depo: secDepo, ad: depoAdi } = useDepo();
+  const yol = `/urun/${encodeURIComponent(id)}${secDepo ? `?depo=${secDepo}` : ''}`;
+  const { veri: d, hata, yukleniyor, yukle } = useVeri(yol, [yol]);
   const { toast } = useApp();
   const [sor, onayPenceresi] = useOnay();
   const [duzelt, setDuzelt] = useState(null);
@@ -356,6 +454,13 @@ export function UrunDetay({ id }) {
             <Btn icon="plus" onClick={() => setDuzelt({})}>Rafa ekle / düzelt</Btn>
           </SayfaBaslik>
           <TerminalDurumu t={d.terminal} />
+          <div className={`notice ${d.sayim?.durum === 'sayildi' ? 'ok' : 'warn'}`} style={{ marginBottom: 12 }}>
+            <Icon name={d.sayim?.durum === 'sayildi' ? 'check' : 'warning'} />
+            <p><b>
+              {secDepo ? depoAdi(secDepo) : 'Bütün depolar'}:{' '}
+              {!d.sayim ? 'henüz sayılmadı' : d.sayim.durum === 'eksik' ? `eksik sayıldı${d.sayim.raflar.length ? `, sayılmayan raf ${d.sayim.raflar.join(', ')}` : ''}` : `${kisaTarih(d.sayim.tarih)} tarihinde sayıldı`}
+            </b></p>
+          </div>
           <div className="grid g4" style={{ marginBottom: 14 }}>
             <div className="card stat"><span className="k">Vega stok</span><span className="v">{miktar(d.vegaStock)}</span></div>
             <div className="card stat"><span className="k">Raflarda</span><span className="v">{miktar(d.raf)}</span><span className="s">{d.konumlar.length} raf</span></div>

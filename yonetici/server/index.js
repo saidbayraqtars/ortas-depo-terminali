@@ -627,12 +627,18 @@ function yoneticiApi() {
   r.get('/vega/fis-varsayilan', sar(async () => veriKaynagi.fisVarsayilanlari(config.load())));
 
   // Ürünler
-  r.get('/urunler', sar((req) => depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', depo: depo.depoSuzgec(req.query.depo), limit: Math.min(2000, Number(req.query.limit) || 300) })));
+  r.get('/urunler', sar((req) => depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', aktif: req.query.aktif === '1', depo: depo.depoSuzgec(req.query.depo), limit: Math.min(2000, Number(req.query.limit) || 300) })));
   r.get('/urunler.csv', sar((req, res) => {
-    const { liste } = depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', depo: depo.depoSuzgec(req.query.depo), limit: 1e9 });
-    csv(res, 'urunler.csv', ['Kod', 'Ad', 'Birim', 'Vega stok', 'Rafta', 'Raf sayısı', 'Rafa kaldırılacak', 'Yerleşmemiş'], liste.map((u) => [u.code, u.name, u.unit, u.vegaStock, u.raf, u.rafSayisi, u.bekleyen, u.fark]));
+    const { liste } = depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', aktif: req.query.aktif === '1', depo: depo.depoSuzgec(req.query.depo), limit: 1e9 });
+    const sayim = (u) => (!u.sayim ? 'Sayılmadı' : u.sayim.durum === 'eksik' ? 'Eksik sayıldı' : 'Sayıldı');
+    csv(res, 'urunler.csv', ['Kod', 'Ad', 'Birim', 'Vega stok', 'Rafta', 'Raf sayısı', 'Rafa kaldırılacak', 'Yerleşmemiş', 'Sayım', 'Son sayım'], liste.map((u) => [u.code, u.name, u.unit, u.vegaStock, u.raf, u.rafSayisi, u.bekleyen, u.fark, sayim(u), u.sayim?.tarih ? new Date(u.sayim.tarih).toLocaleDateString('tr-TR') : '']));
   }));
-  r.get('/urun/:id', sar((req) => depo.urunDetay(req.params.id)));
+  r.get('/urun/:id', sar((req) => depo.urunDetay(req.params.id, depo.depoSuzgec(req.query.depo))));
+  // Ürünler ekranından sayım iş emri: seçilen (sayılmamış) ürünler deponun terminallerine ürün bazlı sayım olarak verilir.
+  r.post('/sayim-emri', sar((req) => {
+    const b = req.body || {};
+    return depo.urunSayimiAc(depo.depoCoz(b.depo), { urunler: b.urunler, rafsiz: b.rafsiz === true, title: b.title, blind: b.blind });
+  }));
   // Tanı: kartın Vega envanteri belge belge, neden terminale gitmediğiyle (Vega'dan canlı, salt okunur).
   r.get('/tani/stok', sar(async (req) => depo.stokTani(req.query.q)));
   r.post('/konum', sar((req) => {

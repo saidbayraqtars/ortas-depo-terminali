@@ -2590,8 +2590,118 @@ function terminalDurumu(p, k = terminalKumeleri()) {
   return { terminalde, kontroller, ipucu };
 }
 
-function urunListesi({ q = '', filtre = 'hepsi', limit = 300, depo = null } = {}) {
-  if (!goruntu) return { toplam: 0, liste: [] };
+/**
+ * Ürünlerin sayım durumu (Ürünler ekranı): iptal edilmemiş herhangi bir sayımda sayılan ürün "sayıldı"; stoklu raflarından biri hiç
+ * sayılmadıysa ya da (bütün depolarda) stoku olan bir depoda sayılmadıysa "eksik"; hiç sayılmayan ürün haritada yoktur.
+ * Rafsız sayım satırı ürünün o depodaki bütün stokunu sayar. Döner: Map(pid -> { durum, tarih, raflar: [sayılmayan raf] }).
+ */
+function sayimDurumlari(depo = null, pid = null) {
+  const kos = [depo === null ? '' : ' AND s.depo=?', pid === null ? '' : ' AND l.product_id=?'].join('');
+  const arg = [depo, pid].filter((x) => x !== null);
+  const sayilan = new Map(); // pid -> Map(depo -> { raflar: Set, rafsiz, tarih })
+  for (const l of db.all(`SELECT s.depo AS depo, l.product_id AS pid, l.shelf AS shelf, l.submitted_at AS ts FROM count_line l JOIN count_session s ON s.id=l.session_id WHERE s.status<>'CANCELLED'${kos}`, ...arg)) {
+    let d = sayilan.get(l.pid);
+    if (!d) sayilan.set(l.pid, (d = new Map()));
+    let x = d.get(l.depo);
+    if (!x) d.set(l.depo, (x = { raflar: new Set(), rafsiz: false, tarih: 0 }));
+    if (l.shelf.startsWith(RAFSIZ_ONEK)) x.rafsiz = true;
+    else x.raflar.add(l.shelf);
+    x.tarih = Math.max(x.tarih, l.ts);
+  }
+  const rafKos = [depo === null ? '' : ' AND depo=?', pid === null ? '' : ' AND product_id=?'].join('');
+  const stoklu = new Map(); // pid -> Map(depo -> [raf])
+  for (const r of db.all(`SELECT depo, product_id AS pid, shelf FROM location WHERE qty>0${rafKos}`, ...arg)) {
+    if (!sayilan.has(r.pid) || ozelRafMi(r.shelf)) continue;
+    let d = stoklu.get(r.pid);
+    if (!d) stoklu.set(r.pid, (d = new Map()));
+    if (!d.has(r.depo)) d.set(r.depo, []);
+    d.get(r.depo).push(r.shelf);
+  }
+  const sonuc = new Map();
+  for (const [urunId, depolarda] of sayilan) {
+    const raflari = stoklu.get(urunId) || new Map();
+    const bakilan = new Set([...depolarda.keys(), ...raflari.keys()]);
+    if (depo === null && goruntu) for (const [d, m] of goruntu.stokDepo) if (m.get(urunId)) bakilan.add(Number(d));
+    const eksik = [];
+    let tam = true;
+    let tarih = 0;
+    for (const d of bakilan) {
+      const x = depolarda.get(d);
+      if (!x) {
+        tam = false;
+        eksik.push(...(raflari.get(d) || []));
+        continue;
+      }
+      tarih = Math.max(tarih, x.tarih);
+      if (x.rafsiz) continue;
+      const kalan = (raflari.get(d) || []).filter((r) => !x.raflar.has(r));
+      if (kalan.length) tam = false;
+      eksik.push(...kalan);
+    }
+    sonuc.set(urunId, { durum: tam ? 'sayildi' : 'eksik', tarih, raflar: eksik });
+  }
+  return sonuc;
+}
+
+/** Terminalde açık duran ürün bazlı sayımlardaki ürünler ("İş emrinde"). */
+function isEmrindekiUrunler(depo = null) {
+  return new Set(
+    db.all(`SELECT DISTINCT p.product_id AS pid FROM count_product p JOIN count_session s ON s.id=p.session_id WHERE s.status='OPEN'${depo === null ? '' : ' AND s.depo=?'}`, ...(depo === null ? [] : [depo])).map((r) => r.pid),
+  );
+}
+
+/**
+ * Ürünler ekranından sayım iş emri: seçilen ürünler ürün bazlı sayım olarak deponun terminallerine verilir.
+ * Raflı: kapsam ürünlerin stoklu raflarıdır; rafı olmayan ürün atlanır. Rafsız: raf okutulmaz, toplam Vega stokuyla karşılaştırılır.
+ */
+function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind } = {}) {
+  const hata = (m) => Object.assign(new Error(m), { status: 400 });
+  const ids = [...new Set((Array.isArray(urunler) ? urunler : []).map((x) => String(x ?? '').trim()).filter(Boolean))];
+  if (!ids.length) throw hata('Sayılacak ürün seçilmedi');
+  if (ids.length > 300) throw hata('Bir iş emrine en çok 300 ürün girer');
+  if (ids.some((pid) => !urun(pid))) throw hata("Vega'da bulunamayan ürün var; listeyi yenileyin");
+  const atlanan = [];
+  const sayilacak = [];
+  const raflar = new Set();
+  for (const pid of ids) {
+    if (!rafsiz) {
+      const r = db.all('SELECT shelf FROM location WHERE depo=? AND product_id=? AND qty>0', depoNo, pid).map((x) => x.shelf).filter((x) => !ozelRafMi(x));
+      if (!r.length) { atlanan.push(urun(pid).code); continue; }
+      r.forEach((x) => raflar.add(x));
+    }
+    sayilacak.push(pid);
+  }
+  if (!sayilacak.length) throw hata('Seçilen ürünlerin bu depoda rafı yok; rafsız sayım açın');
+  const id = 'C' + crypto.randomBytes(5).toString('hex');
+  const no = sayimNo();
+  const onekler = [...raflar].map((x) => x.toLocaleUpperCase('tr-TR')).sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }));
+  db.tx(() => {
+    db.run(
+      'INSERT INTO count_session(id, no, title, blind, kind, status, source, note, created_at, depo, scope) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      id,
+      no,
+      String(title || 'Sayılmamış ürünler').trim().slice(0, 60) || 'Sayılmamış ürünler',
+      blind === false ? 0 : 1,
+      rafsiz ? 'RAFSIZ' : 'RAF',
+      'OPEN',
+      'ADMIN',
+      '',
+      now(),
+      depoNo,
+      onekler.join(','),
+    );
+    for (const pid of sayilacak) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
+  });
+  degisti();
+  log.bilgi(`Sayım iş emri: ${no} (${sayilacak.length} ürün)`);
+  return { id, no, urun: sayilacak.length, raf: onekler.length, atlanan };
+}
+
+function urunListesi({ q = '', filtre = 'hepsi', limit = 300, depo = null, aktif = false } = {}) {
+  const sayac = { sayilmis: 0, sayilmamis: 0 };
+  if (!goruntu) return { toplam: 0, liste: [], sayac };
+  const sayim = sayimDurumlari(depo);
+  const emirde = isEmrindekiUrunler(depo);
   const raf = rafToplamlari(depo);
   const bek = bekleyenKabul(depo);
   // Yalnız "raf adresi yok" süzgecinde gerekir (190 bin adres her aramada okunmasın).
@@ -2606,11 +2716,23 @@ function urunListesi({ q = '', filtre = 'hepsi', limit = 300, depo = null } = {}
   const out = [];
   let toplam = 0;
   for (const p of goruntu.products) {
+    if (aktif && p.pasif) continue;
     const vs = vegaStok(p.id, depo);
     const r = raf.get(p.id);
     const rq = r ? r.q : 0;
     const b = bek.get(p.id) || 0;
     const fark = yuvarla(vs - rq - b);
+    let skor = 0;
+    if (ara) {
+      skor = (bc[p.id] || []).includes(ara) ? 100 : fuzzy.puan(qt, compact, arama(p));
+      if (!skor) continue;
+    }
+    // Sayılmış/sayılmamış sayaçları süzgeçten bağımsız: stoklu, rafta, bekleyen ya da sayılmış ürünler (ararken bulunanların hepsi).
+    const s = sayim.get(p.id) || null;
+    const sayildi = s?.durum === 'sayildi';
+    const kumede = Boolean(ara || vs || r || b || s);
+    if (kumede) sayac[sayildi ? 'sayilmis' : 'sayilmamis']++;
+    if ((filtre === 'sayilmis' && !(kumede && sayildi)) || (filtre === 'sayilmamis' && !(kumede && !sayildi))) continue;
     if (filtre === 'rafta' && !r) continue;
     if (filtre === 'yerlesmemis' && !(fark > EPS)) continue;
     if (filtre === 'fazla' && !(fark < -EPS)) continue;
@@ -2618,24 +2740,22 @@ function urunListesi({ q = '', filtre = 'hepsi', limit = 300, depo = null } = {}
     if (filtre === 'adressiz' && !(vs > EPS && !r && !zimmetli.has(p.id))) continue;
     // Ararken stoksuz kartlar da bulunur (isimle aranan ürün henüz depoda olmayabilir).
     if (filtre === 'hepsi' && !ara && !vs && !r && !b) continue;
-    let skor = 0;
-    if (ara) {
-      skor = (bc[p.id] || []).includes(ara) ? 100 : fuzzy.puan(qt, compact, arama(p));
-      if (!skor) continue;
-    }
     toplam++;
-    out.push({ p, vs, rq, n: r ? r.n : 0, b, fark, skor });
+    const isEmri = emirde.has(p.id);
+    // Sayılmayan üstte; iş emrine verilmiş olan onların altında, sayılan en altta.
+    out.push({ p, vs, rq, n: r ? r.n : 0, b, fark, skor, s, isEmri, sira: sayildi ? 2 : isEmri ? 1 : 0 });
   }
   // Ad sırası kartlar değişmedikçe aynıdır: 60 bin satır her seferinde Türkçe karşılaştırmayla sıralanmaz.
   const sira = adSirasi();
-  out.sort((a, b) => b.skor - a.skor || sira.get(a.p.id) - sira.get(b.p.id));
+  out.sort((a, b) => b.skor - a.skor || a.sira - b.sira || sira.get(a.p.id) - sira.get(b.p.id));
   return {
     toplam,
-    liste: out.slice(0, limit).map((x) => ({ ...x.p, vegaStock: x.vs, raf: x.rq, rafSayisi: x.n, bekleyen: yuvarla(x.b), fark: x.fark, skor: x.skor, terminalde: terminalDurumu(x.p).terminalde })),
+    liste: out.slice(0, limit).map((x) => ({ ...x.p, vegaStock: x.vs, raf: x.rq, rafSayisi: x.n, bekleyen: yuvarla(x.b), fark: x.fark, skor: x.skor, terminalde: terminalDurumu(x.p).terminalde, sayim: x.s, isEmri: x.isEmri })),
+    sayac,
   };
 }
 
-function urunDetay(id) {
+function urunDetay(id, depo = null) {
   const p = urun(id);
   const pid = String(id);
   const konumlar = db
@@ -2680,6 +2800,7 @@ function urunDetay(id) {
       .all('SELECT depo, shelf, source FROM product_home WHERE product_id=? ORDER BY depo, shelf', pid)
       .map((h) => ({ ...h, depoAd: depoAdi(h.depo), qty: yuvarla(miktar(h.depo, pid, h.shelf)) })),
     rafAdresi: p && p.raf ? p.raf : '',
+    sayim: sayimDurumlari(depo, pid).get(pid) || null,
     konumlar,
     hareketler,
     kabul,
@@ -3611,6 +3732,7 @@ module.exports = {
   terminalKolayliklari,
   urunListesi,
   urunDetay,
+  urunSayimiAc,
   stokTani,
   raflar,
   raflarJson,
