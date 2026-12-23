@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'unsafe-inline'">
+<title>ARC Depo güncelleme</title>
+<link rel="stylesheet" href="../kurulum/ui/ortak.css">
+<style>
+body { display: flex; flex-direction: column; height: 100vh; }
+.bas { -webkit-app-region: drag; display: flex; gap: 14px; align-items: flex-start; padding: 26px 28px 0; }
+.bas button, .pdugmeler { -webkit-app-region: no-drag; }
+/* ARC Depo işareti (marka B); iş sürerken mercan nokta kolinin çevresini dolaşır. */
+.bas .isaret { width: 46px; height: 46px; color: var(--accent); }
+h1 { font-family: var(--font-display); font-size: 20px; font-weight: 650; letter-spacing: -.015em; line-height: 1.25; padding-right: 70px; }
+.hap { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.govde { flex: 1; min-height: 0; padding: 20px 28px 0; display: flex; flex-direction: column; }
+.etiket { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 8px; }
+.etiket svg { color: var(--spark); font-size: 16px; }
+.notlar { flex: 0 1 auto; min-height: 0; overflow: auto; list-style: none; display: grid; align-content: start; gap: 8px; padding: 14px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.notlar li { position: relative; padding-left: 16px; font-size: 13.5px; color: var(--ink); line-height: 1.45; }
+.notlar li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.notlar::-webkit-scrollbar { width: 8px; } .notlar::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 8px; }
+.aciklama { color: var(--ink-2); font-size: 13.5px; }
+.ilerleme { margin-top: 18px; }
+.ilerleme .bilgi { margin-top: 10px; display: flex; justify-content: space-between; font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.belirsiz > b { width: 35% !important; animation: kay 1.3s ease-in-out infinite; }
+@keyframes kay { from { left: -35%; } to { left: 100%; } }
+.alt { padding: 16px 28px 22px; display: flex; align-items: center; gap: 10px; }
+.alt .not { flex: 1; font-size: 12px; color: var(--ink-3); }
+.btn { height: 40px; font-size: 14px; }
+.buyuk-ik { width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center; font-size: 24px; flex-shrink: 0; }
+.buyuk-ik.tamam { background: var(--pos-soft); color: var(--pos); }
+.buyuk-ik.hata { background: var(--neg-soft); color: var(--neg); }
+</style>
+</head>
+<body>
+<div class="pdugmeler">
+  <button class="pdugme" id="kucult" title="Simge durumuna küçült" aria-label="Küçült"></button>
+  <button class="pdugme kapat" id="kapat" title="Kapat" aria-label="Kapat"></button>
+</div>
+<header class="bas">
+  <span id="simge"></span>
+  <div>
+    <h1 id="baslik">Yeni sürüm hazır</h1>
+    <span class="hap" id="hap" hidden></span>
+  </div>
+</header>
+<section class="govde">
+  <div id="yenilikler" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <div class="etiket"><span id="ik-yeni"></span>Yenilikler</div>
+    <ul class="notlar" id="notlar"></ul>
+  </div>
+  <p class="aciklama" id="aciklama" hidden></p>
+  <div class="ilerleme" id="ilerleme" hidden>
+    <div class="cubuk" id="cubuk"><b id="dolu"></b></div>
+    <div class="bilgi"><span id="boyut"></span><span id="hiz"></span></div>
+  </div>
+</section>
+<footer class="alt">
+  <span class="not" id="altnot"></span>
+  <button class="btn btn-ikincil" id="sonra">Sonra</button>
+  <button class="btn btn-birincil" id="simdi">Şimdi güncelle</button>
+</footer>
+<script>
+let IK = {};
+const ik = (n) => '<svg class="ik" viewBox="0 0 24 24" fill="none" aria-hidden="true">' + (IK[n] || '') + '</svg>';
+const $ = (id) => document.getElementById(id);
+const komut = (k) => window.guncelleme.komut(k);
+const mb = (b) => (b / 1048576).toLocaleString('tr-TR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' MB';
+let asama = '';
+const isaret = (calisiyor) => '<span class="isaret' + (calisiyor ? ' calisiyor' : '') + '" role="img" aria-label="ARC Depo"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 14 L81 32 L81 68 L50 86 L19 68 L19 32 Z" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/><path d="M19 32 L50 50 L81 32 M50 50 L50 86" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><circle class="nokta" r="8.5"/></svg></span>';
+
+function ikonlar() {
+  $('kucult').innerHTML = ik('Minus');
+  $('kapat').innerHTML = ik('X');
+  $('ik-yeni').innerHTML = ik('Sparkles');
+}
+
+function ciz(d) {
+  if (d.ikonlar) { IK = d.ikonlar; ikonlar(); }
+  asama = d.asama;
+  const hap = d.surum ? (d.asama === 'guncellendi' && d.onceki ? d.onceki + '  →  ' + d.surum : (d.mevcut && d.mevcut !== d.surum ? d.mevcut + '  →  ' + d.surum : d.surum)) : '';
+  $('hap').hidden = !hap; $('hap').textContent = hap;
+  const notlar = Array.isArray(d.notlar) ? d.notlar : [];
+  $('notlar').innerHTML = '';
+  for (const n of notlar) { const li = document.createElement('li'); li.textContent = n; $('notlar').appendChild(li); }
+  const goster = (o) => {
+    $('yenilikler').hidden = !o.yenilikler || !notlar.length;
+    $('aciklama').hidden = !o.aciklama; $('aciklama').textContent = o.aciklama || '';
+    $('ilerleme').hidden = !o.ilerleme;
+    $('cubuk').classList.toggle('belirsiz', !!o.belirsiz);
+    $('sonra').hidden = !o.sonra; $('sonra').textContent = o.sonra || '';
+    $('simdi').hidden = !o.simdi; $('simdi').textContent = o.simdi || '';
+    $('altnot').textContent = o.not || '';
+    $('kapat').disabled = !!o.kilitli; $('kapat').style.opacity = o.kilitli ? .35 : 1;
+    $('simge').innerHTML = o.simge
+      ? '<span class="buyuk-ik ' + o.simge + '">' + ik(o.simge === 'tamam' ? 'CheckCircle' : 'AlertCircle') + '</span>'
+      : isaret(o.ilerleme);
+  };
+  if (d.asama === 'indiriliyor') {
+    $('baslik').textContent = 'Güncelleme indiriliyor';
+    goster({ ilerleme: true, aciklama: 'İndirme arka planda da sürer; bitince haber veririz. Terminaller çalışmaya devam eder.', sonra: 'Arka planda sürsün' });
+    $('dolu').style.width = Math.max(2, Math.min(100, d.yuzde || 0)) + '%';
+    $('boyut').textContent = d.toplam ? mb(d.aktarilan || 0) + ' / ' + mb(d.toplam) : 'Bağlanıyor';
+    $('hiz').textContent = d.hiz ? mb(d.hiz) + '/sn' : '';
+  } else if (d.asama === 'hazir') {
+    $('baslik').textContent = 'Yeni sürüm hazır';
+    goster({ yenilikler: true, aciklama: notlar.length ? '' : 'Bu sürümde hata düzeltmeleri ve iyileştirmeler var. Kurulum bir dakikadan kısa sürer; o sırada terminaller bekler.', sonra: 'Sonra', simdi: 'Şimdi güncelle', not: 'Sonra derseniz program kapanırken kurulur.' });
+  } else if (d.asama === 'kuruluyor') {
+    $('baslik').textContent = 'Güncelleniyor';
+    goster({ ilerleme: true, belirsiz: true, aciklama: 'Program kapanacak ve yeni sürümle birazdan kendiliğinden açılacak. Verileriniz korunur. Windows izin sorarsa "Evet"i seçin.', kilitli: true });
+    $('boyut').textContent = ''; $('hiz').textContent = '';
+  } else if (d.asama === 'guncellendi') {
+    $('baslik').textContent = (d.surum || '') + ' sürümüne güncellendi';
+    goster({ yenilikler: true, simge: 'tamam', aciklama: notlar.length ? '' : 'Güncelleme tamamlandı. Kaldığınız yerden devam edebilirsiniz.', simdi: 'Tamam' });
+  } else if (d.asama === 'hata') {
+    $('baslik').textContent = 'Güncelleme tamamlanamadı';
+    goster({ simge: 'hata', aciklama: d.mesaj || '', simdi: 'Kapat' });
+  }
+}
+
+window.guncelleme.onDurum(ciz);
+$('simdi').onclick = () => komut(asama === 'hazir' ? 'simdi' : 'tamam');
+$('sonra').onclick = () => komut('sonra');
+$('kapat').onclick = () => komut('kapat');
+$('kucult').onclick = () => komut('kucult');
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') komut('kapat'); });
+komut('hazir');
+</script>
+</body>
+</html>

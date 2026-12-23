@@ -12,8 +12,9 @@
     "desktop": "vite build && node scripts/electron-calistir.js",
     "test": "node --test",
     "apk": "node scripts/apk-hazirla.js",
-    "dist": "node scripts/apk-hazirla.js && vite build && electron-builder --win --x64",
-    "release": "node scripts/apk-hazirla.js && vite build && electron-builder --win --x64 --publish always"
+    "kurulum:derle": "cargo build --release --manifest-path kurulum/Cargo.toml",
+    "dist": "node scripts/apk-hazirla.js && npm run kurulum:derle && vite build && electron-builder --win --x64 && node scripts/kurulum-paketle.js",
+    "release": "node scripts/apk-hazirla.js && npm run kurulum:derle && vite build && electron-builder --win --x64 --publish always && node scripts/kurulum-paketle.js"
   },
   "build": {
     "appId": "tr.arcteknik.depo.yonetici",
@@ -27,12 +28,18 @@
       "package.json",
       "electron/**",
       "server/**",
-      "client/dist/**"
+      "client/dist/**",
+      "kurulum/ui/ortak.css",
+      "kurulum/ui/ikonlar.json"
     ],
     "extraResources": [
       {
         "from": "apk",
         "to": "apk"
+      },
+      {
+        "from": "kurulum/target/release/ArcDepoKurulum.exe",
+        "to": "kurulum/ArcDepoKurulum.exe"
       }
     ],
     "win": {

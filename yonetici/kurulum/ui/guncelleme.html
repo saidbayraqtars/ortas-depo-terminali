@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>ARC Depo güncelleniyor</title>
+<style>
+/*ORTAK_CSS*/
+body { background: #0a1b26; color: var(--panel-ink); }
+.kabuk { height: 100vh; background: var(--panel); position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 28px 40px; }
+.kabuk::after { content: ""; position: absolute; right: -110px; bottom: -110px; width: 260px; height: 260px; border-radius: 50%; border: 1px solid rgb(238 242 241 / .08); box-shadow: 0 0 0 40px rgb(238 242 241 / .025), 0 0 0 80px rgb(238 242 241 / .02); pointer-events: none; }
+.pdugme { color: rgb(238 242 241 / .6); }
+.pdugme:hover { background: rgb(238 242 241 / .1); color: #fff; }
+h1 { margin-top: 18px; font-family: var(--font-display); font-size: 21px; font-weight: 650; letter-spacing: -.015em; }
+p { margin-top: 6px; font-size: 13.5px; color: rgb(238 242 241 / .72); max-width: 330px; }
+.cubuk { width: 300px; margin-top: 26px; background: rgb(238 242 241 / .14); height: 6px; }
+.cubuk > b { background: #8fd3dc; }
+.metin { margin-top: 10px; font-size: 12.5px; color: rgb(238 242 241 / .6); font-variant-numeric: tabular-nums; }
+.btn-birincil { margin-top: 22px; background: #8fd3dc; color: #0a1b26; box-shadow: none; }
+.btn-birincil:hover { background: #a9dee5; }
+.kabuk .isaret { width: 68px; height: 68px; color: #8fd3dc; }
+</style>
+</head>
+<body>
+<div class="kabuk" data-surukle>
+  <div class="pdugmeler"><button class="pdugme kapat" id="kapat" title="Kapat" aria-label="Kapat"></button></div>
+  <span class="isaret calisiyor" id="isaret" role="img" aria-label="ARC Depo" data-surukle><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 14 L81 32 L81 68 L50 86 L19 68 L19 32 Z" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/><path d="M19 32 L50 50 L81 32 M50 50 L50 86" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><circle class="nokta" r="8.5"/></svg></span>
+  <h1 id="baslik" data-surukle>ARC Depo güncelleniyor</h1>
+  <p id="alt" data-surukle>Yeni sürüm kuruluyor. Program birazdan kendiliğinden açılacak.</p>
+  <div class="cubuk" id="cubuk"><b id="dolu"></b></div>
+  <div class="metin" id="metin">Kurulum hazırlanıyor</div>
+  <button class="btn btn-birincil" id="tamam" hidden>Kapat</button>
+</div>
+<script>
+const IK = /*IKONLAR*/{};
+const ik = (n) => '<svg class="ik" viewBox="0 0 24 24" fill="none" aria-hidden="true">' + (IK[n] || '') + '</svg>';
+const $ = (id) => document.getElementById(id);
+const gonder = (m) => window.ipc.postMessage(m);
+$('kapat').innerHTML = ik('X');
+document.addEventListener('mousedown', (e) => {
+  if (e.button === 0 && e.target.closest('[data-surukle]') && !e.target.closest('button')) gonder('surukle');
+});
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+window.durum = (d) => {
+  if (d.surum) $('alt').textContent = d.surum + ' sürümü kuruluyor. Program birazdan kendiliğinden açılacak.';
+  if (d.asama === 'kuruluyor') {
+    $('dolu').style.width = Math.max(2, Math.min(100, d.yuzde || 0)) + '%';
+    if (d.metin) $('metin').textContent = d.metin + (d.yuzde ? '  ·  %' + Math.floor(d.yuzde) : '');
+  }
+  if (d.asama === 'bitti') {
+    $('dolu').style.width = '100%';
+    $('baslik').textContent = 'Güncellendi';
+    $('metin').textContent = 'Program açılıyor';
+    $('isaret').classList.remove('calisiyor');
+  }
+  if (d.asama === 'uzun') {
+    $('baslik').textContent = 'Güncelleme beklenenden uzun sürdü';
+    $('alt').textContent = 'Program açılmadıysa masaüstündeki ya da Başlat menüsündeki Ortaş Depo Yönetici kısayolundan açın.';
+    $('cubuk').hidden = true; $('metin').hidden = true; $('tamam').hidden = false;
+    $('isaret').classList.remove('calisiyor');
+  }
+};
+$('kapat').onclick = () => gonder('kapat');
+$('tamam').onclick = () => gonder('kapat');
+gonder('hazir');
+</script>
+</body>
+</html>

@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>ARC Depo kurulum</title>
+<style>
+/*ORTAK_CSS*/
+.kabuk { display: grid; grid-template-columns: 252px minmax(0, 1fr); height: 100vh; }
+.panel { background: var(--panel); color: var(--panel-ink); padding: 30px 28px 24px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; }
+.panel::after { content: ""; position: absolute; right: -90px; bottom: -90px; width: 240px; height: 240px; border-radius: 50%; border: 1px solid rgb(238 242 241 / .08); box-shadow: 0 0 0 36px rgb(238 242 241 / .025), 0 0 0 72px rgb(238 242 241 / .02); pointer-events: none; }
+.marka { display: flex; align-items: center; gap: 12px; }
+.marka b { font-family: var(--font-display); font-size: 19px; font-weight: 800; letter-spacing: -.01em; }
+.marka b i { font-style: normal; font-weight: 500; }
+.slogan { font-family: var(--font-display); font-size: 22px; font-weight: 600; line-height: 1.25; letter-spacing: -.015em; }
+.slogan + p { margin-top: 12px; font-size: 13px; line-height: 1.5; color: rgb(238 242 241 / .72); }
+.surum { font-size: 12px; color: rgb(238 242 241 / .55); }
+
+.icerik { position: relative; padding: 52px 40px 28px; display: flex; flex-direction: column; min-width: 0; }
+.ust { position: absolute; inset: 0 0 auto 0; height: 46px; }
+h1 { font-family: var(--font-display); font-size: 24px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
+.alt { margin-top: 8px; color: var(--ink-2); font-size: 14px; max-width: 340px; }
+.hap { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 14px; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: 12.5px; font-weight: 600; }
+.eylem { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+.eylem .btn-birincil { width: 100%; }
+.satir { display: flex; align-items: center; justify-content: space-between; }
+.baglanti { color: var(--accent); font-size: 13px; font-weight: 500; padding: 6px 2px; border-radius: 6px; }
+.baglanti:hover { text-decoration: underline; text-underline-offset: 3px; }
+.not { font-size: 12.5px; color: var(--ink-3); }
+
+.secenekler { margin-top: 18px; padding: 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.etiket { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
+.klasor { display: flex; align-items: center; gap: 8px; }
+.klasor .yol { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line-strong); font-size: 13px; color: var(--ink); }
+.klasor .yol span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.klasor .yol svg { color: var(--ink-3); font-size: 16px; }
+.kucuk-btn { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); font-size: 13px; font-weight: 600; color: var(--ink); }
+.kucuk-btn:hover { background: var(--surface-3); }
+.kutu { display: flex; align-items: center; gap: 10px; font-size: 13.5px; cursor: pointer; border-radius: 6px; }
+.kutu input { appearance: none; width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--line-strong); background: var(--surface); display: grid; place-items: center; cursor: pointer; transition: background .12s, border-color .12s; }
+.kutu input:checked { background: var(--accent); border-color: var(--accent); }
+.kutu input:checked::after { content: ""; width: 5px; height: 9px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+
+.ilerleme { margin-top: 34px; }
+.ilerleme .ust-satir { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+.yuzde { font-family: var(--font-display); font-size: 34px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.yuzde small { font-size: 18px; color: var(--ink-3); margin-left: 2px; }
+.durum-metni { color: var(--ink-2); font-size: 13.5px; }
+.buyuk-ik { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; font-size: 28px; margin-bottom: 18px; }
+.buyuk-ik.tamam { background: var(--pos-soft); color: var(--pos); }
+.buyuk-ik.hata { background: var(--neg-soft); color: var(--neg); }
+.liste { list-style: none; margin-top: 22px; display: grid; gap: 10px; }
+.liste li { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--ink-2); }
+.liste li b { color: var(--ink); font-weight: 600; }
+.liste .ikon-yer { color: var(--accent); font-size: 18px; display: inline-flex; }
+.hata-metni { margin-top: 10px; color: var(--ink-2); font-size: 14px; max-width: 360px; }
+</style>
+</head>
+<body>
+<div class="kabuk">
+  <aside class="panel" data-surukle>
+    <div class="marka" data-surukle>
+      <span class="isaret" id="logo" style="width:40px;height:40px"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 14 L81 32 L81 68 L50 86 L19 68 L19 32 Z" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/><path d="M19 32 L50 50 L81 32 M50 50 L50 86" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><circle class="nokta" r="8.5"/></svg></span>
+      <b data-surukle>ARC <i>Depo</i></b>
+    </div>
+    <div data-surukle>
+      <p class="slogan" data-surukle>Her ürünün yeri belli, her sayım elinin altında.</p>
+      <p data-surukle>Mal kabul, raf, sayım ve depo transferi el terminaliyle.</p>
+    </div>
+    <p class="surum" id="surum" data-surukle></p>
+  </aside>
+
+  <main class="icerik">
+    <div class="ust" data-surukle></div>
+    <div class="pdugmeler">
+      <button class="pdugme" id="kucult" title="Simge durumuna küçült" aria-label="Küçült"></button>
+      <button class="pdugme kapat" id="kapat" title="Kapat" aria-label="Kapat"></button>
+    </div>
+
+    <!-- Giriş -->
+    <section id="giris" class="sahne" style="display:flex;flex-direction:column;flex:1" hidden>
+      <h1 id="g-baslik">Ortaş Depo Yönetici'yi kurun</h1>
+      <p class="alt" id="g-alt">Kurulum bir dakikadan kısa sürer. Windows yönetici izni isteyecek.</p>
+      <span class="hap" id="g-hap" hidden></span>
+      <ul class="liste" id="liste">
+        <li><span class="ikon-yer" data-ik="CheckCircle"></span><span><b>Yönetici programı</b> ve terminal sunucusu</span></li>
+        <li><span class="ikon-yer" data-ik="CheckCircle"></span><span><b>El terminali uygulaması</b> (program içinden yüklenir)</span></li>
+        <li><span class="ikon-yer" data-ik="CheckCircle"></span><span>Ağdaki terminaller için güvenlik duvarı izni</span></li>
+      </ul>
+      <div class="secenekler" id="secenekler" hidden>
+        <div>
+          <div class="etiket">Kurulum klasörü</div>
+          <div class="klasor">
+            <div class="yol"><span class="ikon-yer" data-ik="Folder"></span><span id="klasor"></span></div>
+            <button class="kucuk-btn" id="degistir">Değiştir</button>
+          </div>
+          <p class="not" id="klasor-not" style="margin-top:6px" hidden>Mevcut kurulumun klasörü değiştirilemez.</p>
+        </div>
+        <label class="kutu" id="masaustu-satir"><input type="checkbox" id="masaustu"> Masaüstüne kısayol koy</label>
+      </div>
+      <div class="eylem">
+        <button class="btn btn-birincil" id="kur">Kur</button>
+        <div class="satir">
+          <button class="baglanti" id="secenek-ac">Kurulum seçenekleri</button>
+          <span class="not" id="gereken"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Kuruluyor -->
+    <section id="kuruluyor" class="sahne" style="display:flex;flex-direction:column;flex:1" hidden>
+      <h1 id="k-baslik">Kuruluyor</h1>
+      <p class="alt">Bu pencereyi açık bırakın. Kurulum bitince haber vereceğiz.</p>
+      <div class="ilerleme">
+        <div class="ust-satir">
+          <span class="durum-metni" id="k-metin">Hazırlanıyor</span>
+          <span class="yuzde"><span id="k-yuzde">0</span><small>%</small></span>
+        </div>
+        <div class="cubuk"><b id="k-cubuk"></b></div>
+      </div>
+      <p class="not" style="margin-top:auto">Windows izin sorarsa "Evet"i seçin.</p>
+    </section>
+
+    <!-- Bitti -->
+    <section id="bitti" class="sahne" style="display:flex;flex-direction:column;flex:1" hidden>
+      <div class="buyuk-ik tamam ikon-yer" data-ik="CheckCircle"></div>
+      <h1 id="b-baslik">Kurulum tamamlandı</h1>
+      <p class="alt">Ortaş Depo Yönetici kullanıma hazır. Masaüstündeki ve Başlat menüsündeki kısayoldan da açabilirsiniz.</p>
+      <div class="eylem">
+        <button class="btn btn-birincil" id="ac">Programı aç</button>
+        <div class="satir"><button class="btn-ikincil" id="kapat2">Kapat</button></div>
+      </div>
+    </section>
+
+    <!-- Hata -->
+    <section id="hata" class="sahne" style="display:flex;flex-direction:column;flex:1" hidden>
+      <div class="buyuk-ik hata ikon-yer" data-ik="AlertCircle"></div>
+      <h1>Kurulum tamamlanamadı</h1>
+      <p class="hata-metni" id="h-metin" role="alert"></p>
+      <div class="eylem">
+        <button class="btn btn-birincil" id="tekrar">Yeniden dene</button>
+        <div class="satir"><button class="btn-ikincil" id="kapat3">Kapat</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+const IK = /*IKONLAR*/{};
+const ik = (n) => '<svg class="ik" viewBox="0 0 24 24" fill="none" aria-hidden="true">' + (IK[n] || '') + '</svg>';
+const $ = (id) => document.getElementById(id);
+const gonder = (m) => window.ipc.postMessage(m);
+document.querySelectorAll('.ikon-yer').forEach((e) => { e.innerHTML = ik(e.dataset.ik); });
+$('kucult').innerHTML = ik('Minus');
+$('kapat').innerHTML = ik('X');
+
+// Çerçevesiz pencere: panel ve üst şeritten sürüklenir.
+document.addEventListener('mousedown', (e) => {
+  if (e.button === 0 && e.target.closest('[data-surukle]') && !e.target.closest('button,input,label')) gonder('surukle');
+});
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+let asama = '', bilgi = {}, odak = null;
+function goster(a) {
+  if (a === asama) return;
+  asama = a;
+  for (const id of ['giris', 'kuruluyor', 'bitti', 'hata']) $(id).hidden = id !== a;
+  $('kapat').disabled = a === 'kuruluyor';
+  $('kapat').style.opacity = a === 'kuruluyor' ? .35 : 1;
+  odak = { giris: 'kur', bitti: 'ac', hata: 'tekrar' }[a] || null;
+}
+
+window.durum = (d) => {
+  if (d.urun) bilgi = d;
+  if (d.surum) $('surum').textContent = 'Sürüm ' + d.surum;
+  if (d.klasor) $('klasor').textContent = d.klasor;
+  if ('masaustu' in d) $('masaustu').checked = !!d.masaustu;
+  if (d.gerekenMb) $('gereken').textContent = 'Gereken alan: ' + d.gerekenMb + ' MB';
+  if (d.asama === 'giris') {
+    const mevcut = d.mevcutSurum;
+    if (mevcut) {
+      const ayni = mevcut === d.surum;
+      $('g-baslik').textContent = ayni ? 'Program zaten kurulu' : 'Programı güncelleyin';
+      $('g-alt').textContent = ayni
+        ? 'Aynı sürümü yeniden kurabilirsiniz. Verileriniz ve ayarlarınız korunur.'
+        : 'Yeni sürüm mevcut kurulumun üstüne kurulur. Verileriniz ve ayarlarınız korunur.';
+      $('g-hap').hidden = false;
+      $('g-hap').textContent = ayni ? 'Kurulu: ' + mevcut : mevcut + '  →  ' + d.surum;
+      $('kur').textContent = ayni ? 'Yeniden kur' : 'Güncelle';
+      $('k-baslik').textContent = ayni ? 'Kuruluyor' : 'Güncelleniyor';
+      $('b-baslik').textContent = ayni ? 'Kurulum tamamlandı' : 'Güncelleme tamamlandı';
+    }
+    $('degistir').hidden = !d.klasorDegisir;
+    $('klasor-not').hidden = !!d.klasorDegisir;
+    // Kurulu programda kısayollar olduğu gibi korunur (NSIS KeepShortcuts).
+    $('masaustu-satir').hidden = !d.klasorDegisir;
+  }
+  if (d.asama === 'kuruluyor') {
+    const y = Math.max(0, Math.min(100, d.yuzde || 0));
+    $('k-yuzde').textContent = Math.floor(y);
+    $('k-cubuk').style.width = y + '%';
+    if (d.metin) $('k-metin').textContent = d.metin;
+  }
+  if (d.asama) $('logo').classList.toggle('calisiyor', d.asama === 'kuruluyor');
+  if (d.asama === 'bitti') { $('k-yuzde').textContent = '100'; $('k-cubuk').style.width = '100%'; }
+  if (d.asama === 'hata') $('h-metin').textContent = d.mesaj || '';
+  if (d.tema) document.documentElement.dataset.tema = d.tema;
+  if (d.secenekler && $('secenekler').hidden) $('secenek-ac').click();
+  if (d.asama) goster(d.asama === 'bitti' ? (setTimeout(() => goster('bitti'), 350), asama) : d.asama);
+};
+
+$('kur').onclick = () => { $('logo').classList.add('calisiyor'); goster('kuruluyor'); $('k-cubuk').style.width = '0'; gonder('kur'); };
+$('tekrar').onclick = () => { $('logo').classList.add('calisiyor'); goster('kuruluyor'); gonder('kur'); };
+$('secenek-ac').onclick = () => {
+  const ac = $('secenekler').hidden;
+  $('secenekler').hidden = !ac;
+  $('liste').hidden = ac;
+  if (bilgi.mevcutSurum) $('g-hap').hidden = ac;
+  $('secenek-ac').textContent = ac ? 'Seçenekleri gizle' : 'Kurulum seçenekleri';
+};
+$('degistir').onclick = () => gonder('klasor-sec');
+$('masaustu').onchange = (e) => gonder(e.target.checked ? 'masaustu:1' : 'masaustu:0');
+$('ac').onclick = () => gonder('ac');
+$('kucult').onclick = () => gonder('kucult');
+for (const id of ['kapat', 'kapat2', 'kapat3']) $(id).onclick = () => gonder('kapat');
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && asama !== 'kuruluyor') gonder('kapat');
+  // Enter: sahnenin ana düğmesi (odak halkası açılışta görünmesin diye otomatik odak yok).
+  if (e.key === 'Enter' && odak && !e.target.closest('button,input')) $(odak).click();
+});
+goster('giris');
+gonder('hazir');
+</script>
+</body>
+</html>

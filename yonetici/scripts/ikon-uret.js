@@ -1,19 +1,14 @@
-// Program simgesini üretir: lacivert zemin üstünde Reicon tools/layers (depo sarısı).
+// Program simgesini üretir: koyu yuvarlak kare üstünde ARC Depo işareti B (marka/taslak/simge-B.svg).
 // Electron ile çalışır: node scripts/electron-calistir.js scripts/ikon-uret.js
 // Çıktı: electron/icon.png (256), electron/icon.ico (16-256), electron/tray.png (32)
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
-const icData = fs.readFileSync(path.join(__dirname, '..', 'client', 'src', 'iconData.js'), 'utf8');
-const ICONS = JSON.parse(icData.slice(icData.indexOf('{'), icData.lastIndexOf('}') + 1));
-const layers = ICONS.layers.replace(/currentColor/g, '#F2B705');
+const kaynak = fs.readFileSync(path.join(__dirname, '..', '..', 'marka', 'taslak', 'simge-B.svg'), 'utf8').trim();
 
 function svg(boyut) {
-  const r = Math.round(boyut * 0.22);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${boyut}" height="${boyut}" viewBox="0 0 ${boyut} ${boyut}">
-    <rect width="${boyut}" height="${boyut}" rx="${r}" fill="#1B2430"/>
-    <g transform="translate(${boyut * 0.16} ${boyut * 0.16}) scale(${(boyut * 0.68) / 24})">${layers}</g></svg>`;
+  return kaynak.replace('<svg ', `<svg width="${boyut}" height="${boyut}" `);
 }
 
 function ico(pngler) {

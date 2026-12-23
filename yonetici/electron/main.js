@@ -1,7 +1,7 @@
 // Ortaş Depo Yönetici — Electron kabuğu.
 // Sunucu (terminallerin bağlandığı) aynı süreçte, ayardaki portta (5480) ağa açık çalışır.
 // Pencere kapanınca program saat yanında (tepsi) çalışmaya devam eder; terminaller sunucusuz kalmasın.
-const { app, BrowserWindow, Tray, Menu, dialog, shell, ipcMain, Notification, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Tray, Menu, dialog, shell, ipcMain, Notification, powerSaveBlocker, nativeTheme } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -105,6 +105,7 @@ function pencereAc() {
   win.once('ready-to-show', () => {
     win.maximize();
     win.show();
+    guncellemePenceresi()?.bildir();
   });
   // Arayüz süreci çökerse (bellek, ekran kartı) ya da sayfa yüklenemezse pencere boş kalmasın: günlüğe yazılır, yeniden yüklenir.
   let yenidenDeneme = 0;
@@ -294,8 +295,33 @@ function ipcKur() {
     const { autoUpdater } = require('electron-updater');
     const r = await autoUpdater.checkForUpdates();
     const yeni = r && r.updateInfo && r.updateInfo.version;
-    return yeni && yeni !== app.getVersion() ? `Yeni sürüm ${yeni} iniyor; hazır olunca sorulacak` : `Güncel (${app.getVersion()})`;
+    if (!yeni || !require('./guncelleme-penceresi').yeniMi(yeni, app.getVersion())) return `Güncel (${app.getVersion()})`;
+    guncellemePenceresi()?.indirmeBasladi(r.updateInfo);
+    return `Yeni sürüm ${yeni}`;
   });
+}
+
+// Güncelleme penceresi (electron/guncelleme-penceresi.js). Geliştirme sürümünde güncelleme yok, pencere de yok.
+let gp = null;
+function guncellemePenceresi() {
+  if (!app.isPackaged) return null;
+  if (!gp) {
+    gp = require('./guncelleme-penceresi').olustur({
+      app,
+      BrowserWindow,
+      ipcMain,
+      nativeTheme,
+      log: { warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) },
+      dir: __dirname,
+      spawn: require('child_process').spawn,
+      // isSilent: NSIS sihirbazı görünmez; isForceRunAfter: kurulumdan sonra program açılır.
+      quitAndInstall: () => {
+        cikiyor = true;
+        require('electron-updater').autoUpdater.quitAndInstall(true, true);
+      },
+    });
+  }
+  return gp;
 }
 
 // GitHub Releases'tan otomatik güncelleme (ayrı, herkese açık sürüm deposu; token gerekmez). İndirilen sürüm çıkışta kurulur.
@@ -304,23 +330,17 @@ function guncellemeKur() {
   const { autoUpdater } = require('electron-updater');
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('update-downloaded', async (bilgi) => {
+  const pencere = guncellemePenceresi();
+  pencere.acilis();
+  autoUpdater.on('download-progress', (p) => pencere.ilerleme(p));
+  autoUpdater.on('update-downloaded', (bilgi) => {
     console.log(`[güncelleme] ${bilgi.version} indi`);
-    const { response } = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
-      type: 'info',
-      title: AD,
-      message: `Yeni sürüm ${bilgi.version} indirildi.`,
-      detail: 'Şimdi kurulsun mu? Kurulum yarım dakika sürer; o sırada terminaller bekler. "Sonra" derseniz program kapanırken kurulur.',
-      buttons: ['Şimdi kur', 'Sonra'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) {
-      cikiyor = true;
-      autoUpdater.quitAndInstall(true, true);
-    }
+    pencere.indirildi(bilgi);
   });
-  autoUpdater.on('error', (e) => console.warn('[güncelleme]', e && e.message));
+  autoUpdater.on('error', (e) => {
+    console.warn('[güncelleme]', e && e.message);
+    pencere.hata(e);
+  });
   const denetle = () => autoUpdater.checkForUpdates().catch(() => {});
   setTimeout(denetle, 30 * 1000);
   setInterval(denetle, 6 * 60 * 60 * 1000);
@@ -349,9 +369,9 @@ async function kopruBaslat() {
   powerSaveBlocker.start('prevent-app-suspension');
   ipcKur();
   tepsiKur();
+  guncellemeKur();
   // Merkez adresi henüz girilmediyse (ilk kurulum) durum ekranı hemen açılır; girilmişse gizli başlatma saygı görür.
   if (!gizliBasla || !fs.existsSync(path.join(veri, 'kopru.json'))) pencereAc();
-  guncellemeKur();
 }
 
 async function baslat() {
@@ -399,8 +419,8 @@ async function baslat() {
   powerSaveBlocker.start('prevent-app-suspension');
   ipcKur();
   tepsiKur();
-  if (!gizliBasla) pencereAc();
   guncellemeKur();
+  if (!gizliBasla) pencereAc();
 }
 
 if (!app.requestSingleInstanceLock()) {
