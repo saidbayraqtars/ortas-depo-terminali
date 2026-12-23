@@ -257,7 +257,8 @@ function uygula(c, { miktarModu = 'ayarla' } = {}) {
 }
 
 // ---- Güncellemeyle gelen liste ---------------------------------------------------------------
-// Pakete konan `ice-aktar/b2b-raf-listesi.tsv` (her satır: ürün kodu, sekme, raflar ";" ile; bkz. scripts/raf-listesi-hazirla.js)
+// Kurulum paketine konmaz (3.2.1: sürüm deposu herkese açık, liste müşteri verisi); dosya yoksa bu adım atlanır.
+// `ice-aktar/b2b-raf-listesi.tsv` (her satır: ürün kodu, sekme, raflar ";" ile; bkz. scripts/raf-listesi-hazirla.js)
 // Vega okunduktan sonra, kullanılan depolara miktarsız (ürünün asıl rafı) aktarılır. Terminal ürünün adresini yalnız çalışılan
 // depodan okur; bu yüzden aktarım depo bazlıdır ve eksik kalanı sonradan tamamlar:
 //   - Liste yeni (içerik değişti) ise bütün kullanılan depolara aktarılır.

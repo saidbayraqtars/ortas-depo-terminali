@@ -298,7 +298,7 @@ function ipcKur() {
   });
 }
 
-// GitHub Releases'tan otomatik güncelleme (public depo; token gerekmez). İndirilen sürüm çıkışta kurulur.
+// GitHub Releases'tan otomatik güncelleme (ayrı, herkese açık sürüm deposu; token gerekmez). İndirilen sürüm çıkışta kurulur.
 function guncellemeKur() {
   if (!app.isPackaged) return;
   const { autoUpdater } = require('electron-updater');

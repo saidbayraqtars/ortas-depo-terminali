@@ -1,6 +1,6 @@
 {
   "name": "ortas-depo-yonetici",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "private": true,
   "description": "Ortaş Depo Yönetici: el terminallerinin bağlandığı sunucu ve depo yönetim ekranı (Vega ERP ile).",
   "author": "ArcTeknik - Said Bayraktar",
@@ -33,10 +33,6 @@
       {
         "from": "apk",
         "to": "apk"
-      },
-      {
-        "from": "ice-aktar",
-        "to": "ice-aktar"
       }
     ],
     "win": {
@@ -70,7 +66,7 @@
       {
         "provider": "github",
         "owner": "saidbayraqtars",
-        "repo": "ortas-depo-terminali",
+        "repo": "ortas-depo-terminali-releases",
         "releaseType": "release"
       }
     ]

@@ -2,7 +2,7 @@
 
 **Vega ERP'de kabul edilen malı el terminaliyle rafa kaldırın, sayın, taşıyın; hangi ürün hangi rafta, bir okutmada görün.**
 
-[![Son sürüm](https://img.shields.io/github/v/release/saidbayraqtars/ortas-depo-terminali?label=son%20s%C3%BCr%C3%BCm&color=f2b705)](https://github.com/saidbayraqtars/ortas-depo-terminali/releases/latest)
+[![Son sürüm](https://img.shields.io/github/v/release/saidbayraqtars/ortas-depo-terminali-releases?label=son%20s%C3%BCr%C3%BCm&color=f2b705)](https://github.com/saidbayraqtars/ortas-depo-terminali-releases/releases/latest)
 ![Android 7.1+](https://img.shields.io/badge/Android-7.1%2B-3ddc84?logo=android&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-y%C3%B6netici-0078d4)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7f52ff?logo=kotlin&logoColor=white)
@@ -70,7 +70,7 @@ Terminal önce çevrimdışı düşünülmüştür: ürün ve raf listesi cihazd
 
 ## Kurulum
 
-[Son sürümden](https://github.com/saidbayraqtars/ortas-depo-terminali/releases/latest) iki dosya indirilir:
+[Son sürümden](https://github.com/saidbayraqtars/ortas-depo-terminali-releases/releases/latest) iki dosya indirilir:
 
 | Dosya | Ne için |
 |---|---|
