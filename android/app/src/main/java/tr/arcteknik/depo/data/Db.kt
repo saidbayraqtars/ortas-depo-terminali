@@ -19,7 +19,7 @@ import java.io.Reader
  * Çok depo: raf, raf stoku, Vega stoku ve asıl raf depoya bağlıdır. [depot] terminalin çalıştığı depodur
  * (transfer, sayım, sorgu); mal kabul belgesi kendi deposunu taşır ve rafa kaldırma orada olur.
  */
-class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
+class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
 
     init {
         // Eşitleme ana veriyi yazarken ekranlar (ana iş parçacığı) beklemeden son kaydedilmiş hali okusun.
@@ -76,9 +76,20 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
         db.execSQL("CREATE TABLE IF NOT EXISTS master_part(key TEXT PRIMARY KEY, hash TEXT NOT NULL)")
     }
 
+    /**
+     * Vega'da pasif olduğu için ürün olarak gelmeyen kartlar: kodu ve her barkodu bir satır. Yalnız okutulunca "tanımlı değil"
+     * yerine "kart pasif" demek için; hiçbir işlemde ürün sayılmaz.
+     */
+    private fun createPassive(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS passive_card(scan TEXT NOT NULL COLLATE NOCASE, code TEXT NOT NULL, name TEXT NOT NULL, bucket INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS ix_passive_scan ON passive_card(scan)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS ix_passive_bucket ON passive_card(bucket)")
+    }
+
     /** Sunucudan tümüyle yeniden gelen tablolar. */
     private fun createMaster(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE product(id TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, vega_stock REAL NOT NULL DEFAULT 0, bucket INTEGER NOT NULL DEFAULT 0, search TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE product(id TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, vega_stock REAL NOT NULL DEFAULT 0, bucket INTEGER NOT NULL DEFAULT 0, search TEXT NOT NULL DEFAULT '', passive INTEGER NOT NULL DEFAULT 0)")
+        createPassive(db)
         db.execSQL("CREATE INDEX ix_product_code ON product(code)")
         // Kod araması büyük/küçük harfe bakmaz (`code=? COLLATE NOCASE`); indeks aynı sıralamada olmalı, yoksa 130 bin satır taranır.
         db.execSQL("CREATE INDEX ix_product_code_nc ON product(code COLLATE NOCASE)")
@@ -182,6 +193,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
             addColumn(db, "count_session", "users", "TEXT")
             db.execSQL("DELETE FROM master_part WHERE key='head'")
         }
+        // 15: pasif kart uyarısı. Ürün kartı parçaları yeniden istensin: pasif işareti ve pasif kart listesi onların içinde gelir.
+        if (oldVersion < 15) {
+            addColumn(db, "product", "passive", "INTEGER NOT NULL DEFAULT 0")
+            createPassive(db)
+            db.execSQL("DELETE FROM master_part WHERE key GLOB 'b[0-9]*'")
+        }
     }
 
     // ---- Ana veri ------------------------------------------------------------------------
@@ -205,6 +222,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
                 db.delete(t, null, null)
             }
             db.delete("master_part", null, null)
+            // Tek parça ana veride pasif kart listesi yoktur; bir sonraki parçalı eşitlemede dolar.
+            db.delete("passive_card", null, null)
             val insProduct = db.compileStatement("INSERT OR REPLACE INTO product(id, code, name, unit, vega_stock, bucket, search) VALUES(?,?,?,?,?,?,?)")
             val insStock = db.compileStatement("INSERT OR REPLACE INTO product_stock(product_id, depot, qty) VALUES(?,?,?)")
             val insBarcode = db.compileStatement("INSERT OR REPLACE INTO barcode(code, product_id) VALUES(?,?)")
@@ -400,10 +419,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    private class PRow(val id: String, val code: String, val name: String, val unit: String, val barcodes: List<String>, val stocks: List<Pair<Int, Double>>?)
+    private class PRow(val id: String, val code: String, val name: String, val unit: String, val barcodes: List<String>, val stocks: List<Pair<Int, Double>>?, val passive: Boolean)
     private class LRow(val depot: Int, val pid: String, val shelf: String, val qty: Double)
     private class SRow(val id: String, val stocks: List<Pair<Int, Double>>)
-    private class BucketData(var products: List<PRow>? = null, var locations: List<LRow>? = null, var homes: List<LRow>? = null)
+    private class PasRow(val code: String, val name: String, val barcodes: List<String>)
+    private class BucketData(var products: List<PRow>? = null, var passives: List<PasRow>? = null, var locations: List<LRow>? = null, var homes: List<LRow>? = null)
 
     private fun JsonReader.text(): String = if (peek() == JsonToken.NULL) "".also { nextNull() } else nextString()
 
@@ -438,6 +458,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
                         var id = ""; var code = ""; var name = ""; var unit = "Adet"
                         var barcodes: MutableList<String>? = null
                         var stocks: List<Pair<Int, Double>>? = null
+                        var passive = false
                         beginObject()
                         while (hasNext()) {
                             when (nextName()) {
@@ -448,11 +469,30 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
                                 "barcodes" -> each { (barcodes ?: ArrayList<String>(2).also { barcodes = it }) += text() }
                                 // Yalnız eski (v1) sunucu: Vega stoku kovanın içinde.
                                 "stocks" -> stocks = readStocks()
+                                "passive" -> passive = nextBoolean()
                                 else -> skipValue()
                             }
                         }
                         endObject()
-                        if (id.isNotEmpty()) list += PRow(id, code, name, unit, barcodes ?: emptyList(), stocks)
+                        if (id.isNotEmpty()) list += PRow(id, code, name, unit, barcodes ?: emptyList(), stocks, passive)
+                    }
+                }
+                "passives" -> ArrayList<PasRow>(256).also { list ->
+                    d.passives = list
+                    each {
+                        var code = ""; var name = ""
+                        val barcodes = ArrayList<String>(2)
+                        beginObject()
+                        while (hasNext()) {
+                            when (nextName()) {
+                                "code" -> code = text()
+                                "name" -> name = text()
+                                "barcodes" -> each { barcodes += text() }
+                                else -> skipValue()
+                            }
+                        }
+                        endObject()
+                        list += PasRow(code, name, barcodes)
                     }
                 }
                 "locations" -> ArrayList<LRow>(1024).also { list -> d.locations = list; each { readRow()?.let { list += it } } }
@@ -567,15 +607,15 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
         val arg = arrayOf(b.toString())
         d.products?.let { list ->
             val old = HashMap<String, Array<String>>(list.size * 2)
-            db.rawQuery("SELECT id, code, name, unit FROM product WHERE bucket=?", arg).use { c ->
-                while (c.moveToNext()) old[c.getString(0)] = arrayOf(c.getString(1), c.getString(2), c.getString(3))
+            db.rawQuery("SELECT id, code, name, unit, passive FROM product WHERE bucket=?", arg).use { c ->
+                while (c.moveToNext()) old[c.getString(0)] = arrayOf(c.getString(1), c.getString(2), c.getString(3), c.getString(4))
             }
             val oldBarcodes = HashMap<String, MutableList<String>>()
             db.rawQuery("SELECT b.product_id, b.code FROM barcode b JOIN product p ON p.id=b.product_id WHERE p.bucket=?", arg).use { c ->
                 while (c.moveToNext()) oldBarcodes.getOrPut(c.getString(0)) { ArrayList(2) } += c.getString(1)
             }
-            val insProduct = db.compileStatement("INSERT OR REPLACE INTO product(id, code, name, unit, vega_stock, bucket, search) VALUES(?,?,?,?,0,?,?)")
-            val updProduct = db.compileStatement("UPDATE product SET code=?, name=?, unit=?, search=? WHERE id=?")
+            val insProduct = db.compileStatement("INSERT OR REPLACE INTO product(id, code, name, unit, vega_stock, bucket, search, passive) VALUES(?,?,?,?,0,?,?,?)")
+            val updProduct = db.compileStatement("UPDATE product SET code=?, name=?, unit=?, search=?, passive=? WHERE id=?")
             val insBarcode = db.compileStatement("INSERT OR REPLACE INTO barcode(code, product_id) VALUES(?,?)")
             val delBarcode = db.compileStatement("DELETE FROM barcode WHERE code=? AND product_id=?")
             val seen = HashSet<String>(list.size * 2)
@@ -583,11 +623,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
             for (p in list) {
                 seen += p.id
                 val o = old[p.id]
+                val pas = if (p.passive) 1 else 0
                 if (o == null) {
-                    insProduct.exec(p.id, p.code, p.name, p.unit, b, Fuzzy.searchKey(p.code, p.name))
+                    insProduct.exec(p.id, p.code, p.name, p.unit, b, Fuzzy.searchKey(p.code, p.name), pas)
                     added = true
-                } else if (o[0] != p.code || o[1] != p.name || o[2] != p.unit) {
-                    updProduct.run(p.code, p.name, p.unit, Fuzzy.searchKey(p.code, p.name), p.id)
+                } else if (o[0] != p.code || o[1] != p.name || o[2] != p.unit || o[3] != pas.toString()) {
+                    updProduct.run(p.code, p.name, p.unit, Fuzzy.searchKey(p.code, p.name), pas, p.id)
                 }
                 val ob = oldBarcodes[p.id]
                 for (code in p.barcodes) if (ob == null || code !in ob) insBarcode.exec(code, p.id)
@@ -607,6 +648,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
                 // unutulur ki (bu cevapta gelmezse) sonraki turda istensin.
                 db.delete("master_part", "key=?", arrayOf("q$b"))
             }
+        }
+        // Ürün kartları geldiyse kovanın pasif listesi de tamdır (alan yoksa o kovada pasif kart yok ya da sunucu eski).
+        if (d.products != null) {
+            db.delete("passive_card", "bucket=?", arg)
+            val ins = db.compileStatement("INSERT INTO passive_card(scan, code, name, bucket) VALUES(?,?,?,?)")
+            for (p in d.passives.orEmpty()) for (s in (p.barcodes + p.code).distinct()) if (s.isNotEmpty()) ins.exec(s, p.code, p.name, b)
         }
         d.locations?.let { list ->
             val old = HashMap<String, Double>(list.size * 2)
@@ -830,11 +877,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
 
     /** Vega stoku çalışılan depodaki (ya da verilen depodaki) miktardır. */
     private fun productCols(d: Int = depot) =
-        "p.id, p.code, p.name, p.unit, IFNULL((SELECT s.qty FROM product_stock s WHERE s.product_id=p.id AND s.depot=$d), 0), (SELECT b.code FROM barcode b WHERE b.product_id=p.id LIMIT 1)"
+        "p.id, p.code, p.name, p.unit, IFNULL((SELECT s.qty FROM product_stock s WHERE s.product_id=p.id AND s.depot=$d), 0), (SELECT b.code FROM barcode b WHERE b.product_id=p.id LIMIT 1), p.passive"
 
     private fun Cursor.product(o: Int = 0) = Product(
         id = getString(o), code = getString(o + 1), name = getString(o + 2), unit = getString(o + 3),
-        vegaStock = getDouble(o + 4), barcode = getString(o + 5),
+        vegaStock = getDouble(o + 4), barcode = getString(o + 5), passive = getInt(o + 6) == 1,
     )
 
     fun productById(id: String, d: Int = depot): Product? =
@@ -850,6 +897,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
             ?: query("SELECT ${productCols()} FROM product p WHERE p.code=? COLLATE NOCASE", s) { it.product() }.firstOrNull()
             ?: if (looseCode) findProductLoose(s) else null
     }
+
+    /** Okutulan kod Vega'da pasif, terminale ürün olarak gelmeyen bir kartınsa kodu ve adı. */
+    fun findPassive(scan: String): Pair<String, String>? =
+        query("SELECT code, name FROM passive_card WHERE scan=? LIMIT 1", scan.trim()) { it.getString(0) to it.getString(1) }.firstOrNull()
 
     /**
      * Tam eşleşme yoksa ayraçsız karşılaştırma. Barkod tablosunda ayraçsız hali indeksle denenir; ürün kodu için
@@ -1125,7 +1176,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
         val homed = query("SELECT product_id FROM home WHERE depot=? AND shelf=?", d.toString(), s) { it.getString(0) }.toSet()
         val here = query("SELECT ${productCols(d)}, l.shelf, l.qty FROM location l JOIN product p ON p.id=l.product_id WHERE l.depot=? AND l.shelf=? AND l.qty>0 ORDER BY p.name", d.toString(), s) {
             val p = it.product()
-            Location(p, it.getString(6), it.getDouble(7), p.id in homed)
+            Location(p, it.getString(7), it.getDouble(8), p.id in homed)
         }
         val present = here.map { it.product.id }.toSet()
         val expected = query("SELECT ${productCols(d)} FROM home h JOIN product p ON p.id=h.product_id WHERE h.depot=? AND h.shelf=? ORDER BY p.name", d.toString(), s) { it.product() }
@@ -1172,7 +1223,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
                 "JOIN product p ON p.id=l.product_id WHERE l.product_id=? AND r.depot=? AND l.shelved < l.accepted " +
                 "ORDER BY substr(r.date,7,4)||substr(r.date,4,2)||substr(r.date,1,2), r.doc_no, l.id",
             productId, d.toString(),
-        ) { ReceiptLine(it.getString(0), it.getString(1), it.product(2), it.getDouble(8), it.getDouble(9)) }
+        ) { ReceiptLine(it.getString(0), it.getString(1), it.product(2), it.getDouble(9), it.getDouble(10)) }
 
     /** Başka depolarda açık belgesi olan miktar (ürün okutulunca "o depoyu seçin" uyarısı için). */
     fun pendingElsewhere(productId: String, d: Int = depot): List<Pair<String, Double>> =
@@ -1198,7 +1249,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
     fun receiptLines(receiptId: String): List<ReceiptLine> {
         val d = scalar("SELECT depot FROM receipt WHERE id=?", receiptId)?.toIntOrNull() ?: depot
         return query("SELECT l.id, l.receipt_id, ${productCols(d)}, l.accepted, l.shelved FROM receipt_line l JOIN product p ON p.id=l.product_id WHERE l.receipt_id=? ORDER BY (l.shelved>=l.accepted), p.name", receiptId) {
-            ReceiptLine(it.getString(0), it.getString(1), it.product(2), it.getDouble(8), it.getDouble(9))
+            ReceiptLine(it.getString(0), it.getString(1), it.product(2), it.getDouble(9), it.getDouble(10))
         }
     }
 
@@ -1231,7 +1282,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
         val where = if (shelf == null) "c.session_id=?" else "c.session_id=? AND c.shelf=?"
         val args = if (shelf == null) arrayOf(sessionId) else arrayOf(sessionId, shelf)
         return query("SELECT c.shelf, ${productCols()}, c.qty FROM count_line c JOIN product p ON p.id=c.product_id WHERE $where ORDER BY c.shelf, p.name", *args) {
-            CountLine(it.getString(0), it.product(1), it.getDouble(7))
+            CountLine(it.getString(0), it.product(1), it.getDouble(8))
         }
     }
 

@@ -709,7 +709,7 @@ test('tanı: Vega girişlerinin terminaldeki durumu (seçili değil, eski, iade,
   vega.stokTani = async () => ({
     depolar: [{ ind: 1, ad: 'MERKEZ' }, { ind: 2, ad: 'ŞUBE' }, { ind: 9, ad: 'YOLDA' }],
     kartlar: [{
-      id: '102', kod: 'HF-0310', ad: 'Hava filtresi', suzgec: [], pasifAd: false, stok: { 1: 20, 9: 3 },
+      id: '102', kod: 'HF-0310', ad: 'Hava filtresi', suzgec: [], pasif: false, stok: { 1: 20, 9: 3 },
       girisler: [
         g({ depo: 1, tip: 26, belgeInd: 9, miktar: 10 }),
         g({ depo: 1, tip: 22, belgeInd: 40, miktar: 2 }),

@@ -530,10 +530,13 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
     // Belgeye bağlı olmayan depo (Ortaş: Toybelen): Vega stoku tutulamıyor, kayıtsız mal da rafa konuyor; sınır yok, yalnız uyarı.
     val freeDepot = db.isFreePutAway(d)
     val limit = pending + free
-    val available = if (freeDepot) UNLIMITED_QTY else limit
+    // Belge içinde kaldırmadaki kural burada da geçerli: Vega'dakinden fazlası engellenmez (mal fiziken elde, belgede 5 gelmiş ama biri
+    // rafa konmadan satılmış olabilir), kaydederken sorulur. Hiç stok yoksa ekran eskisi gibi açılmaz.
+    val available = if (freeDepot || limit > 1e-9) UNLIMITED_QTY else 0.0
+    var overAsk by remember { mutableStateOf(false) }
     // Sepet mantığı (1.8.2'deki diğer okutma ekranları gibi): ilk okutma 1 adet, ürün tekrar okutulunca +1; çok adet için "Değiştir".
     // Eskiden miktar kalan stoğun tamamıyla (ör. 24) açılıyordu.
-    var qty by remember { mutableStateOf(minOf(1.0, available)) }
+    var qty by remember { mutableStateOf(if (freeDepot) 1.0 else minOf(1.0, limit)) }
     var qtyDone by remember { mutableStateOf(true) }
     var shelf by remember { mutableStateOf<String?>(null) }
     var conflict by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -547,11 +550,11 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
         val s = code.uppercase()
         val scanned = db.findProduct(code)
         if (scanned != null) {
-            // Aynı ürün tekrar okutuldu: adet +1 (kalan stoğu aşamaz). Başka ürün raf alanında anlamsız.
+            // Aynı ürün tekrar okutuldu: adet +1 (kalan stoğu aşarsa uyarı). Başka ürün raf alanında anlamsız.
             if (scanned.id != productId) return vm.error("Raf barkodu okutun; bu bir ürün barkodu")
             val unit = product?.unit?.lowercase().orEmpty()
-            if (qty + 1 > available + 1e-9) return vm.error("Rafa kaldırılacak en çok ${fmt(available)} $unit var")
             qty += 1
+            if (!freeDepot && qty > limit + 1e-9) return vm.error("Vega'da ${fmt(limit)} $unit var, ${fmt(qty)} okutuldu")
             return vm.ok("${fmt(qty)} $unit")
         }
         if (!db.putAwayShelfExists(s, d)) return vm.unknownShelf(s, d) { onShelf(it) }
@@ -566,6 +569,12 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
         }
     }
 
+    fun save(p: Product, s: String) {
+        val how = vm.repo.putAwayProduct(p, s, qty, vm.userName, d)
+        vm.saved("${p.name}: ${fmt(qty)} → $s ($how)")
+        vm.back()
+    }
+
     Screen(
         "Rafa Kaldır", sub = db.depotName(d).ifBlank { null }, online = online, onBack = { vm.back() },
         footer = when {
@@ -577,9 +586,7 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
             shelf != null -> ({
                 MessageBar(vm.message?.first, vm.message?.second == true)
                 PrimaryButton("${fmt(qty)} ${product.unit.lowercase()} $shelf rafına kaldır", {
-                    val how = vm.repo.putAwayProduct(product, shelf!!, qty, vm.userName, d)
-                    vm.saved("${product.name}: ${fmt(qty)} → $shelf ($how)")
-                    vm.back()
+                    if (!freeDepot && qty > limit + 1e-9) overAsk = true else save(product, shelf!!)
                 }, enabled = qty > 0)
             })
             else -> null
@@ -631,6 +638,8 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
             QtyRow(qty, { qty = it }, product.unit, available)
             if (freeDepot && qty > limit + 1e-9) {
                 Hint("Vega'da bu depoda rafa kaldırılmamış ${fmt(maxOf(limit, 0.0))} ${product.unit.lowercase()} var; fazlası da belgesiz rafa kalkar (sayımda fark çıkabilir).")
+            } else if (qty > limit + 1e-9) {
+                Hint("Vega'da bu depoda rafa kaldırılmamış ${fmt(limit)} ${product.unit.lowercase()} var; fazlası için kaydederken onay sorulur.")
             } else if (free > 0 && qty > pending + 1e-9) Hint("${fmt(qty - maxOf(pending, 0.0))} ${product.unit.lowercase()} belgesiz rafa kalkar (Vega'da stok var, mal kabul belgesi yok).")
             elsewhere.forEach { (name, q) -> Hint("$name deposunda da açık belgede ${fmt(q)} var.") }
         } else {
@@ -649,6 +658,21 @@ fun ProductPutAwayScreen(vm: AppVm, online: Boolean, version: Int, productId: St
 
     conflict?.let { (current, scanned) ->
         ShelfConflictDialog(vm, product, current, scanned, d, { shelf = it; conflict = null }, { conflict = null })
+    }
+    if (overAsk && product != null && shelf != null) {
+        val unit = product.unit.lowercase()
+        AlertDialog(
+            onDismissRequest = { overAsk = false },
+            title = { Text("Vega'dakinden fazla, yine de kaldırılsın mı?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Vega'da rafa kaldırılacak ${fmt(limit)} $unit var, ${fmt(qty)} $unit okutuldu.", fontWeight = FontWeight.SemiBold, color = C.Err)
+                    Text("Mal elinizdeyse devam edin: ${fmt(qty)} $unit $shelf rafına yazılır. Fazlası yönetici programında fark olarak görünür.", fontSize = 13.sp, color = C.Muted)
+                }
+            },
+            confirmButton = { TextButton({ overAsk = false; save(product, shelf!!) }, Modifier.focusProperties { canFocus = false }) { Text("Yine de kaldır", fontWeight = FontWeight.Bold) } },
+            dismissButton = { TextButton({ overAsk = false }, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç") } },
+        )
     }
 }
 

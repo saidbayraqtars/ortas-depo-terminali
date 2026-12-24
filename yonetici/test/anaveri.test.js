@@ -74,14 +74,20 @@ const esit = (ne) => {
   // v3: b + l + h birleşince v2 kovasıyla aynı içerik; stok ve baş parçalar aynı.
   const v2 = depo._masterParcalari(2);
   const v3 = depo._masterParcalari(3);
+  const pasifler = [];
   for (let i = 0; i < 64; i++) {
     const b = JSON.parse(v2.get('b' + i).json);
-    assert.deepStrictEqual(JSON.parse(v3.get('b' + i).json), { products: b.products }, `${ne}: v3 b${i}`);
+    const { passives = [], ...kart } = JSON.parse(v3.get('b' + i).json);
+    assert.deepStrictEqual(kart, { products: b.products }, `${ne}: v3 b${i}`);
+    pasifler.push(...passives.map((x) => x.code));
     assert.deepStrictEqual(JSON.parse(v3.get('l' + i).json), { locations: b.locations }, `${ne}: v3 l${i}`);
     assert.deepStrictEqual(JSON.parse(v3.get('h' + i).json), { homes: b.homes }, `${ne}: v3 h${i}`);
     assert.strictEqual(v3.get('q' + i).hash, v2.get('q' + i).hash);
   }
   for (const k of ['head', 'shelves']) assert.strictEqual(v3.get(k).hash, v2.get(k).hash);
+  // Pasif kart ya ürün olarak (rafta) ya da `passives` içinde gider; ikisinde birden değil, hiç kaybolmadan.
+  const giden = new Set(JSON.parse(depo.master().json).products.map((p) => p.code));
+  assert.deepStrictEqual(pasifler.sort(), depo.goruntu().products.filter((p) => p.pasif && !giden.has(p.code)).map((p) => p.code).sort(), `${ne}: pasifler`);
 };
 
 test('artımlı ana veri baştan kurulanla bayt bayt aynı: ilk kurulum', () => {

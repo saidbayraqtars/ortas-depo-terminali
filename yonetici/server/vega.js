@@ -138,6 +138,10 @@ async function baglam(v) {
 // Ortaş pasif kartı adına yazarak işaretler, yazım serbest: "(PASİF OLMUŞTUR)…", "… PASİF OLMUŞTUR", "(PASİF)(…)…",
 // "PASİFTİR…", "…HPASİF". Ortaş'ta adında PASİF geçen 8.723 kartın hepsi pasif işareti (2026-10-23).
 const PASIF_AD = /PAS[İI]F/i;
+// Vega'nın kendi işareti: stok kartının "Stok Durum" alanı (TBLSTOKLAR.STATUS) 1 = aktif, 2 = pasif. Ortaş'ta 4.560 kart adında PASİF
+// yazmadan yalnız bu alanla pasif yapılmış (2026-12-24: NGK-48266 pasif olduğu halde terminal okuyordu).
+const DURUM_PASIF = 2;
+const pasifMi = (k) => Number(k.DURUM) === DURUM_PASIF || PASIF_AD.test(String(k.AD));
 
 const IZAHAT_AD = { 20: 'Alış faturası', 26: 'Alış irsaliyesi', 32: 'Stok giriş fişi', 28: 'İade irsaliyesi', D37: 'Depo transferi', D129: 'Gönderim kabulü' };
 
@@ -165,7 +169,8 @@ async function kartKosulu(p, cfg, F) {
   const ad = String(cfg.rafAdresi?.alan || '').toUpperCase();
   const rafAlan = ad && stokKol.has(ad) ? ad : null;
   const rafIfade = rafAlan ? `LTRIM(RTRIM(ISNULL(CAST(S.[${rafAlan}] AS nvarchar(400)),'')))` : null;
-  return { sart: sart.join(' AND '), rafAlan, rafIfade };
+  const durumIfade = stokKol.has('STATUS') ? 'ISNULL(S.STATUS,0)' : '0';
+  return { sart: sart.join(' AND '), rafAlan, rafIfade, durumIfade };
 }
 
 const izParca = (ad, h) => [1, 5, 9, 13].map((i) => `CHECKSUM_AGG(CAST(SUBSTRING(${h},${i},4) AS int)) AS ${ad}${i}`).join(', ');
@@ -182,7 +187,7 @@ async function izOku(p, F, k) {
   const r = await p.request().query(`
     SELECT COUNT_BIG(*) AS N, ${izParca('K', 'X.H')}${k.rafIfade ? `, ${izParca('R', 'X.R')}` : ''}
     FROM [${F}TBLSTOKLAR] S
-    CROSS APPLY (SELECT HASHBYTES('MD5', CAST(S.IND AS nvarchar(12)) + N'|' + CAST(ISNULL(S.STOKKODU,'') AS nvarchar(200)) + N'|' + CAST(ISNULL(S.MALINCINSI,'') AS nvarchar(600))) AS H${raf}) X
+    CROSS APPLY (SELECT HASHBYTES('MD5', CAST(S.IND AS nvarchar(12)) + N'|' + CAST(ISNULL(S.STOKKODU,'') AS nvarchar(200)) + N'|' + CAST(ISNULL(S.MALINCINSI,'') AS nvarchar(600)) + N'|' + CAST(${k.durumIfade} AS nvarchar(12))) AS H${raf}) X
     WHERE ${k.sart};
     SELECT COUNT_BIG(*) AS N, ${izParca('B', 'X.H')}
     FROM (SELECT HASHBYTES('MD5', CAST(IND AS binary(4)) + CAST(ISNULL(STOKNO,0) AS binary(4)) + CAST(CAST(ISNULL(CARPAN,1) AS float) AS binary(8))
@@ -258,7 +263,7 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
   let kartlar = null;
   if (!kartAyni) {
     kartlar = await olc('kartlar', () => p.request().query(`
-      SELECT S.IND, ISNULL(S.STOKKODU,'') AS KOD, ISNULL(S.MALINCINSI,'') AS AD, ISNULL(B.BIRIMADI,'') AS BIRIM${rafKol}
+      SELECT S.IND, ISNULL(S.STOKKODU,'') AS KOD, ISNULL(S.MALINCINSI,'') AS AD, ISNULL(B.BIRIMADI,'') AS BIRIM, ${kk.durumIfade} AS DURUM${rafKol}
       FROM [${F}TBLSTOKLAR] S
       OUTER APPLY (SELECT TOP 1 BIRIMADI FROM [${F}TBLBIRIMLEREX] X WHERE X.STOKNO=S.IND ORDER BY X.VARSAYILAN DESC, X.ANABIRIM DESC, X.IND) B
       WHERE ${kk.sart}`));
@@ -409,7 +414,7 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
     name: String(k.AD).trim(),
     unit: String(k.BIRIM || 'Adet').trim() || 'Adet',
     ...(k.RAFADRES ? { raf: String(k.RAFADRES) } : {}),
-    ...(PASIF_AD.test(String(k.AD)) ? { pasif: true } : {}),
+    ...(pasifMi(k) ? { pasif: true } : {}),
   })).sort((a, b) => Number(a.id) - Number(b.id));
   for (const b of bk.values()) b.sort();
   const belgeListe = [...belgeler.values()].sort((a, b) => b.ts - a.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -460,7 +465,7 @@ async function stokTani(cfg, ara) {
   const kol = (k, yedek = 'NULL') => (stokKol.has(k) ? `S.${k}` : yedek);
   const kartlar = await p.request().input('q', sql.NVarChar, q).input('id', sql.Int, /^\d{1,9}$/.test(q) ? Number(q) : -1).query(`
     SELECT TOP 5 S.IND, ISNULL(S.STOKKODU,'') AS KOD, ISNULL(S.MALINCINSI,'') AS AD, ISNULL(S.DELETED,0) AS DELETED,
-           ${kol('IPTAL', '0')} AS IPTAL, ${kol('KOD8', "''")} AS KOD8, ${kol('STOKTIPI', '0')} AS STOKTIPI
+           ${kol('IPTAL', '0')} AS IPTAL, ${kol('KOD8', "''")} AS KOD8, ${kol('STOKTIPI', '0')} AS STOKTIPI, ${kol('STATUS', '0')} AS DURUM
     FROM [${F}TBLSTOKLAR] S
     WHERE S.STOKKODU = @q OR S.IND = @id
        OR S.IND IN (SELECT STOKNO FROM [${F}TBLBIRIMLEREX] WHERE LTRIM(RTRIM(BARCODE)) = @q)
@@ -513,7 +518,7 @@ async function stokTani(cfg, ara) {
       kod: String(k.KOD).trim(),
       ad: String(k.AD).trim(),
       suzgec,
-      pasifAd: PASIF_AD.test(String(k.AD)),
+      pasif: pasifMi(k),
       stok: Object.fromEntries(stok.recordset.map((s) => [String(s.DEPO), Number(s.KALAN)])),
       girisler: giris.recordset.map((g) => {
         const b = baslik.get(`${g.BELGETIPI}-${g.BELGEIND}`);

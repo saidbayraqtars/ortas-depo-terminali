@@ -20,9 +20,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -216,17 +218,30 @@ fun ProductScanField(
      * raf barkodu okutulursa isimle arama penceresi açılmaz, "Raf barkodu okuttunuz. Şimdi ... okutun" denir. Boşsa kod her zamanki gibi aranır.
      */
     expects: String? = null,
+    /** Pasif kart okutulunca sorulsun mu; Ürün Sorgu (ve onu açan ana ekran) sormaz, uyarı ürün kartının üstünde durur. */
+    askPassive: Boolean = true,
 ) {
     var search by remember { mutableStateOf<Pair<String, String?>?>(null) }
-    // Okunan kod ürünse [onProduct], "diğer" (raf, belge) ise [onOther] işler; ikisi de değilse false.
+    // Vega'da pasif ama rafta duran kart: ilk okutmada sorulur, "Yine de devam" denince bu ekranda bir daha sorulmaz.
+    var passiveAsk by remember { mutableStateOf<Product?>(null) }
+    val passiveOk = remember { mutableSetOf<String>() }
+    fun pick(p: Product) {
+        if (askPassive && p.passive && p.id !in passiveOk) {
+            vm.feedback.error()
+            passiveAsk = p
+        } else onProduct(p)
+    }
+    // Okunan kod ürünse [onProduct], pasif kartsa uyarı, "diğer" (raf, belge) ise [onOther] işler; hiçbiri değilse false.
     fun route(code: String): Boolean {
         val p = vm.repo.db.findProduct(code)
         return when {
-            p != null -> { onProduct(p); true }
+            p != null -> { pick(p); true }
+            // Pasif kartın kodu raf kodu desenine de uyabilir (NGK-48266): "Raf eklensin mi?" sorulmadan önce bakılır.
+            !vm.repo.db.shelfKnown(code) && passiveError(vm, code) -> true
             else -> onOther?.invoke(code) == true
         }
     }
-    ScanField(title, hint, search == null, vm.repo.prefs.cameraButton, onTextChange = onTextChange, onScan = { code ->
+    ScanField(title, hint, search == null && passiveAsk == null, vm.repo.prefs.cameraButton, onTextChange = onTextChange, onScan = { code ->
         when {
             route(code) -> Unit
             // Ürün beklenirken raf okutuldu: isimle arama penceresi (ve klavye) açılmaz, ne yapılacağı söylenir.
@@ -247,12 +262,38 @@ fun ProductScanField(
     search?.let { (initial, note) ->
         ProductSearchDialog(
             vm, initial, note,
-            onPick = { search = null; onProduct(it) },
+            onPick = { search = null; pick(it) },
             onDismiss = { search = null },
             // Pencere açıkken okutulan ürün/raf/belge yine işlenir; tanınmayan kod arama kutusuna yazılır.
             onScan = { code -> route(code).also { if (it) search = null } },
         )
     }
+    passiveAsk?.let { p ->
+        AlertDialog(
+            onDismissRequest = { passiveAsk = null },
+            title = { Text("Bu ürün Vega'da pasif") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(p.name, fontWeight = FontWeight.SemiBold)
+                    MonoText(p.code, size = 13, color = C.Muted)
+                    Text("Üstündeki barkod eski karta ait. Barkodu yeni kartınkiyle değiştirin.", color = C.Err)
+                }
+            },
+            confirmButton = {
+                TextButton({ passiveOk += p.id; passiveAsk = null; onProduct(p) }, Modifier.focusProperties { canFocus = false }) { Text("Yine de devam") }
+            },
+            dismissButton = {
+                TextButton({ passiveAsk = null }, Modifier.focusProperties { canFocus = false }) { Text("Vazgeç", fontWeight = FontWeight.Bold) }
+            },
+        )
+    }
+}
+
+/** Okutulan kod terminale gelmeyen pasif bir kartınsa uyarır. Dönen: pasif kart mıydı. */
+fun passiveError(vm: AppVm, code: String): Boolean {
+    val (kod, ad) = vm.repo.db.findPassive(code) ?: return false
+    vm.error("ÜRÜN PASİF: $kod · $ad. Barkodu yeni kartınkiyle değiştirin.")
+    return true
 }
 
 /** Tarayıcıda açar (yeni APK indirme). Tarayıcı yoksa sessizce geçer. */

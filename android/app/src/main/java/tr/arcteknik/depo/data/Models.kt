@@ -8,6 +8,8 @@ data class Product(
     /** Vega'daki toplam stok; raflardaki toplamla karşılaştırmak için. */
     val vegaStock: Double,
     val barcode: String?,
+    /** Vega'da pasif kart; yalnız bir rafta durduğu için terminalde. Okutulunca uyarılır. */
+    val passive: Boolean = false,
 )
 
 data class Shelf(val code: String, val zone: String)

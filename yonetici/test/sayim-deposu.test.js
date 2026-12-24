@@ -136,7 +136,7 @@ test('bekleme hedefi (Merkez) yalnız sayım işaretli olsa da bekleme deposunun
     vega.stokTani = async () => ({
       depolar: g.depolar,
       kartlar: [{
-        id: '101', kod: 'KALE-1', ad: 'Fren balata', suzgec: [], pasifAd: false, stok: { 106: 5, 110: 2 },
+        id: '101', kod: 'KALE-1', ad: 'Fren balata', suzgec: [], pasif: false, stok: { 106: 5, 110: 2 },
         girisler: [giris({ depo: 110, belgeInd: 7, belgeNo: 'Z7', miktar: 2 }), giris({ depo: 106, belgeInd: 8, belgeNo: 'Y8', miktar: 5 })],
         cikislar: [],
       }],

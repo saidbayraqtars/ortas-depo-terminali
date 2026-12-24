@@ -2127,7 +2127,7 @@ function masterGovde() {
       const q = m.get(p.id);
       if (q) stocks[d] = Number(q);
     }
-    products.push({ id: p.id, code: p.code, name: p.name, unit: p.unit, vegaStock: Number(toplam || 0), stocks, barcodes: [...(goruntu.barcodes[p.id] || [])].sort() });
+    products.push({ id: p.id, code: p.code, name: p.name, unit: p.unit, ...(p.pasif ? { passive: true } : {}), vegaStock: Number(toplam || 0), stocks, barcodes: [...(goruntu.barcodes[p.id] || [])].sort() });
   }
   products.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const bas = masterBas(bekleyenler, gonderilen);
@@ -2319,7 +2319,10 @@ function aynaKoy(ayna, pid, satirlar, k) {
 const konumSatiri = (pid, r) => ({ d: r.depo, s: r.shelf, q: r.qty });
 const adresSatiri = (pid, r) => ({ d: r.depo, s: r.shelf });
 const satirMetni = (x) => JSON.stringify(x.q === undefined ? { depot: x.d, productId: x.pid, shelf: x.s } : { depot: x.d, productId: x.pid, shelf: x.s, qty: x.q });
-const kartMetni = (p) => JSON.stringify({ id: p.id, code: p.code, name: p.name, unit: p.unit, barcodes: [...(goruntu.barcodes[p.id] || [])].sort() });
+// `passive`: rafta durduğu için giden pasif kart; 3.3.1+ terminal okutulunca uyarır, eskisi alanı tanımaz.
+const kartMetni = (p) => JSON.stringify({ id: p.id, code: p.code, name: p.name, unit: p.unit, ...(p.pasif ? { passive: true } : {}), barcodes: [...(goruntu.barcodes[p.id] || [])].sort() });
+// Terminale ürün olarak gitmeyen pasif kart: yalnız okutulunca "barkodu tanımlı değil" yerine "pasif" densin diye (v3 kovasında `passives`).
+const pasifMetni = (p) => JSON.stringify({ code: p.code, name: p.name, barcodes: [...(goruntu.barcodes[p.id] || [])].sort() });
 
 function avKova(pid) {
   const e = av.kartIndex.get(pid);
@@ -2389,7 +2392,7 @@ function anaVeriKur() {
       acilis: db.acilis(), surum: -1, kartNesil: -1, stokKaynak: null,
       kartIndex: new Map(), kovaUrun: [], uyeler: new Array(KOVA_SAYISI).fill(null),
       konum: null, adres: null, rafKirli: true,
-      pDizi: new Array(KOVA_SAYISI).fill(''), lDizi: new Array(KOVA_SAYISI).fill(''), hDizi: new Array(KOVA_SAYISI).fill(''), qJson: new Array(KOVA_SAYISI).fill(''),
+      pDizi: new Array(KOVA_SAYISI).fill(''), pasDizi: new Array(KOVA_SAYISI).fill(''), lDizi: new Array(KOVA_SAYISI).fill(''), hDizi: new Array(KOVA_SAYISI).fill(''), qJson: new Array(KOVA_SAYISI).fill(''),
       head: null, shelves: null, ozetler: new Map(), haritalar: {},
       // Üyelik (hangi ürün terminale gidiyor) en son hangi girdilerle hesaplandı.
       uyeKart: -1, uyeTum: null, uyeStok: null, bekleyen: new Set(),
@@ -2476,6 +2479,7 @@ function anaVeriKur() {
       av.uyeler[k] = yeni;
       uyeDegisti[k] = true;
       av.pDizi[k] = yeni.map((e) => kartMetni(e.p)).join(',');
+      av.pasDizi[k] = av.kovaUrun[k].filter((e) => e.p.pasif && !e.dahil).map((e) => pasifMetni(e.p)).join(',');
     }
   }
   const gonderilen = { has: (id) => av.kartIndex.get(String(id))?.dahil === true };
@@ -2517,7 +2521,7 @@ function anaVeriKur() {
 
 /**
  * Map: anahtar → { hash, json }. v1: head, shelves, b0..b63 (kovada stokla; `masterParcalariTam`). v2: ayrıca q0..q63 (Vega
- * stoku ayrı). v3: b (ürün kartları), l (raf stoku), h (raf adresleri), q.
+ * stoku ayrı). v3: b (ürün kartları; `passives`: gönderilmeyen pasif kartların kodu ve barkodları), l (raf stoku), h (raf adresleri), q.
  */
 function masterParcalari(v = 1) {
   // İşlem içinden çağrılırsa (geri alınabilecek veri) aynalara dokunulmaz.
@@ -2544,7 +2548,7 @@ function masterParcalari(v = 1) {
     return y;
   };
   if (tur === 'v3') {
-    for (let k = 0; k < KOVA_SAYISI; k++) m.set('b' + k, parca('3b' + k, [a.pDizi[k]], (b) => `{"products":[${b[0]}]}`));
+    for (let k = 0; k < KOVA_SAYISI; k++) m.set('b' + k, parca('3b' + k, [a.pDizi[k], a.pasDizi[k]], (b) => `{"products":[${b[0]}]${b[1] ? `,"passives":[${b[1]}]` : ''}}`));
     for (let k = 0; k < KOVA_SAYISI; k++) m.set('l' + k, parca('3l' + k, [a.lDizi[k]], (b) => `{"locations":[${b[0]}]}`));
     for (let k = 0; k < KOVA_SAYISI; k++) m.set('h' + k, parca('3h' + k, [a.hDizi[k]], (b) => `{"homes":[${b[0]}]}`));
   } else {
@@ -2650,7 +2654,7 @@ function terminalDurumu(p, k = terminalKumeleri()) {
   const kontroller = [
     { ok: true, metin: "Kart Vega'da var" },
     pasifEngel
-      ? { ok: false, baslik: 'Kart pasif.', metin: 'Terminale yalnız aktif kartlar gönderilir (rafta duran pasif kart istisna).' }
+      ? { ok: false, baslik: 'Kart pasif.', metin: 'Terminale yalnız aktif kartlar gönderilir (rafta duran pasif kart istisna). Okutulunca terminal "kart pasif" der.' }
       : { ok: true, metin: p.pasif ? 'Kart pasif ama rafta duruyor, terminale gider' : 'Kart aktif' },
     kapsamda
       ? { ok: true, metin: tum ? 'Ürün listesi kapsamı: tüm kartlar' : `Ürün listesi kapsamında (${[stok && 'stoklu', rafta && 'rafta', k.zimmet.has(id) && 'rafa zimmetli', k.bekleyen.has(id) && 'rafa bekleyen', hareket && `son ${gun} günde hareketli`].filter(Boolean).join(', ')})` }
@@ -2902,7 +2906,7 @@ async function stokTani(ara) {
     const p = urun(k.id);
     const rafta = db.all('SELECT depo, SUM(qty) AS q FROM location WHERE product_id=? AND qty>0 GROUP BY depo', k.id);
     const rafQ = new Map(rafta.map((r) => [r.depo, r.q]));
-    const kartNeden = k.suzgec.length ? k.suzgec.join(', ') : !p ? "Program bu kartı Vega görüntüsünde bulamadı (Vega'yı yenileyin)" : k.pasifAd && !rafQ.size ? 'Kart adında PASİF var: terminale yalnız bir rafta duruyorsa gider' : null;
+    const kartNeden = k.suzgec.length ? k.suzgec.join(', ') : !p ? "Program bu kartı Vega görüntüsünde bulamadı (Vega'yı yenileyin)" : k.pasif && !rafQ.size ? "Kart Vega'da pasif: terminale yalnız bir rafta duruyorsa gider, okutulunca \"pasif\" uyarısı çıkar" : null;
     const girisler = k.girisler.map((g) => {
       const anahtar = DEPO_BELGE_TIP.has(g.tip) ? `D${g.tip}` : String(g.tip);
       const sonuc = (durum, neden) => ({ ...g, depoAd: ad(g.depo), anahtar, durum, neden });

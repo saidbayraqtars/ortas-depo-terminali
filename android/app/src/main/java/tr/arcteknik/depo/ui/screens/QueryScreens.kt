@@ -47,6 +47,7 @@ import tr.arcteknik.depo.ui.Ic
 import tr.arcteknik.depo.ui.LabelDialog
 import tr.arcteknik.depo.ui.LimitedList
 import tr.arcteknik.depo.ui.ProductScanField
+import tr.arcteknik.depo.ui.passiveError
 import tr.arcteknik.depo.ui.ScanField
 import tr.arcteknik.depo.ui.Screen
 import tr.arcteknik.depo.ui.Notice
@@ -89,6 +90,7 @@ fun ProductQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String
             vm, "Ürün okutun", product?.let { "Son okunan: ${it.code}" } ?: "Barkod ya da ürün kodu",
             onProduct = { productId = it.id; vm.feedback.ok() },
             onOther = { code -> db.shelfExists(code).also { if (it) vm.replace(Route.ShelfQuery(code.uppercase())) } },
+            askPassive = false,
         )
         MessageBar(vm.message?.first, vm.message?.second == true)
         if (product == null) {
@@ -96,6 +98,7 @@ fun ProductQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String
             return@Screen
         }
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (product.passive) Notice("Üstündeki barkod eski karta ait. Barkodu yeni kartınkiyle değiştirin.", Tone.Err, title = "Ürün Vega'da pasif", icon = Ic.Warning)
             if (single != null) {
                 Notice(
                     "Bu ürünün ${single.size} rafı var. Tek rafta toplayın; hangi rafın kalacağına siz karar verin.\n" +
@@ -227,6 +230,7 @@ fun ShelfQueryScreen(vm: AppVm, online: Boolean, version: Int, initial: String?)
             when {
                 db.shelfExists(s) -> { shelf = s; vm.feedback.ok() }
                 db.findProduct(code) != null -> vm.replace(Route.ProductQuery(code))
+                passiveError(vm, code) -> Unit
                 else -> vm.error("\"$s\" tanımlı bir raf değil")
             }
         })

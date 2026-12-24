@@ -121,6 +121,7 @@ export default function Urunler({ secili = '' }) {
                     {u.fark ? <span className={u.fark > 0 ? 'neg' : 'pos'}>{` · yerleşmemiş ${miktar(u.fark, true)}`}</span> : null}
                   </div>
                   <div className="rozet row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    {u.pasif && <Rozet tur="b-err">Pasif</Rozet>}
                     <SayimRozeti s={u.sayim} />
                     {u.isEmri && <Rozet tur="b-info">İş emrinde</Rozet>}
                   </div>
@@ -450,7 +451,7 @@ export function UrunDetay({ id }) {
     <Durum yukleniyor={yukleniyor && !d} hata={hata}>
       {d && (
         <>
-          <SayfaBaslik baslik={d.urun.name} alt={<span className="mono">{d.urun.code} · {d.urun.unit}</span>} geri={['/urunler', 'Ürün ve stok']}>
+          <SayfaBaslik baslik={d.urun.name} alt={<><span className="mono">{d.urun.code} · {d.urun.unit}</span>{d.urun.pasif && <> <Rozet tur="b-err">Vega'da pasif</Rozet></>}</>} geri={['/urunler', 'Ürün ve stok']}>
             <Btn icon="search" onClick={() => setTani(true)}>Neden terminalde yok?</Btn>
             <Btn icon="barcode" onClick={() => setEtiket(true)}>Barkod etiketi</Btn>
             <Btn icon="mapPoint" onClick={() => setZimmetle(true)}>Rafa zimmetle</Btn>

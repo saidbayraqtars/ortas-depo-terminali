@@ -104,6 +104,7 @@ fun HomeScreen(vm: AppVm, online: Boolean, version: Int) {
                 hint = "Ürün ya da raf, ne okutursanız açılır",
                 onProduct = { vm.go(Route.ProductQuery(it.code)) },
                 onOther = { code -> db.shelfExists(code).also { if (it) vm.go(Route.ShelfQuery(code.uppercase())) } },
+                askPassive = false,
             )
             MessageBar(vm.message?.first, vm.message?.second == true)
             vm.repo.prefs.updateUrl(BuildConfig.VERSION_CODE)?.let { link ->
