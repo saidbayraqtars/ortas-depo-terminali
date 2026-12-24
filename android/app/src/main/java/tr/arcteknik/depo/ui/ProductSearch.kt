@@ -278,7 +278,7 @@ fun LabelDialog(title: String, sub: String, onPrint: (Int) -> Unit, onDismiss: (
                     Text("Adet", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     QtyStepper(copies, { copies = it.coerceIn(1.0, 100.0) }, max = 100.0, small = true)
                 }
-                Hint("Etiket, yönetici programının kurulu olduğu bilgisayardaki etiket yazıcısından çıkar.")
+                Hint("Etiket, terminalin bağlı olduğu bilgisayardaki etiket yazıcısından çıkar.")
             }
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { onPrint(copies.toInt().coerceAtLeast(1)) }) { Text("Bas") } },

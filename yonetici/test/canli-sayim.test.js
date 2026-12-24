@@ -74,8 +74,8 @@ test('sayarken raftan alınan ve rafa konan mal sayımca silinmez; okutulmayan e
   assert.ok(o.toplam.canli);
   const u = db.get("SELECT * FROM count_urun WHERE session_id='K1' AND product_id='101'");
   assert.strictEqual(u.durum, 'BEKLIYOR');
-  assert.strictEqual(u.ilk_ts, T);
-  assert.strictEqual(u.son_ts, T + 10000);
+  assert.ok(Math.abs(u.ilk_ts - T) < 50, 'rafın açılış anı');
+  assert.ok(Math.abs(u.son_ts - (T + 10000)) < 50, 'son okutma anı (saat farkı ölçümü birkaç ms oynar)');
 });
 
 test('terminal saati sunucudan farklıysa anlar sunucu saatine çevrilir', () => {

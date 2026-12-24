@@ -82,7 +82,7 @@ const DEFAULTS = {
   etiket: {
     yazici: '', // boş = Windows varsayılan yazıcısı
     urunBicim: 'y-60x40',
-    rafBicim: 'y-100x50',
+    rafBicim: 'y-58x40',
     rafGoster: true, // ürün etiketine bulunduğu raf yazılsın
   },
   // Program verisinin yedeği (depo.db). Vega yedeği alınmaz. adet: tutulan en çok yedek, fazlası en eskiden silinir.

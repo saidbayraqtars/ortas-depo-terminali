@@ -60,6 +60,8 @@ sunucudaki APK cihazdakinden yeniyse terminal "Yeni sürüm" gösterir, indirme 
   Eski sunucuda alan yoktur: uyarı ve `SINGLE_SHELF_SKIP` hiç çıkmaz.
 - `locations`: ürünün raftaki miktarı (sunucunun kendi tablosu; Vega'da yok).
 - `receipts`: Vega'da mal kabulü yapılmış, rafa kaldırılması bitmemiş belgeler. `shelved` sunucuda tutulur.
+- `userCounts` (3.3.0+, `head` parçasında): yalnız belirli kullanıcılara verilmiş sayımlar. Alanları `counts` ile aynıdır, ayrıca `users`: sayımı henüz
+  bitirmemiş kullanıcı adları. Terminal sayımı yalnız bu kullanıcılara gösterir. 3.3.0 öncesi terminal alanı tanımaz, sayım onda görünmez.
 - `counts`: yönetici programında açılmış, terminalde sayılacak oturumlar. `scope` (1.4.0+): raf önekleri
   (`["KAT-1"]`); boşsa bütün raflar. Önek bir sayı ya da harf dizisini bölmez (`KAT-1` → `KAT-1-A1-20`, `KAT-10` değil),
   sonda `*` düz önektir. Kural `yonetici/server/kapsam.js` ve terminalde `Kapsam.kt`. Listede olmayan oturum
@@ -171,7 +173,12 @@ Köprü Merkez'e şu başlıkları ekler: `X-Kopru: <köprü adı>`, `X-Kopru-Ad
 `X-Kopru-Surum`, `X-Forwarded-For: <terminalin gerçek adresi>`. Merkez bunlardan köprüyü tanır (Özet: "Toybelen köprüsü: bağlı / son
 görülme"; Cihazlar › kurulum QR'ında bağlantı adresi olarak köprü seçilebilir) ve terminalin son bağlantı adresini köprü arkasından
 da doğru gösterir (`X-Forwarded-For` yalnız `X-Kopru` ile birlikte gelirse dikkate alınır). Köprünün kendi arayüzü
-(`http://127.0.0.1:5480/`, yalnız o bilgisayardan): Merkez adresi, ulaşılıyor mu, gecikme, bağlı terminaller.
+(`http://127.0.0.1:5480/`, yalnız o bilgisayardan): Merkez adresi, ulaşılıyor mu, gecikme, bağlı terminaller, etiket yazıcısı.
+
+**Etiket:** köprüde "bu bilgisayarın yazıcısından bas" açıksa `POST /api/label` Merkez'e iletilmez. Köprü aynı gövdeyi ve cihaz
+başlıklarını `POST /api/label/data`'ya gönderir; Merkez cihazı ve kullanıcı yetkisini denetler, basmadan içeriği döner
+(`{"tur": "raf"|"urun", "adet": 3, "ogeler": […]}`), köprü kendi yazıcısından basar. Terminal aynı cevabı alır (`{"etiket", "yazici"}`),
+terminal güncellemesi gerekmez. Yazıcı hatasında Merkez'e düşülmez. Merkez eskiyse (uç yoksa) `502` ve açık mesaj döner.
 
 ## `POST /api/rapor` (1.3.0+)
 
@@ -218,6 +225,7 @@ Cevap: her işlem için bir satır.
 | `TRANSFER_RECEIVE` (1.6.0+) | `sevkId, lines[{productId, qty, shelf}], partial, depot, user, device` | Gönderim kabulü. `sevkId` ana verideki `transfer.incoming[].id` (Vega 128 başlık IND'i); gönderimin iki deposu çiftin içinde olmalı. Gönderilenden (açık miktardan) fazla ya da gönderimde olmayan ürün kalıcı ret. `shelf` boş olabilir (1.7.0+ terminal raf sormaz): rafsız alınan mal ana verideki `receipts` içinde `TRF-<işlem kimliği>` belgesi olarak (rafa kaldırılacak, `PUTAWAY` ile yerleştirilir) bekler; rafla alınan kısım baştan yerleşmiş sayılır. **`partial: true` (1.8.0+):** okutulanlar kısmi kabuldür; gönderim açık kalır (`open` düşer), eksik kaydı açılmaz, `lines` boş olamaz. **`partial` yok/false ("Kabulü bitir"):** gönderimde olup gelmeyen miktar `transfer_fark`'a **eksik** olarak yazılır (gönderilen = fişteki miktar, alınan = gönderilen − eksik; önceki kısmi kabuller alınmış sayılır), gönderim kapanır; daha önce kısmi kabul yapılmışsa `lines` boş olabilir. Kapanırken belgenin satır miktarları saklanır; Vega'da belgeye **sonradan eklenen satır ya da artan miktar** (kapanıştan fazlası) ve yönetici ekranında **bulundu** işaretlenen eksik yeniden açık gönderim olarak görünür (havuz bakiyesiyle sınırlı, aynı gönderim kimliğiyle). Her kabul işlemi için sunucu Vega'ya ayrı bir **gönderim kabul fişi (129)** yazar (satır yoksa yazılacak bir şey yoktur). |
 | `SINGLE_SHELF_SKIP` (2.6.0+) | `productId, depot, reason, user, device` | Terminal "tek rafa düşürülecek" uyarısı verilen ürünü tek rafa indiremiyor: kayıt yönetici ekranında "tekilleştirilemiyor" olur (neden, kim, cihaz), ürün sonraki `head`'de `tekRaf.products`'tan düşer. Ürün listede yoksa sessizce geçer (kuyrukta takılmaz); ikinci bildirim ilkini ezmez. İzin: `putaway`. Yalnız `head`'inde `tekRaf` olan sunucuya gönderilir. |
 | `SHELF_ADD` (1.4.0+) | `code, depot, user, device` | Terminalde okutulan tanımsız raf etiketini o depoda raf olarak aç (kaynak `TERMINAL`). |
+| `COUNT_FINISH` (3.3.0+) | `sessionId, no, depot, user, device` | Personele verilen sayımı, sayım göndermeden bitirir. Sayım gönderirken bitirmek için `COUNT_SUBMIT` içinde `finish: true` gider. Verilen (ve hâlâ açık) kullanıcıların hepsi bitirince sayım `CLOSED` olur; herkese açık sayımda `finish` yok sayılır. Sayım verilmemiş kullanıcının gönderimi reddedilir. |
 | `SHELF_ARRANGE` (Raf Düzenle) | `sessionId, no, title, depot, shelves[], lines[{shelf, productId, system, counted}], user, device` | Rafta duran malı rafa tanımlar: `COUNT_SUBMIT` ile aynı raf mantığı (gönderilen raflarda raf stoku `counted`'a çekilir, sunucuda olup terminalin okutmadığı ürün — gönderimden önce yerleştiyse — 0 kabul edilir, adresi olmayan ürünün adresi o raf olur, rafta kalmayan ürünün terminal adresi kalkar) ama **sayım oturumu açılmaz, onay beklenmez, Vega'ya hiçbir şey yazılmaz** (yalnız raf stoku ve zimmet; zimmetin KOD10'a yazılması mevcut ayara bağlı). Hareket türü `ARRANGE` (`ref` = `no`), yalnız miktarı değişen ürünler için yazılır. `depot` Vega depo numarasıdır; tanımsız raf o depoda açılır (not "Raf düzenlemeden geldi"). `shelves` boş ve `lines`'ta raf yoksa, geçersiz raf kodu ya da sayısal olmayan `counted` kalıcı ret. İzin `shelf_arrange`. Eski sunucu bu türü bilmez (`Bilinmeyen işlem türü`, kalıcı ret): yönetici ve APK birlikte güncellenmeli. **`keepOthers: true` (1.12.0+ terminal, varsayılan):** okutulmayan ürüne dokunulmaz, yalnız satırı gelen ürünün miktarı `counted`'a çekilir (sunucu her durumda satırdaki toplamı yazar; terminal bu modda ilk okutmada satırı rafta olan adetten başlatır, yani okutulan adet rafta olana eklenir, kapalıyken satır 0'dan başlar); satırı hiç olmayan (boş bildirilen) raf yine bütünüyle boşalır. Alan yoksa (1.11.x terminal) raf okutulana eşitlenir. **`relative: true` (2.1.3+ terminal, yalnız `keepOthers` ile):** satırdaki `system` terminalin gördüğü miktardır; sunucu rafı `counted`'a çekmez, güncel miktara `counted − system` farkını ekler (`max(0, şimdiki + counted − system)`), böylece aynı rafı aynı anda düzenleyen iki terminalin ya da araya giren bir rafa kaldırmanın eklediği ezilmez. `counted = 0` "rafta yok" demektir, mutlak sıfır yazılır. Alan yoksa mutlak yazılır. |
 
 `sessionId` `LOCAL-` ile başlıyorsa terminalde başlatılmış serbest sayımdır; sunucuda karşılığı yoktur,
@@ -243,8 +251,8 @@ Her terminal kullanıcısının iki sınırı vardır; ikisi de yönetici progra
   `count` sayım gönder, `count_free` serbest sayım başlat, `depot_send` depoya gönder (Vega 128), `depot_receive` gönderim kabul (Vega 129),
   `label` etiket bas, `queue_manage` kuyruktaki hatalı işlemi yeniden dene/sil. Ürün ve raf sorgusu herkese açıktır.
   İşlem türü → izin: `PUTAWAY`→putaway, `PICK`→pick, `TRANSFER`→transfer, `SHELF_ADD`→shelf_add, `HOME_REMOVE`→home_remove, `SINGLE_SHELF_SKIP`→putaway,
-  `SHELF_ARRANGE`→shelf_arrange, `COUNT_SUBMIT`→count (`sessionId` `LOCAL-` ile başlıyorsa ayrıca count_free), `TRANSFER_SEND`→depot_send, `TRANSFER_RECEIVE`→depot_receive,
-  `POST /api/label`→label.
+  `SHELF_ARRANGE`→shelf_arrange, `COUNT_FINISH`→count, `COUNT_SUBMIT`→count (`sessionId` `LOCAL-` ile başlıyorsa ayrıca count_free), `TRANSFER_SEND`→depot_send, `TRANSFER_RECEIVE`→depot_receive,
+  `POST /api/label` ve `/api/label/data`→label.
 - **`depots` (depo):** kullanıcı yalnız bu depolarda işlem yapabilir. Sunucu işlemin deposuna bakar: `payload.depot` (rafa kaldırmada belgenin deposu,
   sayımda sayımın deposu), `TRANSFER_SEND`'de **gönderen** `from` (mal çıkan depo), `TRANSFER_RECEIVE`'de **alan** depo (gönderimin hedefi).
   Toybelen personeline yalnız Toybelen verilirse Merkez'den mal çıkaramaz, Merkez'e gelen gönderimi kabul edemez.

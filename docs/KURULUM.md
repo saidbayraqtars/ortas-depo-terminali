@@ -17,7 +17,7 @@ Sistem iki parçadır:
 3. **Ayarlar › Mal kabul**: hangi Vega belgeleri rafa kaldırılacak iş sayılsın (alış faturası 20, alış irsaliyesi 26,
    stok giriş fişi 32) ve başlangıç tarihi (bundan eski belgeler gelmez; kurulum günü önerilir).
 4. Raflar: B2B'deki depo/raf listesi varsa **Raflar › Excel'den içe aktar** (aşağıda), yoksa **Toplu raf oluştur**
-   (ör. A-C bölge, 1-10 koridor, 1-4 kat) → **Etiket yazdır** (PDF ya da etiket yazıcısı).
+   (ör. A-C bölge, 1-10 koridor, 1-4 kat) → **Etiket yazdır** (PDF ya da etiket yazıcısı). Raf etiketi varsayılanı 58×40 mm; rulo 40 mm enindeyse Ayarlar'da "40×58 mm (yan basılır)" seçin.
    Yazdırırken ölçek **%100 / gerçek boyut**.
 5. **Kullanıcılar › Yeni kullanıcı**: depo personeli, 4-8 haneli şifre, **yetkiler** ve **çalışabileceği depolar**. Şube personeline (Toybelen) yalnız kendi deposunu
    verin: başka depodan mal çıkaramaz, başka depoya gelen gönderimi kabul edemez. **Çalışabileceği raflar** (1.12.0+) alanına raf önekleri yazılırsa
@@ -163,6 +163,9 @@ Vega Merkez'den okunur, raflar ve işlemler Merkez'de durur. Tek exe olduğu iç
    deyin: "Merkez'e ulaşılıyor · 24 ms" görünmeli. Merkez'in Özet sayfasında "Toybelen köprüsü: bağlı" çıkar.
 4. Merkez'de Cihazlar › Kurulum QR'ında **bağlantı adresi** olarak köprüyü seçin (Toybelen terminalleri için); Merkez'dekiler için Merkez adresi.
    Terminalde Ayarlar › QR ile kur.
+5. İsteğe bağlı: Toybelen'in kendi etiket yazıcısı varsa köprü bilgisayarına kurun, durum ekranında **Etiket yazıcısı** › *Etiketleri bu
+   bilgisayarın yazıcısından bas*'ı açın, yazıcıyı ve boyutları seçip *Kaydet ve deneme etiketi bas* deyin. Kapalıyken Toybelen
+   terminallerinin etiketi Merkez'deki yazıcıdan çıkar. Merkez ve köprü programlarının ikisi de bu özelliği içeren sürümde olmalı.
 
 Köprü bilgisayarı kapalıysa ya da VPN koparsa Toybelen terminalleri çevrimdışı çalışır, işlemleri kuyruğa yazar ve bağlantı gelince gönderir.
 Bu yüzden köprü bilgisayarı mesai boyunca açık, FortiClient bağlı olmalı (program Windows açılınca kendiliğinden başlar, uykuya geçmez).

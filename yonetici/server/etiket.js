@@ -7,6 +7,10 @@ const BICIM = {
   'y-100x50': { ad: 'Etiket yazıcısı 100×50 mm', sayfa: { w: 100, h: 50 }, w: 100, h: 50, sutun: 1, satir: 1 },
   'y-80x50': { ad: 'Etiket yazıcısı 80×50 mm', sayfa: { w: 80, h: 50 }, w: 80, h: 50, sutun: 1, satir: 1 },
   'y-60x40': { ad: 'Etiket yazıcısı 60×40 mm', sayfa: { w: 60, h: 40 }, w: 60, h: 40, sutun: 1, satir: 1 },
+  // Ortaş raf etiketi 40×58 mm (Said, 2026-12-24). Etiketin görünüşü ikisinde de aynıdır (58 mm yatay); `yan`: rulo 40 mm enindeyse
+  // etiket yan çevrilip basılır, barkod yine uzun kenara yayılır.
+  'y-58x40': { ad: 'Etiket yazıcısı 58×40 mm', sayfa: { w: 58, h: 40 }, w: 58, h: 40, sutun: 1, satir: 1 },
+  'y-40x58': { ad: 'Etiket yazıcısı 40×58 mm (yan basılır)', sayfa: { w: 40, h: 58 }, w: 58, h: 40, sutun: 1, satir: 1, yan: true },
   'y-50x30': { ad: 'Etiket yazıcısı 50×30 mm', sayfa: { w: 50, h: 30 }, w: 50, h: 30, sutun: 1, satir: 1 },
   'y-40x30': { ad: 'Etiket yazıcısı 40×30 mm', sayfa: { w: 40, h: 30 }, w: 40, h: 30, sutun: 1, satir: 1 },
   'a4-3x8': { ad: 'A4 · 3×8 etiket (70×37 mm)', sayfa: { w: 210, h: 297 }, w: 70, h: 37, sutun: 3, satir: 8, ust: 0, sol: 0 },
@@ -87,6 +91,7 @@ function sayfa({ tur, ogeler, bicim, adet = 1, fontUrl }) {
     .s { width: ${b.sayfa.w}mm; height: ${b.sayfa.h}mm; padding: ${b.ust || 0}mm 0 0 ${b.sol || 0}mm; page-break-after: always; overflow: hidden;
          display: grid; grid-template-columns: repeat(${b.sutun}, ${b.w}mm); grid-auto-rows: ${b.h}mm; }
     .s:last-child { page-break-after: auto; }
+    ${b.yan ? `.s { display: block; position: relative; } .s .e { position: absolute; left: 0; top: 0; width: ${b.w}mm; height: ${b.h}mm; transform-origin: 0 0; transform: translateX(${b.sayfa.w}mm) rotate(90deg); }` : ''}
     .e { padding: ${(b.h * 0.07).toFixed(1)}mm ${(b.w * 0.05).toFixed(1)}mm; display: flex; flex-direction: column; justify-content: center; gap: ${(b.h * 0.035).toFixed(1)}mm; overflow: hidden; }
     .k { font-family: 'Plex Mono', Consolas, monospace; font-weight: 700; text-align: center; line-height: 1; }
     .b svg { width: 100%; height: 100%; display: block; }

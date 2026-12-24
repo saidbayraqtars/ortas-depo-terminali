@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Alan, api, Ara, Btn, Durum, GomuluCtx, HAREKET, Icon, indir, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
 import EtiketPenceresi from './Etiket.jsx';
+import { PersonelSecici } from '../personel.jsx';
 
 function useGecikmeli(deger, ms = 300) {
   const [d, setD] = useState(deger);
@@ -164,12 +165,13 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
   const [rafsiz, setRafsiz] = useState(rafli === 0);
   const [baslik, setBaslik] = useState(`${depoAd} sayılmamış ürünler`);
   const [kor, setKor] = useState(true);
+  const [personel, setPersonel] = useState([]);
   const [mesgul, setMesgul] = useState(false);
   const girecek = rafsiz ? urunler.length : rafli;
   const ver = async () => {
     setMesgul(true);
     try {
-      const r = await api('/sayim-emri', { method: 'POST', body: { depo, urunler: urunler.map((u) => u.id), rafsiz, title: baslik, blind: kor } });
+      const r = await api('/sayim-emri', { method: 'POST', body: { depo, urunler: urunler.map((u) => u.id), rafsiz, title: baslik, blind: kor, personel } });
       toast(`${r.no} terminale verildi: ${r.urun} ürün${r.atlanan.length ? `, ${r.atlanan.length} ürünün rafı yok` : ''}`);
       tamam();
     } catch (e) {
@@ -181,7 +183,7 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
     <Modal baslik={`Sayım iş emri · ${depoAd}`} kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" busy={mesgul} disabled={!girecek} onClick={ver}>Terminale ver ({girecek})</Btn></>}>
       <div className="notice info">
         <Icon name="info" />
-        <p><b>{urunler.length} sayılmamış ürün</b> yalnız <b>{depoAd}</b> deposunun terminallerine verilir.{urunler.length === 300 && toplam > 300 ? ` Sayılmamış ${miktar(toplam)} ürün var; bir iş emrine en çok 300 ürün girer.` : ''}</p>
+        <p><b>{urunler.length} sayılmamış ürün</b> yalnız <b>{depoAd}</b> deposuna verilir.{urunler.length === 300 && toplam > 300 ? ` Sayılmamış ${miktar(toplam)} ürün var; bir iş emrine en çok 300 ürün girer.` : ''}</p>
       </div>
       <div style={{ maxHeight: 160, overflowY: 'auto' }}>
         {urunler.map((u) => <div key={u.id} style={{ padding: '3px 0' }}><span className="mono small">{u.code}</span> {u.name}{u.rafSayisi ? '' : <span className="muted small"> · rafı yok</span>}</div>)}
@@ -194,6 +196,7 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
       </Alan>
       {!rafsiz && rafli < urunler.length && <div className="notice warn"><Icon name="warning" /><p>{urunler.length - rafli} ürünün rafı yok; raflı sayıma girmez.</p></div>}
       <Alan etiket="Başlık"><input className="inp" value={baslik} onChange={(e) => setBaslik(e.target.value)} /></Alan>
+      <PersonelSecici depo={depo} secili={personel} degis={setPersonel} />
       <label className="check"><input type="checkbox" checked={kor} onChange={(e) => setKor(e.target.checked)} /><span><b>Kör sayım</b></span></label>
     </Modal>
   );

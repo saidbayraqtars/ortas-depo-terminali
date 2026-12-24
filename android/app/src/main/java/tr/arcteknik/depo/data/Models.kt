@@ -62,7 +62,15 @@ data class CountSession(
     val sentAt: Long? = null,
     /** Ürün bazlı sayım (2026-12-20): doluysa yalnız bu ürünler sayılır; raftaki başka ürün okutulmaz, hesaba girmez. Boşsa raftakilerin hepsi. */
     val products: Set<String> = emptySet(),
+    /**
+     * Personel bazlı sayım (3.3.0): sayımın verildiği ve henüz bitirmemiş kullanıcılar; null ise sayım herkese açıktır. Boş küme:
+     * bu cihazda verilen herkes bitirdi, kimseye gösterilmez.
+     */
+    val users: Set<String>? = null,
 ) {
+    /** Sayım bu kullanıcının listesinde görünür mü. */
+    fun visibleTo(username: String): Boolean = users == null || username.trim().lowercase() in users
+
     /** Ürün bu sayımın kapsamında mı (kısıt yoksa hepsi). */
     fun covers(productId: String): Boolean = products.isEmpty() || productId in products
 
@@ -199,6 +207,8 @@ object OpType {
     const val PUTAWAY = "PUTAWAY"
     const val TRANSFER = "TRANSFER"
     const val COUNT_SUBMIT = "COUNT_SUBMIT"
+    /** Personel bazlı sayımı, sayım göndermeden bitirir (3.3.0+ sunucu; yalnız `userCounts` ile gelen sayımda kullanılır). */
+    const val COUNT_FINISH = "COUNT_FINISH"
     const val SHELF_ADD = "SHELF_ADD"
     /** Raftan alma (1.5.0+ sunucu). */
     const val PICK = "PICK"

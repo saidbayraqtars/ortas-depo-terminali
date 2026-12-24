@@ -630,6 +630,14 @@ function migrate() {
     product_id TEXT NOT NULL,
     PRIMARY KEY(session_id, product_id)
   )`);
+  // Personel bazlı sayım (2026-12-24): sayım yalnız bu kullanıcıların terminalinde görünür; satır yoksa herkese açıktır. `bitti_at`:
+  // kullanıcının terminalden "bitirdim" dediği an; hepsi bitirince sayım kendiliğinden kapanır (onay bekler).
+  db.exec(`CREATE TABLE IF NOT EXISTS count_user(
+    session_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    bitti_at INTEGER,
+    PRIMARY KEY(session_id, username)
+  )`);
   // Yeniden sayım (2026-12-21): biten bir sayımdan seçilen ürünler yeni bir sayım olarak terminale verilir; `kaynak` o sayımın kimliği
   // (boş = elle açılmış sayım). Şema sürümüne bağlı değil (tek_raf ile aynı gerekçe).
   const sayimSutunlar = new Set(db.prepare('PRAGMA table_info(count_session)').all().map((c) => c.name));

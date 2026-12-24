@@ -1139,7 +1139,17 @@ function islemUygula(op, cihaz, kullanici, { saatFarki = null } = {}) {
       // Terminalde kendiliğinden açılan serbest sayım ayrı izin ister (yönetici açtığı sayıma gönderim `count`).
       if (String(p.sessionId || '').startsWith('LOCAL-')) yetkiDenetle('count_free');
       sayimKaydet(op, p, { ...h, ts: now() }, ts, yetkiDenetle);
+      if (p.finish) sayimPersonelBitti(String(p.sessionId || ''), user);
       return;
+    case 'COUNT_FINISH': {
+      // Personel bazlı sayımda sayacak bir şeyi kalmayan kişi, sayım göndermeden bitirir.
+      const s = db.get('SELECT * FROM count_session WHERE id=?', String(p.sessionId || ''));
+      if (!s) throw new Ret('Sayım sunucuda bulunamadı');
+      yetkiDenetle(null, s.depo);
+      sayimPersonelDenetle(s, user);
+      sayimPersonelBitti(s.id, user);
+      return;
+    }
     case 'SHELF_ARRANGE':
       rafDuzenle(p, { ...h, ts: now() }, ts, yetkiDenetle);
       return;
@@ -1198,6 +1208,7 @@ function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
   if (s.status === 'APPROVED') throw new Ret(`${s.no} onaylandı; artık sayım gönderilemez`);
   const depo = s.depo;
   yetkiDenetle(null, depo);
+  sayimPersonelDenetle(s, h.user);
   if (s.kind === 'RAFSIZ') return rafsizSayimKaydet(s, p, h);
   const ref = s.no;
   const { raflar, satirlar: tumSatirlar } = rafGonderimi(p);
@@ -1272,6 +1283,58 @@ function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
     );
   }
   if (urunAraligi.size) sayimDondurmaIste();
+}
+
+// ---- Personel bazlı sayım (2026-12-24) ------------------------------------------------------------
+// Sayım açılırken kullanıcı seçilirse yalnız onların terminalinde görünür ve yalnız onlardan gönderim alınır. Her biri terminalden
+// bitirince (gönderimde `finish` ya da COUNT_FINISH) sayım kapanır, onay bekleyene düşer. Seçim yoksa sayım herkese açıktır.
+
+const sayimPersonelAdi = (x) => String(x || '').trim().toLowerCase();
+
+/** Sayımın verildiği kullanıcılar: [{ username, name, aktif, bittiAt }]; herkese açık sayımda boş. */
+function sayimPersoneli(sid) {
+  return db
+    .all('SELECT c.username, c.bitti_at, u.name, u.active FROM count_user c LEFT JOIN app_user u ON u.username=c.username WHERE c.session_id=? ORDER BY c.username', sid)
+    .map((r) => ({ username: r.username, name: r.name || r.username, aktif: Boolean(r.active), bittiAt: r.bitti_at || null }));
+}
+
+/** Seçilen kullanıcıları doğrular (açık kullanıcı, sayım izni, deponun yetkisi); kullanıcı adlarını döner. */
+function sayimPersonelDogrula(depoNo, liste) {
+  const hata = (m) => Object.assign(new Error(m), { status: 400 });
+  const adlar = [...new Set((Array.isArray(liste) ? liste : []).map(sayimPersonelAdi).filter(Boolean))];
+  for (const ad of adlar) {
+    const u = db.get('SELECT username, active, perms, depots, shelves FROM app_user WHERE username=?', ad);
+    if (!u || !u.active) throw hata(`Kullanıcı yok ya da kapalı: ${ad}`);
+    const red = yetki.baglam(u, depoAdi).denetle('count', depoNo);
+    if (red) throw hata(red);
+  }
+  return adlar;
+}
+
+function sayimPersonelYaz(sid, adlar) {
+  for (const ad of adlar) db.run('INSERT OR IGNORE INTO count_user(session_id, username) VALUES(?,?)', sid, ad);
+}
+
+function sayimPersonelDenetle(s, user) {
+  const l = sayimPersoneli(s.id);
+  if (l.length && !l.some((x) => x.username === sayimPersonelAdi(user))) {
+    throw new Ret(`${s.no} yalnız şu kişilere verildi: ${l.map((x) => x.name).join(', ')}`);
+  }
+}
+
+/** Kullanıcı sayımını bitirdi. Kapatılmış ya da silinmiş kullanıcı beklenmez; bekleyen kalmadıysa sayım kapanır. */
+function sayimPersonelBitti(sid, user) {
+  db.run('UPDATE count_user SET bitti_at=? WHERE session_id=? AND username=?', now(), sid, sayimPersonelAdi(user));
+  const l = sayimPersoneli(sid);
+  if (!l.length || l.some((x) => x.aktif && !x.bittiAt)) return;
+  if (!db.get("SELECT 1 FROM count_session WHERE id=? AND status='OPEN'", sid)) return;
+  db.run("UPDATE count_session SET status='CLOSED', closed_at=? WHERE id=?", now(), sid);
+  log.bilgi(`Sayım terminalden kapatıldı: ${sid} (${l.map((x) => x.username).join(', ')})`);
+}
+
+/** Sayım yeniden açıldı: herkes yeniden bitirecek. */
+function sayimPersonelSifirla(sid) {
+  db.run('UPDATE count_user SET bitti_at=NULL WHERE session_id=?', sid);
 }
 
 /** Ürün bazlı sayımın ürün kimlikleri (Set); sayım tüm ürünleri kapsıyorsa null. */
@@ -2094,7 +2157,7 @@ function masterGovde() {
 function masterBas(bekleyenler, gonderilen) {
   const depoListe = depolar();
   const vars = varsayilanDepo();
-  const counts = db
+  const acikSayimlar = db
     .all("SELECT id, no, title, blind, depo, scope, kind FROM count_session WHERE status='OPEN' ORDER BY created_at")
     // shelfless: rafsız (envanter) sayım; 2.5.0+ terminal raf sormaz. Eski terminal alanı tanımaz, gönderimi sunucu reddeder.
     .map((c) => {
@@ -2102,6 +2165,15 @@ function masterBas(bekleyenler, gonderilen) {
       const u = sayimUrunleri(c.id);
       return { id: c.id, no: c.no, title: c.title, blind: Boolean(c.blind), depot: c.depo, scope: c.scope ? c.scope.split(',') : [], ...(c.kind === 'RAFSIZ' ? { shelfless: true } : {}), ...(u ? { products: [...u] } : {}) };
     });
+  // Personele verilen sayım ayrı alanda gider: 3.3.0 öncesi terminal bu alanı tanımaz, sayımı kimseye göstermez. `users`: henüz
+  // bitirmemiş kullanıcılar.
+  const counts = [];
+  const userCounts = [];
+  for (const c of acikSayimlar) {
+    const p = sayimPersoneli(c.id);
+    if (p.length) userCounts.push({ ...c, users: p.filter((x) => x.aktif && !x.bittiAt).map((x) => x.username) });
+    else counts.push(c);
+  }
   // Yetki (yetki.js): perms / depots / shelves null = sınırsız. Eski terminal bu alanları yok sayar; asıl denetim sunucuda.
   const users = db
     .all('SELECT username, name, salt, pin_hash, role, perms, depots, shelves FROM app_user WHERE active=1 ORDER BY username')
@@ -2116,6 +2188,7 @@ function masterBas(bekleyenler, gonderilen) {
     freePutAwayDepots: belgesizDepolar(),
     receipts: bekleyenBelgeleri(bekleyenler, gonderilen),
     counts,
+    ...(userCounts.length ? { userCounts } : {}),
     users,
     // Depolar arası transfer: açık gönderimler ve hedef depo listesi (kapalıyken { on: false }).
     transfer: require('./transfer').terminalGorunumu(),
@@ -2654,11 +2727,12 @@ function isEmrindekiUrunler(depo = null) {
  * Ürünler ekranından sayım iş emri: seçilen ürünler ürün bazlı sayım olarak deponun terminallerine verilir.
  * Raflı: kapsam ürünlerin stoklu raflarıdır; rafı olmayan ürün atlanır. Rafsız: raf okutulmaz, toplam Vega stokuyla karşılaştırılır.
  */
-function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind } = {}) {
+function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind, personel } = {}) {
   const hata = (m) => Object.assign(new Error(m), { status: 400 });
   const ids = [...new Set((Array.isArray(urunler) ? urunler : []).map((x) => String(x ?? '').trim()).filter(Boolean))];
   if (!ids.length) throw hata('Sayılacak ürün seçilmedi');
   if (ids.length > 300) throw hata('Bir iş emrine en çok 300 ürün girer');
+  const kisiler = sayimPersonelDogrula(depoNo, personel);
   if (ids.some((pid) => !urun(pid))) throw hata("Vega'da bulunamayan ürün var; listeyi yenileyin");
   const atlanan = [];
   const sayilacak = [];
@@ -2691,6 +2765,7 @@ function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind } = {}) {
       onekler.join(','),
     );
     for (const pid of sayilacak) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
+    sayimPersonelYaz(id, kisiler);
   });
   degisti();
   log.bilgi(`Sayım iş emri: ${no} (${sayilacak.length} ürün)`);
@@ -2944,13 +3019,26 @@ function urunAdi(id) {
 // içerirdi (satılan 3 adet raf kaydında kalır → +3 sayım giriş fişi). Bu yüzden ürün başına fark sayım gönderildikten sonraki
 // ilk Vega okumasında hesaplanıp saklanır ve onayda o yazılır.
 //
-//   q = raf toplamı + rafa bekleyen − Vega stoku (o okumadaki tutarlı durum)
+//   q = raf toplamı + rafa bekleyen − Vega stoku (o okumadaki tutarlı durum); bekleyenin ne kadarının sayıldığı: sayimFarki
 // Rafa kaldırma (bekleyen↔raf) ve mal kabul (Vega↔bekleyen) q'yu değiştirmez. Değiştiren: raf kaydına işlemeyen Vega hareketi
 // (raftan alınmadan kesilen satış) ve Vega'ya işlemeyen raf hareketi. Ürünün son sayıldığı andan sonraki bu hareketler q'dan
 // geri alınır (düzeltme): fark = q + (sonraki Vega hareketi − sonraki raf hareketi). Vega'da saat yok; an → envanter IND'i
 // eşlemesi her Vega okumasında kaydedilen filigranla yapılır (vega_filigran).
 // Ürün birden çok rafta farklı saatlerde sayıldıysa arada olan böyle bir hareketin hangi raftan olduğu bilinemez: "belirsiz",
 // yönetici bakar (yeniden saydırır ya da bilerek yazar).
+
+/**
+ * Sayım farkı. Rafa bekleyen kayıt, mal Rafa Kaldır'dan geçmeden rafa konmuş ya da satılmışsa kapanmaz; olduğu gibi eklenirse
+ * sayılan = Vega iken sahte fazla çıkar (İsmail 2026-12-24: 16 = 16, fark +31). Bu yüzden bekleyenin yalnız Vega stokunun raftakini
+ * aşan kısmı hesaba girer (`sayilan`; bekleyenAyir ile aynı kural): bekleyen eksiği kapatabilir, tek başına fazla üretemez.
+ * Bekleyenin bir kısmı girip bir kısmı girmediyse kaydın bütünü doğru değildir, kapattığı fark gerçek olabilir: `supheli`, elle bakılır.
+ * `duzeltme`: sayımdan sonraki hareketlerin düzeltmesi (dondurmada), yoksa 0.
+ */
+function sayimFarki({ raf, sevk = 0, bekleyen = 0, vega, duzeltme = 0 }) {
+  const rafFarki = yuvarla(raf + sevk - vega + duzeltme);
+  const sayilan = yuvarla(Math.min(Math.max(0, bekleyen), Math.max(0, -rafFarki)));
+  return { sayilan, fark: yuvarla(rafFarki + sayilan), supheli: sayilan > EPS && bekleyen - sayilan > EPS };
+}
 
 const FILIGRAN_ESKI_MS = 10 * 60 * 1000;
 const NOTR_RAF = new Set(['PUTAWAY', 'PUTAWAY_GERI', 'COUNT']);
@@ -3056,11 +3144,12 @@ async function sayimDondurAsil() {
         ? Number(db.get('SELECT SUM(counted) AS q FROM count_line WHERE session_id=? AND product_id=?', sid, r.product_id)?.q || 0)
         : Number(db.get('SELECT SUM(qty) AS q FROM location WHERE depo=? AND product_id=? AND qty>0', depo, r.product_id)?.q || 0);
       const vs = vegaStok(r.product_id, depo);
-      const b = (bek.get(r.product_id) || 0) + (sevk.get(r.product_id) || 0);
+      const b = bek.get(r.product_id) || 0;
+      const sv = sevk.get(r.product_id) || 0;
       const zamanli = Boolean(r.zamanli);
       const wSon = filigranAni(r.son_ts);
       const wIlk = zamanli ? filigranAni(r.ilk_ts) : wSon;
-      hesap.push({ r, q: yuvarla(raf + b - vs), raf, vs, b, zamanli, wIlk, wSon, imza: `${r.ilk_ts}|${r.son_ts}|${r.gonderim_at}` });
+      hesap.push({ r, raf, vs, b, sv, zamanli, wIlk, wSon, imza: `${r.ilk_ts}|${r.son_ts}|${r.gonderim_at}` });
     }
     const altlar = hesap.map((x) => (x.wIlk || x.wSon)?.ind).filter((x) => Number.isFinite(x));
     let vegaSatir = [];
@@ -3103,17 +3192,18 @@ async function sayimDondurAsil() {
         // Sayım anına ait Vega kaydı yoksa (o saatte Vega okunamıyordu) düzeltme yapılamaz; yönetici bakar.
         const duzeltme = x.wSon ? yuvarla(vegaSonra - rafSonra) : 0;
         const belirsiz = !x.zamanli ? 0 : x.wIlk && x.wSon ? yuvarla(vegaArada - rafArada) : null;
+        const f = sayimFarki({ raf: x.raf, sevk: x.sv, bekleyen: x.b, vega: x.vs, duzeltme });
         const detay = {
-          raf: yuvarla(x.raf), bekleyen: yuvarla(x.b), vega: yuvarla(x.vs), qAt, filigran: ust,
+          raf: yuvarla(x.raf), bekleyen: yuvarla(x.b), bekleyenSayilan: f.sayilan, supheli: f.supheli, sevk: yuvarla(x.sv), vega: yuvarla(x.vs), qAt, filigran: ust,
           vegaSonra: yuvarla(vegaSonra), rafSonra, vegaArada: yuvarla(vegaArada), rafArada, tur,
           ...(x.wSon ? {} : { neden: 'Sayım saatine ait Vega okuması yok (Vega o sırada okunamıyordu)' }),
         };
         db.run(
           "UPDATE count_urun SET durum='TAMAM', q=?, duzeltme=?, belirsiz=?, fark=?, detay=?, dondu_at=? WHERE session_id=? AND product_id=?",
-          x.q,
+          yuvarla(f.fark - duzeltme),
           duzeltme,
           belirsiz,
-          yuvarla(x.q + duzeltme),
+          f.fark,
           JSON.stringify(detay),
           now(),
           sid,
@@ -3141,7 +3231,7 @@ function sayimNo() {
  *  - Rafsız kaynak: yeni sayım RAFSIZ türündedir (raf yok), yalnız seçilen ürünler sayılır.
  * Dönen: { id, no, urun, raf, atlanan: [stok kodu] }.
  */
-function yenidenSayimAc(kaynakId, { urunler, title, blind, note } = {}) {
+function yenidenSayimAc(kaynakId, { urunler, title, blind, note, personel } = {}) {
   const hata = (m, status = 400) => Object.assign(new Error(m), { status });
   const k = db.get('SELECT * FROM count_session WHERE id=?', String(kaynakId || ''));
   if (!k) throw hata('Sayım bulunamadı', 404);
@@ -3149,6 +3239,7 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note } = {}) {
   const ids = [...new Set((Array.isArray(urunler) ? urunler : []).map((x) => String(x ?? '').trim()).filter(Boolean))];
   if (!ids.length) throw hata('Yeniden sayılacak ürün seçilmedi');
   if (ids.length > 300) throw hata('Bir seferde en çok 300 ürün yeniden sayılabilir');
+  const kisiler = sayimPersonelDogrula(k.depo, personel);
   const bilinmeyen = goruntu ? ids.filter((pid) => !urun(pid)) : [];
   if (bilinmeyen.length) throw hata(`Vega'da bulunamayan ürün: ${bilinmeyen.slice(0, 5).join(', ')}`);
   const rafsiz = k.kind === 'RAFSIZ';
@@ -3186,6 +3277,7 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note } = {}) {
       k.id,
     );
     for (const pid of sayilacak) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
+    sayimPersonelYaz(id, kisiler);
   });
   degisti();
   log.bilgi(`Yeniden sayım açıldı: ${no} (${k.no}'den ${sayilacak.length} ürün)`);
@@ -3194,7 +3286,7 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note } = {}) {
 
 /**
  * Sayım özeti, ürün başına, sayımın deposunda. "Olması gereken" depo stoku = o depodaki raflarda güncel
- * toplam + açık belgelerde rafa kaldırılmayı bekleyen. Vega'ya yazılacak fark bunun Vega stokundan farkı.
+ * toplam + rafa kaldırılmayı bekleyenin sayılan kısmı (bkz. sayimFarki). Vega'ya yazılacak fark bunun Vega stokundan farkı.
  */
 function sayimOzet(id, { dahilSayilmayan = false } = {}) {
   const s = db.get('SELECT * FROM count_session WHERE id=?', id);
@@ -3257,7 +3349,8 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     // Rafsız: sayılmayan (Vega'da stoklu, hiçbir terminal okutmadı) ürün seçilirse 0 sayılır.
     // Sevk bekleyen (siparişe toplanmış, Vega'da henüz sevk edilmemiş) Vega stokunda durur; hedefe eklenmezse sayım onu eksik sanıp
     // Vega'dan çıkarır, fatura kesilince mal ikinci kez düşer.
-    const hedef = rafsiz ? yuvarla(u.sayilan) : yuvarla(rafToplam + b + sv);
+    const simdi = sayimFarki({ raf: rafsiz ? u.sayilan : rafToplam, sevk: sv, bekleyen: b, vega: vs });
+    const hedef = yuvarla((rafsiz ? u.sayilan : rafToplam) + sv + simdi.sayilan);
     const farkSimdi = yuvarla(hedef - vs);
     // Dondurulmuş fark (canlı sayım): sayım anındaki Vega farkı. Yoksa (Vega henüz okunmadı, eski sayım) onay anındaki fark.
     const d = donuk.get(u.productId);
@@ -3266,6 +3359,16 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     try {
       detay = d && d.detay ? JSON.parse(d.detay) : null;
     } catch {}
+    // Bu kuraldan önce dondurulmuş, henüz onaylanmamış sayımın farkı saklanan ayrıntıdan yeniden hesaplanır (bekleyenin tamamı eklenmişti).
+    // Onaylanmış sayım geçmiştir: yazılan fark neyse o görünür.
+    let donukFark = null;
+    if (donmus) {
+      const eskiHesap = surecte && !rafsiz && detay && detay.bekleyenSayilan === undefined && Number.isFinite(detay.raf) && Number.isFinite(detay.vega);
+      donukFark = eskiHesap
+        ? sayimFarki({ raf: detay.raf, bekleyen: detay.bekleyen || 0, vega: detay.vega, duzeltme: d.duzeltme || 0 })
+        : { fark: yuvarla(d.fark), supheli: Boolean(detay?.supheli) };
+    }
+    const bekleyenSupheli = donmus ? donukFark.supheli : simdi.supheli;
     const belirsiz = donmus ? (d.belirsiz === null ? null : yuvarla(d.belirsiz)) : null;
     // Sayım anına yakın Vega'da sevk görüldüyse (fatura kesildi, terminal eşitlemesi arada kaldı) dondurulan fark kesin değildir.
     const sonSevk = !rafsiz && donmus ? require('./siparis').sonSevk(depo, u.productId) : null;
@@ -3287,8 +3390,9 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       belirsiz,
       zamansiz: Boolean(d && !d.zamanli),
       // Elle bakılmalı: farklı saatlerde sayılan raflar arasında raf kaydına işlemeyen Vega hareketi var (hangi raftan bilinmiyor)
-      // ya da sayım anına ait Vega kaydı yok.
-      kontrol: donmus && (belirsiz === null || Math.abs(belirsiz) > EPS || sevkYakin),
+      // ya da sayım anına ait Vega kaydı yok; ya da rafa bekleyen kaydın yalnız bir kısmı Vega'ya uyuyor (gerçek farkı gizleyebilir).
+      kontrol: bekleyenSupheli || (donmus && (belirsiz === null || Math.abs(belirsiz) > EPS || sevkYakin)),
+      bekleyenSupheli,
       sevkYakin,
       donmaDetay: detay,
       code: p ? p.code : '?',
@@ -3297,11 +3401,12 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       vegadaVar: Boolean(p),
       digerRaflar: rafsiz ? 0 : yuvarla(rafToplam - (u.sayilmadi ? 0 : satirlarRafToplam(depo, id, u.productId))),
       bekleyen: yuvarla(b),
+      bekleyenSayilan: simdi.sayilan,
       sevkBekleyen: yuvarla(sv),
       hedef,
       vegaStock: vs,
       // Vega stoku bu satırdan düzeltildiyse (henüz yeni Vega okuması gelmemiş olabilir) fark kapanmış sayılır.
-      fark: duzeltildi ? 0 : donmus ? yuvarla(d.fark) : farkSimdi,
+      fark: duzeltildi ? 0 : donmus ? donukFark.fark : farkSimdi,
       duzeltildi,
       kabul: krGecerli && kr.karar === 'KABUL',
       karar: kr
@@ -3372,6 +3477,7 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     oturum: {
       ...s,
       depoAd: depoAdi(depo),
+      personel: sayimPersoneli(id),
       vega_docs: s.vega_docs ? JSON.parse(s.vega_docs) : null,
       urunSayisi: urunSinirOzet ? urunSinirOzet.size : 0,
       kaynakNo: s.kaynak ? db.get('SELECT no FROM count_session WHERE id=?', s.kaynak)?.no || '' : '',
@@ -3414,12 +3520,13 @@ async function sayimExcel(id, { depolar: secili = [], dahilSayilmayan = false } 
   const ws = wb.addWorksheet(s.no);
   ws.addRow([`${s.no} · ${s.title} · ${s.depoAd} · ${s.kind === 'RAFSIZ' ? 'rafsız sayım' : s.kind === 'GENEL' ? 'genel sayım' : 'raf sayımı'} · ${new Date().toLocaleString('tr-TR')}`]).font = { bold: true };
   const eksikVar = ozet.toplam.eksikRaf > 0;
-  const baslik = ws.addRow(['Stok Kodu', 'Ürün Adı', 'Sayılan Adet', ...sutunlar.map((d) => d.ad), `Fark (${s.depoAd})`, ...(eksikVar ? ['SAYILMAYAN RAF (fark kesin değil)'] : [])]);
+  const supheliVar = ozet.urunler.some((u) => u.bekleyenSupheli);
+  const baslik = ws.addRow(['Stok Kodu', 'Ürün Adı', 'Sayılan Adet', ...sutunlar.map((d) => d.ad), `Fark (${s.depoAd})`, ...(eksikVar ? ['SAYILMAYAN RAF (fark kesin değil)'] : []), ...(supheliVar ? ['ELLE BAK'] : [])]);
   baslik.font = { bold: true, color: { argb: 'FF8B0000' } };
   baslik.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } };
   const sirali = [...ozet.urunler].sort((a, b) => String(a.code).localeCompare(String(b.code), 'tr'));
   for (const u of sirali) {
-    ws.addRow([u.code, u.name, u.sayilan, ...sutunlar.map((d) => yuvarla(vegaStok(u.productId, d.ind))), u.fark, ...(eksikVar ? [u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', ')] : [])]);
+    ws.addRow([u.code, u.name, u.sayilan, ...sutunlar.map((d) => yuvarla(vegaStok(u.productId, d.ind))), u.fark, ...(eksikVar ? [u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', ')] : []), ...(supheliVar ? [u.bekleyenSupheli ? 'Rafa bekleyen kayıt Vega ile uyuşmuyor' : ''] : [])]);
   }
   ws.columns.forEach((c, i) => { c.width = i === 0 ? 24 : i === 1 ? 40 : 16; });
   ws.views = [{ state: 'frozen', xSplit: 1, ySplit: 2 }];
@@ -3666,6 +3773,10 @@ async function sayimUrunDuzeltmeGeriAl(id, productId) {
 }
 
 module.exports = {
+  sayimPersoneli,
+  sayimPersonelDogrula,
+  sayimPersonelYaz,
+  sayimPersonelSifirla,
   sayimUrunKabul,
   sayimUrunDuzelt,
   sayimUrunDuzeltmeGeriAl,

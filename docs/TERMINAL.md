@@ -12,7 +12,7 @@ Uygulama: `cikti/OrtasDepo-<sürüm>.apk`. Android 7.1 ve üstü.
 
 Barkodu okunmayan ürün için her okutma alanının altında **İsimle ara** var; adın bir kısmı yazılır, yazım hatası
 olsa da yakın adlar listelenir. Ürün Sorgu ve Raf Sorgu ekranlarındaki **Etiket bas** düğmesi etiketi yönetici
-programının bilgisayarındaki etiket yazıcısından çıkarır.
+programının bilgisayarındaki etiket yazıcısından çıkarır (Toybelen'de köprünün yerel yazıcısı açıksa köprü bilgisayarından).
 
 **Ürün beklenirken raf okutulursa (1.13.1+):** Rafa Kaldır listesinde, Gönderim Kabul ve Depoya Gönder'de raf barkodu okutulunca
 isimle arama penceresi açılmaz; "Raf barkodu okuttunuz (TK2-NSN-20). Şimdi ürün ya da belge okutun." uyarısı çıkar. Okutulan kod hiçbir
@@ -135,6 +135,18 @@ düzeltilir. Raf stoku değişmez; yönetici programı ürün başına sayılan�
 - Onayda "Vega'ya sayım fişi yaz" isteğe bağlıdır. Hiç okutulmayan stoklu ürünler "Sayılmayan stoklu ürünleri ekle" ile listeye gelir
   ve seçilirse 0'a çekilir.
 - 2.5.0'dan eski terminal rafsız sayımı raf sayımı sanar; gönderimi sunucu "terminali güncelleyin" diye reddeder.
+
+## Personele verilen sayım (3.3.0+)
+
+Yönetici sayımı açarken "Kim sayacak?" altında kişi seçebilir (Yeni sayım, Yeniden say, Ürünler › sayım iş emri). Kişi seçilmezse sayım
+eskisi gibi deponun bütün terminallerinde görünür ve yönetici kapatır.
+
+- Sayım yalnız seçilen kişiler oturum açtığında listede ve ana ekran rozetinde görünür ("Size verildi").
+- Raflı sayımda **Gönder ve bitir** kişinin sayımını bitirir. Rafsızda ara gönderim yapılabilir (**Gönder, sonra devam edeceğim**).
+- Sayacak malı olmayan **Saymadan bitir** der.
+- Seçilen herkes bitirince sayım kendiliğinden kapanır ve yöneticide "Onay bekleyen"e düşer. Kapatılmış kullanıcı beklenmez. Yönetici
+  sayımı elle de kapatabilir; yeniden açarsa herkes yeniden bitirir.
+- 3.3.0'dan eski terminalde bu sayımlar görünmez.
 
 ## Aynı rafı / ürünü ikinci kez sayma uyarısı (2.5.0+)
 

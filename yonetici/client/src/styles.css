@@ -103,6 +103,8 @@ a { color: var(--accent); }
 
 .main { flex: 1; min-width: 0; overflow-y: auto; }
 .page { padding: 22px 28px 40px; max-width: 1400px; }
+/* Çok sütunlu ekran (Sayımlar): sağda boşluk kalmaz, pencerenin tamamı kullanılır. */
+.page:has(.bolme.genis) { max-width: none; }
 .page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
 .page-head h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
 .page-head .sub { color: var(--muted); margin-top: 2px; }
@@ -306,6 +308,7 @@ hr.sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 0; }
 .raf-gruplari { display: grid; gap: 8px; max-height: 230px; overflow-y: auto; padding: 2px; }
 .sec-chip { border: 1px solid transparent; cursor: pointer; color: var(--ink); padding: 4px 9px; }
 .sec-chip:hover { border-color: var(--line); }
+.sec-chip.kisi { font-family: inherit; font-size: 13px; }
 .sec-chip.ana { font-weight: 700; background: #e2e5e0; }
 .sec-chip.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-dark); }
 .sec-chip.on .muted { color: var(--accent-dark); }
@@ -330,6 +333,7 @@ hr.sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 0; }
 /* Raporlar: solda katalog, sağda seçilen rapor */
 /* Liste + ayrıntı: solda seçilebilir liste, sağda seçilenin ayrıntısı. */
 .bolme { display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 18px; align-items: start; }
+.bolme.genis { grid-template-columns: 340px minmax(0, 1fr); }
 .bolme-liste { overflow: hidden; }
 .bolme-liste .toolbar { border-bottom: 0; padding-bottom: 8px; }
 .liste-oge { display: block; padding: 12px 16px 13px; border-top: 1px solid var(--line-soft); border-left: 3px solid transparent; color: var(--ink); text-decoration: none; cursor: pointer; }
@@ -351,8 +355,16 @@ hr.sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 0; }
 .panel .toolbar { padding: 14px 18px 10px; border-bottom: 0; }
 .panel .empty { padding: 26px 18px; }
 .bos-panel { padding: 60px 18px; text-align: center; color: var(--muted); }
-@media (max-width: 1000px) { .bolme { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .bolme, .bolme.genis { grid-template-columns: 1fr; } }
 .bolme-kaydir { max-height: calc(100vh - 330px); overflow-y: auto; }
+/* Sayım tablosu: süzgeç düğmeleriyle birlikte ekranı doldurur. Bilgi kutuları yer varsa yan yana durur. */
+.sayim-tablo { max-height: max(300px, calc(100vh - 150px)); }
+/* On bir sütun sığsın: başlık iki satıra bölünür, ürün adı ezilmez (satır kısa kalır, ekrana daha çok ürün girer). */
+.sayim-tablo .tbl th { white-space: normal; vertical-align: bottom; padding: 8px 9px; z-index: 1; }
+.sayim-tablo .tbl td { padding: 7px 9px; }
+.sayim-tablo .tbl td:has(> .name) { min-width: 240px; }
+.sayim-tablo .tbl th:first-child, .sayim-tablo .tbl td:first-child { padding-left: 18px; }
+.uyari-yan { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
 .kirp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Ürünler: depo / aktif / sayım şeridi; sayılmış ürün yarı görünür. */
 .ek-bar { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding: 10px 16px; margin-top: 12px; }

@@ -1,5 +1,6 @@
 package tr.arcteknik.depo.data
 
+import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -686,9 +687,12 @@ class Repo(val db: Db, val prefs: Prefs) {
      * Sayımı (ya da Raf Düzenle'yi) sunucuya gönderilmek üzere kuyruğa koyar; terminaldeki raf miktarları okutulan değere
      * çekilir. Sayım COUNT_SUBMIT olarak gider, Vega'ya işleme yönetici programında onayla olur. Raf Düzenle SHELF_ARRANGE
      * olarak gider: onay beklemez, Vega'ya hiçbir şey yazılmaz.
+     *
+     * Personele verilen sayımda ([CountSession.users]) raflı gönderim o kişinin sayımını bitirir; rafsızda [finish] ile seçilir.
+     * Verilen herkes bitirince sunucu sayımı kapatır.
      */
-    fun submitCount(session: CountSession, user: String) {
-        if (session.shelfless) return submitShelfless(session, user)
+    fun submitCount(session: CountSession, user: String, finish: Boolean = false) {
+        if (session.shelfless) return submitShelfless(session, user, finish && session.users != null)
         val arrange = session.arrange
         val diffs = countDiffs(session.id)
         // Canlı sayım (2.2.0+ yönetici): satırın son okutulduğu an ve rafların açılış/bitiş anı. Sunucu sayarken rafa yapılan
@@ -710,11 +714,17 @@ class Repo(val db: Db, val prefs: Prefs) {
                 db.setQty(w, session.depot, d.product.id, d.shelf, (d.counted + d.after).coerceAtLeast(0.0))
                 if (d.diff != 0.0) db.addMovement(w, d.product.id, (if (arrange) "Raf düzenleme" else "Sayım farkı") + " ${d.shelf} (${session.no})", d.diff)
             }
-            w.execSQL("UPDATE count_session SET status='SUBMITTED' WHERE id=?", arrayOf<Any>(session.id))
+            if (session.users == null) w.execSQL("UPDATE count_session SET status='SUBMITTED' WHERE id=?", arrayOf<Any>(session.id))
             val changedCount = diffs.count { it.diff != 0.0 }
             val payload = JSONObject().put("sessionId", session.id).put("no", session.no).put("title", session.title).put("depot", session.depot)
                 .put("shelves", JSONArray(db.countedShelves(session.id))).put("lines", lines).put("user", user)
             if (shelfTimes.length() > 0) payload.put("shelfTimes", shelfTimes)
+            if (session.users != null) {
+                payload.put("finish", true)
+                leaveCount(w, session, user)
+                // Aynı terminalde sayımın verildiği başka biri oturum açabilir: gönderilen raflar onun gönderimine karışmasın.
+                for (t in listOf("count_line", "count_shelf", "count_shelf_open", "count_shelf_snap")) w.execSQL("DELETE FROM $t WHERE session_id=?", arrayOf<Any>(session.id))
+            }
             // 1.12.0+ yönetici: okutulmayan ürüne dokunulmaz. Eski yönetici alanı yok sayar ve rafı okutulana eşitler.
             if (arrange && prefs.arrangeKeepOthers) payload.put("keepOthers", true)
             // 2.1.3+ yönetici: satırdaki "system" terminalin gördüğü miktardır; aynı raf aynı anda başkasınca değiştiyse fark eklenir
@@ -737,7 +747,7 @@ class Repo(val db: Db, val prefs: Prefs) {
      * (başka terminallerin sayısı korunur, ürün toplamı terminallerin toplamıdır). Raf stoku değişmez. Sayım cihazda açık kalır:
      * saymaya devam edilip yeniden gönderilebilir.
      */
-    private fun submitShelfless(session: CountSession, user: String) {
+    private fun submitShelfless(session: CountSession, user: String, finish: Boolean) {
         // Aynı ürün ayrı okutma gruplarında birden çok satır olabilir (#RAFSIZ, #RAFSIZ#2 …); sunucuya ürün başına toplam gider.
         val all = db.countLines(session.id).filter { it.shelf.startsWith(SHELFLESS) && it.qty > 0 }
         val times = db.countLineTimes(session.id)
@@ -754,12 +764,38 @@ class Repo(val db: Db, val prefs: Prefs) {
             w.execSQL("UPDATE count_session SET sent_at=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), session.id))
             val payload = JSONObject().put("sessionId", session.id).put("no", session.no).put("title", session.title).put("depot", session.depot)
                 .put("shelfless", true).put("lines", lines).put("user", user)
+            // Okutulanlar cihazda kalır: aynı terminalde başkası da sayarsa gönderimi bu cihazın öncekinin yerine geçer, ikisini de içermeli.
+            if (finish) {
+                payload.put("finish", true)
+                leaveCount(w, session, user)
+            }
             db.insertOp(w, op(OpType.COUNT_SUBMIT, payload, "Rafsız sayım · ${session.no}|${counted.size} ürün, ${fmt(counted.sumOf { it.qty })} adet"))
             w.setTransactionSuccessful()
         } finally {
             w.endTransaction()
         }
         changed()
+    }
+
+    /** Personele verilen sayımı, hiçbir şey göndermeden bitirir. */
+    fun finishCount(session: CountSession, user: String) {
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            leaveCount(w, session, user)
+            val payload = JSONObject().put("sessionId", session.id).put("no", session.no).put("depot", session.depot).put("user", user)
+            db.insertOp(w, op(OpType.COUNT_FINISH, payload, "Sayım bitirildi · ${session.no}|sayım gönderilmedi"))
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+        changed()
+    }
+
+    /** Bitiren kullanıcı sayımın kişilerinden çıkar; sayım bu cihazda onun listesinden kalkar. Kesin hali eşitleme getirir. */
+    private fun leaveCount(w: SQLiteDatabase, session: CountSession, user: String) {
+        val left = session.users.orEmpty() - user.trim().lowercase()
+        w.execSQL("UPDATE count_session SET users=? WHERE id=?", arrayOf<Any>(left.joinToString(","), session.id))
     }
 
     // ---- Yardımcılar ---------------------------------------------------------------------

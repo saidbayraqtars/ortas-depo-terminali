@@ -143,6 +143,88 @@ test('köprü: Merkez kapanınca terminale 502 döner, durum "ulaşılamıyor" o
   await istek(kopruPort, '/kopru/ayar', { method: 'PUT', body: { hedef: eski } });
 });
 
+test('köprü etiketi: kapalıyken Merkez basar; açıkken veri Merkez\'den gelir, şube yazıcısından basılır, Merkez yazıcısı çalışmaz', async () => {
+  const merkezBasti = [];
+  const kopruBasti = [];
+  merkez.masaustuBagla({ yazdir: async (html, sayfa, a) => { merkezBasti.push({ html, sayfa, ...a }); } });
+  kopru.masaustuBagla({ yazdir: async (html, sayfa, a) => { kopruBasti.push({ html, sayfa, ...a }); }, yazicilar: async () => [{ ad: 'TSC Toybelen', varsayilan: true }] });
+  const bas = (body, headers = cihaz('TRM-01')) => istek(kopruPort, '/api/label', { method: 'POST', headers, body });
+  const raf = { type: 'SHELF', shelf: 'TK1-BJ-77', copies: 3, user: '' };
+  try {
+    // Varsayılan: kapalı, bugünkü davranış.
+    let r = await istek(kopruPort, '/kopru/etiket');
+    assert.deepStrictEqual([r.json.yerel, r.json.yazici, r.json.yazdirabilir, r.json.bicimler.length], [false, '', true, 10]);
+    assert.deepStrictEqual(r.json.yazicilar.map((y) => y.ad), ['TSC Toybelen']);
+    assert.strictEqual((await bas(raf)).status, 200);
+    assert.deepStrictEqual([merkezBasti.length, kopruBasti.length], [1, 0]);
+
+    // Açık: Toybelen yazıcısı ve Toybelen etiket boyutu.
+    r = await istek(kopruPort, '/kopru/etiket', { method: 'PUT', body: { yerel: true, yazici: 'TSC Toybelen', rafBicim: 'y-50x30', urunBicim: 'olmayan' } });
+    assert.strictEqual(r.status, 200);
+    r = await bas(raf);
+    assert.deepStrictEqual([r.status, r.json], [200, { etiket: 3, yazici: 'TSC Toybelen' }]);
+    assert.deepStrictEqual([merkezBasti.length, kopruBasti.length], [1, 1], 'Merkez yazıcısı çalışmadı');
+    assert.strictEqual(kopruBasti[0].yazici, 'TSC Toybelen');
+    assert.deepStrictEqual(kopruBasti[0].sayfa, { w: 50, h: 30 });
+    assert.strictEqual((kopruBasti[0].html.match(/>TK1-BJ-77</g) || []).length, 3);
+
+    // Ayar kalıcı, bilinmeyen biçim yok sayılır, Merkez adresi kaydı etiket ayarını silmez.
+    await istek(kopruPort, '/kopru/ayar', { method: 'PUT', body: { hedef: `127.0.0.1:${merkezPort}` } });
+    const kayit = JSON.parse(fs.readFileSync(path.join(dir, 'kopru', 'kopru.json'), 'utf8'));
+    assert.deepStrictEqual(kayit.etiket, { yerel: true, yazici: 'TSC Toybelen', urunBicim: 'y-60x40', rafBicim: 'y-50x30' });
+    assert.strictEqual(kayit.hedef, `http://127.0.0.1:${merkezPort}`);
+
+    // Yetkiyi Merkez denetler: anahtarsız 401, etiket izni olmayan kullanıcı 403, olmayan ürün 404. Hiçbiri basılmaz.
+    assert.strictEqual((await bas(raf, {})).status, 401);
+    db.run("INSERT INTO app_user(username, name, salt, pin_hash, created_at, perms) VALUES('izinsiz', 'İzinsiz', 'x', 'x', 0, ?)", JSON.stringify(['putaway']));
+    assert.strictEqual((await bas({ ...raf, user: 'izinsiz' })).status, 403);
+    r = await bas({ type: 'PRODUCT', productId: 'yok', copies: 1 });
+    assert.strictEqual(r.status, 404);
+    assert.match(r.json.error, /Ürün bulunamadı/);
+    assert.strictEqual(kopruBasti.length, 1);
+
+    // Deneme etiketi; yazıcı hatası terminale döner, Merkez'e düşülmez.
+    r = await istek(kopruPort, '/kopru/etiket', { method: 'PUT', body: { deneme: true } });
+    assert.deepStrictEqual([r.status, r.json.etiket, kopruBasti.length], [200, 1, 2]);
+    assert.match(kopruBasti[1].html, /DENEME-01/);
+    kopru.masaustuBagla({ yazdir: async () => { throw new Error('Yazdırılamadı: kâğıt yok'); } });
+    r = await bas(raf);
+    assert.deepStrictEqual([r.status, r.json.error, merkezBasti.length], [500, 'Yazdırılamadı: kâğıt yok', 1]);
+  } finally {
+    merkez.masaustuBagla({});
+    kopru.masaustuBagla({});
+    await istek(kopruPort, '/kopru/etiket', { method: 'PUT', body: { yerel: false } });
+  }
+});
+
+test('köprü etiketi: Merkez eski sürümse (veri ucu yok) açık mesaj döner, etiket basılmaz', async () => {
+  let basildi = 0;
+  const yollar = [];
+  const eski = http.createServer((req, res) => {
+    yollar.push(req.url);
+    req.resume();
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Bulunamadı' }));
+  });
+  await new Promise((ok) => eski.listen(0, '127.0.0.1', ok));
+  kopru.masaustuBagla({ yazdir: async () => { basildi++; } });
+  try {
+    await istek(kopruPort, '/kopru/ayar', { method: 'PUT', body: { hedef: `127.0.0.1:${eski.address().port}` } });
+    await istek(kopruPort, '/kopru/etiket', { method: 'PUT', body: { yerel: true } });
+    const r = await istek(kopruPort, '/api/label', { method: 'POST', headers: cihaz('TRM-01'), body: { type: 'SHELF', shelf: 'A-1', copies: 1 } });
+    assert.strictEqual(r.status, 502);
+    assert.match(r.json.error, /Merkez programı da güncellenmeli/);
+    assert.strictEqual(basildi, 0);
+    assert.ok(!yollar.includes('/api/label'), 'Merkez\'e basma isteği gitmedi');
+  } finally {
+    kopru.masaustuBagla({});
+    await istek(kopruPort, '/kopru/etiket', { method: 'PUT', body: { yerel: false } });
+    await istek(kopruPort, '/kopru/ayar', { method: 'PUT', body: { hedef: `127.0.0.1:${merkezPort}` } });
+    eski.closeAllConnections?.();
+    await new Promise((ok) => eski.close(ok));
+  }
+});
+
 test('Merkez kilit uçları: yönetici açınca tutan terminalin nabzı "yonetici" der, tümünü sıfırlama çalışır (HTTP)', async () => {
   const al = await istek(merkezPort, '/api/lock', { method: 'POST', headers: cihaz('TRM-01'), body: { docId: 'SEVK-7', kind: 'TRANSFER', docNo: 'A0000007', user: 'veli' } });
   assert.ok(al.json.ok);

@@ -338,22 +338,32 @@ function terminalApi() {
       return { results: depo.islemler(String(b.device || req.cihaz.name), String(b.user || ''), b.ops, { sentAt: b.sentAt }) };
     }),
   );
-  // Terminalden etiket: { type: "PRODUCT"|"SHELF", productId | shelf, copies } → sunucu bilgisayarındaki etiket yazıcısı.
-  r.post(
-    '/label',
-    sar(async (req) => {
-      const b = req.body || {};
-      // Etiket de kullanıcı yetkisine tabidir (kayıtlı olmayan kullanıcı sınırsız, bkz. yetki.js).
-      const ad = String(b.user || '').trim().toLowerCase();
-      const yk = ad ? yetki.baglam(db.get('SELECT username, perms, depots, shelves FROM app_user WHERE username=?', ad), depo.depoAdi) : null;
-      // Raf etiketi raf sınırı olan kullanıcının görmediği raf için basılamaz.
-      const red = yk && yk.denetle('label', b.depot === undefined || b.depot === null || b.depot === '' ? null : depo.depoCoz(b.depot), b.type === 'SHELF' ? depo.rafKodu(b.shelf) : null);
-      if (red) throw Object.assign(new Error(red), { status: 403, kod: 'YETKI' });
-      const adet = Math.max(1, Math.min(100, Number(b.copies) || 1));
-      const govde = b.type === 'SHELF' ? { tur: 'raf', kodlar: [b.shelf], depo: b.depot, adet } : { tur: 'urun', urunler: [b.productId], depo: b.depot, adet };
-      return await etiketBas(govde, sunucu.address().port, `${req.cihaz.name} · ${b.user || ''}`);
-    }),
-  );
+  // Terminalden etiket: { type: "PRODUCT"|"SHELF", productId | shelf, copies }. Yetki denetlenir, etiketBas/etiketOgeleri gövdesi döner.
+  const etiketIstegi = (b) => {
+    // Etiket de kullanıcı yetkisine tabidir (kayıtlı olmayan kullanıcı sınırsız, bkz. yetki.js).
+    const ad = String(b.user || '').trim().toLowerCase();
+    const yk = ad ? yetki.baglam(db.get('SELECT username, perms, depots, shelves FROM app_user WHERE username=?', ad), depo.depoAdi) : null;
+    // Raf etiketi raf sınırı olan kullanıcının görmediği raf için basılamaz.
+    const red = yk && yk.denetle('label', b.depot === undefined || b.depot === null || b.depot === '' ? null : depo.depoCoz(b.depot), b.type === 'SHELF' ? depo.rafKodu(b.shelf) : null);
+    if (red) throw Object.assign(new Error(red), { status: 403, kod: 'YETKI' });
+    const adet = Math.max(1, Math.min(100, Number(b.copies) || 1));
+    return b.type === 'SHELF' ? { tur: 'raf', kodlar: [b.shelf], depo: b.depot, adet } : { tur: 'urun', urunler: [b.productId], depo: b.depot, adet };
+  };
+  // Sunucu bilgisayarındaki etiket yazıcısından basar.
+  r.post('/label', sar(async (req) => etiketBas(etiketIstegi(req.body || {}), sunucu.address().port, `${req.cihaz.name} · ${req.body?.user || ''}`)));
+  // Basmadan yalnız etiketin içeriği: şube köprüsü (kopru.js) kendi yazıcısından basarken bunu ister.
+  r.post('/label/data', sar((req) => {
+    const g = etiketIstegi(req.body || {});
+    const ogeler = etiketOgeleri(g.tur, g);
+    if (!ogeler.length) throw Object.assign(new Error('Etiket için raf ya da ürün seçin'), { status: 400 });
+    return {
+      tur: g.tur,
+      adet: g.adet,
+      ogeler: ogeler.map((o) => (g.tur === 'raf'
+        ? { code: o.code, zone: o.zone || '', depoAd: o.depoAd }
+        : { name: o.name, code: o.code, unit: o.unit || '', barcodes: o.barcodes.slice(0, 1), raf: o.raf || '' })),
+    };
+  }));
   return r;
 }
 
@@ -637,7 +647,7 @@ function yoneticiApi() {
   // Ürünler ekranından sayım iş emri: seçilen (sayılmamış) ürünler deponun terminallerine ürün bazlı sayım olarak verilir.
   r.post('/sayim-emri', sar((req) => {
     const b = req.body || {};
-    return depo.urunSayimiAc(depo.depoCoz(b.depo), { urunler: b.urunler, rafsiz: b.rafsiz === true, title: b.title, blind: b.blind });
+    return depo.urunSayimiAc(depo.depoCoz(b.depo), { urunler: b.urunler, rafsiz: b.rafsiz === true, title: b.title, blind: b.blind, personel: b.personel });
   }));
   // Tanı: kartın Vega envanteri belge belge, neden terminale gitmediğiyle (Vega'dan canlı, salt okunur).
   r.get('/tani/stok', sar(async (req) => depo.stokTani(req.query.q)));
@@ -928,6 +938,7 @@ function yoneticiApi() {
       kalem: satir.get(s.id)?.n || 0,
       raf: raf.get(s.id) || 0,
       urunSayisi: urunSay.get(s.id) || 0,
+      personel: depo.sayimPersoneli(s.id),
       // Rafsız sayımda raf yok; "farklı" Vega ile karşılaştırmadır (sayım ekranında).
       rafFarkli: s.kind === 'RAFSIZ' ? 0 : satir.get(s.id)?.fark || 0,
     }));
@@ -967,6 +978,8 @@ function yoneticiApi() {
         throw Object.assign(new Error(`Kapsama uyan raf yok (${onekler.join(', ')})`), { status: 400 });
       }
     }
+    // Seçilirse sayım yalnız bu kullanıcıların terminalinde görünür (boş = herkes).
+    const personel = depo.sayimPersonelDogrula(d, b.personel);
     const id = 'C' + crypto.randomBytes(5).toString('hex');
     const no = depo.sayimNo();
     db.run(
@@ -984,6 +997,7 @@ function yoneticiApi() {
       onekler.join(','),
     );
     for (const pid of urunKimlikleri) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
+    depo.sayimPersonelYaz(id, personel);
     depo.degisti();
     log.bilgi(`Sayım açıldı: ${no}${urunKimlikleri.length ? ` (yalnız ${urunKimlikleri.length} ürün)` : ''}`);
     return { id, no };
@@ -991,7 +1005,7 @@ function yoneticiApi() {
   // Yeniden sayım: sayımdan seçilen ürünler yeni bir ürün bazlı sayım olarak terminale verilir (kaynak sayıma dokunulmaz).
   r.post('/sayim/:id/yeniden-say', sar((req) => {
     const b = req.body || {};
-    return depo.yenidenSayimAc(req.params.id, { urunler: b.urunler, title: b.title, blind: b.blind, note: b.note });
+    return depo.yenidenSayimAc(req.params.id, { urunler: b.urunler, title: b.title, blind: b.blind, note: b.note, personel: b.personel });
   }));
   r.get('/sayim/:id', sar((req) => {
     const o = depo.sayimOzet(req.params.id, { dahilSayilmayan: req.query.dahil === '1' });
@@ -1013,8 +1027,8 @@ function yoneticiApi() {
       return csv(res, `${o.oturum.no}-raflar.csv`, ['Raf', 'Kod', 'Ad', 'Önceki', 'Sayılan', 'Fark', 'Sayan', 'Cihaz', 'Zaman'],
         o.satirlar.map((l) => [l.shelf, l.urunKod, l.urunAd, l.server_before, l.counted, l.fark, l.user, l.device, tarihSaat(l.submitted_at)]));
     }
-    csv(res, `${o.oturum.no}-urunler.csv`, ['Kod', 'Ad', 'Birim', 'Sayılan', 'Diğer raflar', 'Rafa kaldırılacak', 'Olması gereken', 'Vega stok', 'Fark', 'Sayılmayan raf (fark kesin değil)'],
-      o.urunler.map((u) => [u.code, u.name, u.unit, u.sayilan, u.digerRaflar, u.bekleyen, u.hedef, u.vegaStock, u.fark, u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', ')]));
+    csv(res, `${o.oturum.no}-urunler.csv`, ['Kod', 'Ad', 'Birim', 'Sayılan', 'Diğer raflar', 'Rafa kaldırılacak', 'Olması gereken', 'Vega stok', 'Fark', 'Sayılmayan raf (fark kesin değil)', 'Durum'],
+      o.urunler.map((u) => [u.code, u.name, u.unit, u.sayilan, u.digerRaflar, u.bekleyenSayilan, u.hedef, u.vegaStock, u.fark, u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', '), u.kontrol ? 'Elle bak' : '']));
   }));
   // Excel: stok kodu, sayılan, seçilen depoların Vega stoku (depolar=1,108,110; boş = kullanılan bütün depolar).
   r.get('/sayim/:id/xlsx', sar(async (req, res) => {
@@ -1043,6 +1057,7 @@ function yoneticiApi() {
     // Onay Vega'ya yazılırken sayım kapatılamaz/iptal edilemez/yeniden açılamaz (onay bitince durum değişir).
     if (depo.sayimMesgul(req.params.id)) throw Object.assign(new Error('Sayım şu an onaylanıyor; bitince yeniden deneyin'), { status: 409 });
     db.run('UPDATE count_session SET status=?, closed_at=CASE WHEN ?=\'OPEN\' THEN NULL ELSE ? END WHERE id=?', durum, durum, Date.now(), req.params.id);
+    if (durum === 'OPEN') depo.sayimPersonelSifirla(req.params.id);
     depo.degisti();
     return { ok: true };
   });

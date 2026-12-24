@@ -32,7 +32,7 @@ const yon = async (yol, { yontem = 'GET', govde, belirtec } = {}) => {
 // ---- Etiket ----------------------------------------------------------------------------------
 
 test('etiket: sekiz biçim, A4 ızgarası sayfaya doğru sayıda etiket sığdırır, EAN doğrulaması', () => {
-  assert.deepStrictEqual(Object.keys(etiket.BICIM), ['y-100x50', 'y-80x50', 'y-60x40', 'y-50x30', 'y-40x30', 'a4-3x8', 'a4-2x5', 'a4-1x4']);
+  assert.deepStrictEqual(Object.keys(etiket.BICIM), ['y-100x50', 'y-80x50', 'y-60x40', 'y-58x40', 'y-40x58', 'y-50x30', 'y-40x30', 'a4-3x8', 'a4-2x5', 'a4-1x4']);
   assert.strictEqual(etiket.eanGecerli('4006381333931'), true);
   assert.strictEqual(etiket.eanGecerli('4006381333932'), false);
   assert.strictEqual(etiket.eanGecerli('96385074'), true);
@@ -69,7 +69,7 @@ test('etiket: geçerli EAN-13 EAN olarak, diğer kodlar Code 128 basılır; Tür
   assert.ok(etiket.sayfa({ tur: 'raf', ogeler: [{ code: '' }], bicim: 'y-60x40' }).html.includes('class="e"'));
 });
 
-test('etiket önizleme ucu: raf etiketi HTML verir, boş seçim 400, bilinmeyen ürün 404; biçim listesi 8 biçim', async () => {
+test('etiket önizleme ucu: raf etiketi HTML verir, boş seçim 400, bilinmeyen ürün 404; biçim listesi 10 biçim', async () => {
   let r = await yon('/etiket/onizle', { yontem: 'POST', govde: { tur: 'raf', kodlar: ['A-01-1'], bicim: 'y-100x50' } });
   assert.strictEqual(r.durum, 200);
   assert.ok(r.govde.html.includes('A-01-1'));
@@ -80,7 +80,7 @@ test('etiket önizleme ucu: raf etiketi HTML verir, boş seçim 400, bilinmeyen 
   r = await yon('/etiket/onizle', { yontem: 'POST', govde: { tur: 'urun', urunler: ['yok'] } });
   assert.strictEqual(r.durum, 404);
   r = await yon('/etiket/bicimler');
-  assert.strictEqual(r.govde.bicimler.length, 8);
+  assert.strictEqual(r.govde.bicimler.length, 10);
   assert.strictEqual(r.govde.yazdirabilir, false, 'masaüstü kabuğu yokken yazdırma kapalı');
 });
 

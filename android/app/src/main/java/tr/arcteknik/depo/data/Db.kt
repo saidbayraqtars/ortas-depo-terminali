@@ -19,7 +19,7 @@ import java.io.Reader
  * Çok depo: raf, raf stoku, Vega stoku ve asıl raf depoya bağlıdır. [depot] terminalin çalıştığı depodur
  * (transfer, sayım, sorgu); mal kabul belgesi kendi deposunu taşır ve rafa kaldırma orada olur.
  */
-class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
+class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 14) {
 
     init {
         // Eşitleme ana veriyi yazarken ekranlar (ana iş parçacığı) beklemeden son kaydedilmiş hali okusun.
@@ -32,7 +32,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createMaster(db)
-        db.execSQL("CREATE TABLE count_session(id TEXT PRIMARY KEY, no TEXT NOT NULL, title TEXT NOT NULL, blind INTEGER NOT NULL, status TEXT NOT NULL, depot INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT '', shelfless INTEGER NOT NULL DEFAULT 0, sent_at INTEGER, products TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE count_session(id TEXT PRIMARY KEY, no TEXT NOT NULL, title TEXT NOT NULL, blind INTEGER NOT NULL, status TEXT NOT NULL, depot INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT '', shelfless INTEGER NOT NULL DEFAULT 0, sent_at INTEGER, products TEXT NOT NULL DEFAULT '', users TEXT)")
         db.execSQL("CREATE TABLE count_line(session_id TEXT NOT NULL, shelf TEXT NOT NULL, product_id TEXT NOT NULL, qty REAL NOT NULL, first_at INTEGER, last_at INTEGER, PRIMARY KEY(session_id, shelf, product_id))")
         createCountShelf(db)
         createShelfOpen(db)
@@ -177,6 +177,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
             addColumn(db, "count_session", "products", "TEXT NOT NULL DEFAULT ''")
             db.execSQL("DELETE FROM master_part WHERE key='head'")
         }
+        // 14: personel bazlı sayım (count_session.users; NULL = herkese açık). Baş parça yeniden istensin: verilen sayımlar gelsin.
+        if (oldVersion < 14) {
+            addColumn(db, "count_session", "users", "TEXT")
+            db.execSQL("DELETE FROM master_part WHERE key='head'")
+        }
     }
 
     // ---- Ana veri ------------------------------------------------------------------------
@@ -269,6 +274,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
      * (130 bin ürün) yeniden inmez. Ürünleri anlaşılamayan işlemde (sayım) hepsi istenir.
      */
     fun clearPartsFor(op: Op) {
+        // Sayımı bitirme yalnız sayım listesini etkiler.
+        if (op.type == OpType.COUNT_FINISH) {
+            writableDatabase.delete("master_part", "key='head'", null)
+            return
+        }
         val ids = mutableSetOf<String>()
         runCatching {
             val p = JSONObject(op.payload)
@@ -716,10 +726,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
         for (id in oldLines.keys) if (id !in seenLines) db.delete("receipt_line", "id=?", arrayOf(id))
         for (id in oldReceipts.keys) if (id !in seenReceipts) db.delete("receipt", "id=?", arrayOf(id))
         // Sayım oturumları: sunucudan gelenler eklenir/güncellenir, cihazda sürenlerin satırları korunur.
-        val counts = head.optJSONArray("counts")
+        // `userCounts` (3.3.0+ sunucu): personele verilen sayımlar; eski terminal görmesin diye ayrı alanda gelir.
+        val counts = listOf("counts", "userCounts").flatMap { key -> head.optJSONArray(key).let { a -> (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) } } }
         val serverIds = mutableSetOf<String>()
-        for (i in 0 until (counts?.length() ?: 0)) {
-            val c = counts!!.getJSONObject(i)
+        for (c in counts) {
             serverIds += c.getString("id")
             val status = scalar("SELECT status FROM count_session WHERE id=?", c.getString("id")) ?: "OPEN"
             // Rafsız sayımda cihazın son gönderim anı yereldir; sunucudan gelen kayıt onu silmesin.
@@ -737,6 +747,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
                 val prods = c.optJSONArray("products")
                 put("products", (0 until (prods?.length() ?: 0)).joinToString(",") { prods!!.getString(it) })
                 if (sentAt != null) put("sent_at", sentAt) else putNull("sent_at")
+                val users = c.optJSONArray("users")
+                if (users == null) putNull("users") else put("users", (0 until users.length()).joinToString(",") { users.getString(it) })
             }, SQLiteDatabase.CONFLICT_REPLACE)
         }
         // Sunucuda artık açık olmayan oturumlar (yöneticide kapatılan, iptal edilen, gönderilmiş) cihazdan kalkar.
@@ -1192,14 +1204,14 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
 
     /** Çalışılan depodaki açık sayımlar (Raf Düzenle oturumları sayım değildir, listede görünmez). */
     fun countSessions(): List<CountSession> =
-        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products FROM count_session WHERE status='OPEN' AND depot=? AND id NOT LIKE '$ARRANGE_PREFIX%' ORDER BY no DESC", depot.toString()) { it.countSession() }
+        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products, users FROM count_session WHERE status='OPEN' AND depot=? AND id NOT LIKE '$ARRANGE_PREFIX%' ORDER BY no DESC", depot.toString()) { it.countSession() }
 
     /** Çalışılan depoda yarım kalmış (henüz gönderilmemiş) Raf Düzenle oturumu; yoksa null. */
     fun openArrange(): CountSession? =
-        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products FROM count_session WHERE status='OPEN' AND depot=? AND id LIKE '$ARRANGE_PREFIX%' ORDER BY rowid DESC LIMIT 1", depot.toString()) { it.countSession() }.firstOrNull()
+        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products, users FROM count_session WHERE status='OPEN' AND depot=? AND id LIKE '$ARRANGE_PREFIX%' ORDER BY rowid DESC LIMIT 1", depot.toString()) { it.countSession() }.firstOrNull()
 
     fun countSession(id: String): CountSession? =
-        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products FROM count_session WHERE id=?", id) { it.countSession() }.firstOrNull()
+        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products, users FROM count_session WHERE id=?", id) { it.countSession() }.firstOrNull()
 
     private fun Cursor.countSession() = CountSession(
         getString(0), getString(1), getString(2), getInt(3) == 1, getString(4), getInt(5),
@@ -1207,6 +1219,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 13) {
         getInt(7) == 1,
         if (isNull(8)) null else getLong(8),
         getString(9).split(',').filter { it.isNotBlank() }.toSet(),
+        if (isNull(10)) null else getString(10).split(',').filter { it.isNotBlank() }.toSet(),
     )
 
     /** Depoda sayımın kapsamına uyan tanımlı raflar. */

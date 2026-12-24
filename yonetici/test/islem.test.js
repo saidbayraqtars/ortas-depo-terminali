@@ -101,9 +101,12 @@ test('sayım sayımın deposunda; rafı sayılan değere çeker, sayılmayan ür
   assert.strictEqual(depo.miktar(1, '101', 'B-01-01'), 0);
   const o = depo.sayimOzet('C1');
   const u102 = o.urunler.find((u) => u.productId === '102');
-  // MERKEZ: raflar 5 + bekleyen (10 − 3) = 12; Vega 10 → +2
-  assert.strictEqual(u102.hedef, 12);
-  assert.strictEqual(u102.fark, 2);
+  // MERKEZ: raflar 5, bekleyen 7 (10 − 3), Vega 10 → bekleyenin 5'i sayılır, fark yok; kalan 2 uyuşmadığı için elle bakılır
+  assert.strictEqual(u102.bekleyen, 7);
+  assert.strictEqual(u102.bekleyenSayilan, 5);
+  assert.strictEqual(u102.hedef, 10);
+  assert.strictEqual(u102.fark, 0);
+  assert.strictEqual(u102.kontrol, true);
   const u101 = o.urunler.find((u) => u.productId === '101');
   // 101 MERKEZ: A-01-01'de 20 kaldı (ŞUBE'deki 6 sayılmaz); Vega MERKEZ 24 → −4
   assert.strictEqual(u101.hedef, 20);

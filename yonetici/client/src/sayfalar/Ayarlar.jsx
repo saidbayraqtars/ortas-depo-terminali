@@ -248,7 +248,7 @@ function EtiketAyari({ a, kaydet }) {
     <Bolum
       ikon="printer"
       baslik="Etiket yazıcısı"
-      aciklama="Bu bilgisayara bağlı etiket yazıcısı. Yönetim ekranından ve terminallerden (Ürün Sorgu / Raf Sorgu › Etiket bas) istenen etiketler buradan çıkar."
+      aciklama="Bu bilgisayara bağlı etiket yazıcısı. Yönetim ekranından ve terminallerden (Ürün Sorgu / Raf Sorgu › Etiket bas) istenen etiketler buradan çıkar. Toybelen köprüsünde yerel yazıcı açıksa oradaki terminallerin etiketi köprü bilgisayarından çıkar."
       alt={<><Btn kind="primary" onClick={() => kaydet({ etiket: e }, 'Etiket ayarı kaydedildi')}>Kaydet</Btn>{bilgi?.yazdirabilir && <Btn icon="printer" busy={mesgul} onClick={deneme}>Deneme etiketi bas</Btn>}</>}
     >
       {!bilgi?.yazdirabilir && <div className="notice warn"><Icon name="warning" /><p>Yazıcıya yalnız masaüstü programı basabilir (şu an tarayıcıdan/geliştirme sunucusundan açık).</p></div>}

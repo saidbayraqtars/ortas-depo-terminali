@@ -54,6 +54,7 @@ const ISLEM_IZNI = {
   SINGLE_SHELF_SKIP: 'putaway',
   SHELF_ARRANGE: 'shelf_arrange',
   COUNT_SUBMIT: 'count',
+  COUNT_FINISH: 'count',
   TRANSFER_SEND: 'depot_send',
   TRANSFER_RECEIVE: 'depot_receive',
   ORDER_PICK: 'order_pick',

@@ -361,6 +361,8 @@ async function kopruBaslat() {
     app.quit();
     return;
   }
+  // Şube terminallerinin etiketi bu bilgisayarın yazıcısından basılabilsin (durum ekranı › Etiket yazıcısı).
+  sunucu.masaustuBagla({ yazdir: sessizYazdir, yazicilar });
   const ilk = path.join(veri, '.ilk-acilis');
   if (app.isPackaged && !fs.existsSync(ilk)) {
     app.setLoginItemSettings({ openAtLogin: true, args: ['--gizli'] });
