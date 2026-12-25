@@ -19,6 +19,7 @@ const IZINLER = [
   { id: 'shelf_arrange', grup: 'Raf işlemleri', ad: 'Raf düzenle', not: 'Rafta duran malı rafa tanımlar; Vega\'ya yazılmaz, onay beklemez' },
   { id: 'count', grup: 'Sayım', ad: 'Sayım gönder', not: 'Yönetici programında açılan sayıma raf sayımı gönderir' },
   { id: 'count_free', grup: 'Sayım', ad: 'Serbest sayım başlat', not: 'Terminalde kendiliğinden sayım açar' },
+  { id: 'count_blind', grup: 'Sayım', ad: 'Raf sayımı başlat (kör)', not: 'Terminalde raf sayımını kendisi açar ve gönderir; sistemdeki ve Vega\'daki adedi görmez' },
   { id: 'depot_send', grup: 'Depolar arası', ad: 'Depoya gönder', not: 'Vega\'ya depo gönderim fişi (128) yazılır' },
   { id: 'depot_receive', grup: 'Depolar arası', ad: 'Gönderim kabul', not: 'Vega\'ya gönderim kabul fişi (129) yazılır' },
   { id: 'label', grup: 'Diğer', ad: 'Etiket bas' },
@@ -44,7 +45,7 @@ const SABLONLAR = [
 
 const SABLON_ID = new Set(SABLONLAR.map((s) => s.id));
 
-/** İşlem türü → gereken izin. COUNT_SUBMIT ayrıca serbest sayım için `count_free` ister (bkz. denetle). */
+/** İşlem türü → gereken izin. COUNT_SUBMIT'te terminalde başlatılan sayım ayrıca izin ister (bkz. islemIzinleri). */
 const ISLEM_IZNI = {
   PUTAWAY: 'putaway',
   PICK: 'pick',
@@ -59,6 +60,17 @@ const ISLEM_IZNI = {
   TRANSFER_RECEIVE: 'depot_receive',
   ORDER_PICK: 'order_pick',
 };
+
+/**
+ * İşlemin istediği izinler (hepsi gerekir). Terminalde başlatılan sayım (`LOCAL-`): kör ise yalnız `count_blind` yeter (yönetici tek
+ * kutuyu işaretlesin, sayım gönderilirken reddedilmesin), değilse `count` ile birlikte `count_free` gerekir.
+ */
+function islemIzinleri(tur, p = {}) {
+  const izin = ISLEM_IZNI[tur];
+  if (!izin) return [];
+  if (tur === 'COUNT_SUBMIT' && String(p.sessionId || '').startsWith('LOCAL-')) return p.blind === true ? ['count_blind'] : [izin, 'count_free'];
+  return [izin];
+}
 
 const kapsam = require('./kapsam');
 
@@ -164,4 +176,4 @@ function terminalGorunumu(satir) {
   };
 }
 
-module.exports = { IZINLER, SABLONLAR, ISLEM_IZNI, metinListe, izinlerDogrula, depolariDogrula, raflariDogrula, rolDogrula, baglam, terminalGorunumu };
+module.exports = { IZINLER, SABLONLAR, ISLEM_IZNI, islemIzinleri, metinListe, izinlerDogrula, depolariDogrula, raflariDogrula, rolDogrula, baglam, terminalGorunumu };

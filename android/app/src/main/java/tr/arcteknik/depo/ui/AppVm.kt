@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import tr.arcteknik.depo.App
+import tr.arcteknik.depo.data.CountSession
 import tr.arcteknik.depo.data.Depot
 import tr.arcteknik.depo.data.DraftData
 import tr.arcteknik.depo.data.DraftKind
@@ -242,6 +243,12 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Kullanıcı bu depoda çalışabilir mi. */
     fun canDepot(depot: Int): Boolean = user?.depots?.contains(depot) ?: true
 
+    /**
+     * Sayım listesinde ve ana ekran rozetinde görünen sayımlar. Yöneticinin açtığı sayımı yalnız "Sayım gönder" yetkisi olan görür:
+     * yetkisi yalnız kör sayım olan kişinin gönderimi reddedilirdi.
+     */
+    fun canSeeCount(s: CountSession): Boolean = canDepot(s.depot) && s.visibleTo(userName) && (can(Perm.COUNT) || s.id.startsWith("LOCAL-"))
+
     /** Kullanıcının çalışabileceği depolar (ana veride tanımlı olanlar). */
     fun depots(): List<Depot> = repo.db.depots().filter { canDepot(it.id) }
 
@@ -267,10 +274,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         Route.Receipts, is Route.PutAway, is Route.PutAwayProduct, Route.SingleShelfList -> listOf(Perm.PUTAWAY)
         is Route.Pick -> listOf(Perm.PICK)
         is Route.Transfer -> listOf(Perm.TRANSFER)
-        Route.Counts -> listOf(Perm.COUNT, Perm.COUNT_FREE)
+        Route.Counts -> listOf(Perm.COUNT, Perm.COUNT_FREE, Perm.COUNT_BLIND)
         // Raf Düzenle sayım ekranlarını kullanır ama kendi iznine bağlıdır (Perm.SHELF_ARRANGE).
-        is Route.Count -> if (isArrangeId(r.sessionId)) listOf(Perm.SHELF_ARRANGE) else listOf(Perm.COUNT, Perm.COUNT_FREE)
-        is Route.CountDiff -> if (isArrangeId(r.sessionId)) listOf(Perm.SHELF_ARRANGE) else listOf(Perm.COUNT, Perm.COUNT_FREE)
+        is Route.Count -> if (isArrangeId(r.sessionId)) listOf(Perm.SHELF_ARRANGE) else listOf(Perm.COUNT, Perm.COUNT_FREE, Perm.COUNT_BLIND)
+        is Route.CountDiff -> if (isArrangeId(r.sessionId)) listOf(Perm.SHELF_ARRANGE) else listOf(Perm.COUNT, Perm.COUNT_FREE, Perm.COUNT_BLIND)
         Route.SendDepot -> listOf(Perm.DEPOT_SEND)
         Route.ReceiveList, is Route.ReceiveDoc -> listOf(Perm.DEPOT_RECEIVE)
         Route.Orders, is Route.OrderPick -> listOf(Perm.ORDER_PICK)

@@ -121,6 +121,28 @@ test('serbest sayım ayrı izin ister; yönetici sayımına gönderim yalnız sa
   assert.strictEqual(r[0].ok, true, JSON.stringify(r));
 });
 
+test('kör raf sayımı: count_blind tek başına yeter, sayım kör kaydedilir; öteki sayımlara izin vermez', async () => {
+  await api('/kullanicilar', 'POST', { username: 'korcu', name: 'Körcü', pin: '1234', perms: ['count_blind'] });
+  const gonder = (ek) => depo.islemler('TRM-01', 'korcu', [op('COUNT_SUBMIT', 'korcu', { no: 'S-K', title: 'Raf sayımı (kör)', depot: 1, shelves: ['A-01-02'], lines: [], ...ek })])[0];
+  let r = gonder({ sessionId: 'LOCAL-K1', blind: true });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  const s = db.get("SELECT blind, status, source FROM count_session WHERE id='LOCAL-K1'");
+  assert.deepStrictEqual([s.blind, s.status, s.source], [1, 'CLOSED', 'TERMINAL']);
+  // Kör olmayan serbest sayım ve yöneticinin açtığı sayım bu izinle gönderilemez ("blind" yalnız LOCAL- sayımda geçerlidir).
+  r = gonder({ sessionId: 'LOCAL-K2' });
+  assert.deepStrictEqual([r.ok, r.code], [false, 'YETKI']);
+  r = gonder({ sessionId: 'YONETICI-1', blind: true });
+  assert.deepStrictEqual([r.ok, r.code], [false, 'YETKI']);
+  // Tersi: "sayım gönder" + "serbest sayım" izni kör sayım başlatmaya yetmez.
+  await api('/kullanici/korcu', 'PUT', { perms: ['count', 'count_free'] });
+  r = gonder({ sessionId: 'LOCAL-K3', blind: true });
+  assert.deepStrictEqual([r.ok, r.code], [false, 'YETKI']);
+  assert.match(r.error, /Raf sayımı başlat \(kör\)/);
+  r = gonder({ sessionId: 'LOCAL-K4' });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(db.get("SELECT blind FROM count_session WHERE id='LOCAL-K4'").blind, 0);
+});
+
 test('depo sınırı: Toybelen kullanıcısı Merkez\'de işlem yapamaz, kendi deposunda yapar', async () => {
   const merkez = depo.miktar(1, '101', 'A-01-01');
   const toy = depo.miktar(108, '101', 'T-01-01');

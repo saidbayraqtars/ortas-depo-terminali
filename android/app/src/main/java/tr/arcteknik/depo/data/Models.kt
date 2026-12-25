@@ -81,6 +81,9 @@ data class CountSession(
 
     /** Raf Düzenle oturumu: aynı yerel tablolar kullanılır ama sayım değildir (sayım listesinde görünmez, SHELF_ARRANGE olarak gider). */
     val arrange: Boolean get() = isArrangeId(id)
+
+    /** Bu terminalde "Raf sayımı başlat (kör)" ile açıldı: sonuç ekranı ve isimle arama da sistem / Vega adedini göstermez. */
+    val localBlind: Boolean get() = blind && id.startsWith("LOCAL-") && !arrange
 }
 
 /** Raf Düzenle oturumunun kimliği bu önekle başlar; `LOCAL-` öneki eşitlemede sunucuda yok diye silinmemesini sağlar (bkz. Db.applyHead). */
@@ -195,6 +198,8 @@ object Perm {
     const val SHELF_ARRANGE = "shelf_arrange"
     const val COUNT = "count"
     const val COUNT_FREE = "count_free"
+    /** Terminalde kör raf sayımı başlatmak ve göndermek (3.6.0+ yönetici); COUNT gerekmez. */
+    const val COUNT_BLIND = "count_blind"
     const val DEPOT_SEND = "depot_send"
     const val DEPOT_RECEIVE = "depot_receive"
     const val LABEL = "label"

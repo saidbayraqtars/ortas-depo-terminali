@@ -303,9 +303,10 @@ function uygula(op, p, h, { Ret, bilinen, yetkiDenetle }) {
       // Özel raf (SIPARIS SATIS): mal zaten sipariş hazırlığına ayrılmıştı, rafta stok tutulmaz.
     } else {
       yetkiDenetle(null, s.depo, shelf);
+      const once = d.miktar(s.depo, pid, shelf);
       d.miktarEkle(s.depo, pid, shelf, -qty, { ...h, kind: 'SIPARIS', ref });
       hareketId = db.get('SELECT MAX(id) AS id FROM movement WHERE op_id=?', h.opId)?.id ?? null;
-      if (d.miktar(s.depo, pid, shelf) <= EPS) d.terminalZimmetBosalt(s.depo, pid, shelf);
+      if (d.miktar(s.depo, pid, shelf) <= EPS) d.rafBosaldi(s.depo, pid, shelf, once);
     }
     db.run(
       'INSERT INTO siparis_toplama(siparis_id, sira, product_id, shelf, adet, ts, fiili_ts, user, device, op_id, movement_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',

@@ -304,9 +304,9 @@ test('taşı: miktar ve zimmet hedef rafa geçer; raf boşaltma her şeyi aktar�
   assert.strictEqual(depo.miktar(1, '101', 'C-09'), 15);
   assert.ok(depo.zimmetler(1, '101').some((z) => z.shelf === 'C-09'));
   assert.ok(!depo.zimmetler(1, '101').some((z) => z.shelf === 'A-01-01'));
-  // A-01-02: 101 × 5 ve 103 zimmeti
+  // A-01-02: 101 × 5 (taşınınca adresi de oldu) ve 103 zimmeti
   const b = depo.rafBosalt(1, 'A-01-02', 'D-01');
-  assert.deepStrictEqual(b, { urun: 1, zimmet: 1 });
+  assert.deepStrictEqual(b, { urun: 1, zimmet: 2 });
   assert.strictEqual(depo.miktar(1, '101', 'D-01'), 5);
   assert.ok(depo.zimmetler(1, '103').some((z) => z.shelf === 'D-01'));
   assert.strictEqual(depo.rafDetay(1, 'A-01-02').icerik.length, 0);
@@ -493,25 +493,25 @@ test('terminal işlemleri ürünü rafa zimmetler; boşalan raftan terminal zimm
   assert.deepStrictEqual(depo.zimmetler(1, '103').map((z) => z.shelf), ['T-01-01', 'T-01-02', 'T-02-01']);
   depo.islemler('TRM-01', 'ali', [op('TRANSFER', { productId: '103', from: 'T-01-02', to: 'T-02-01', qty: 1, depot: 1 })]);
   assert.deepStrictEqual(depo.zimmetler(1, '103').map((z) => z.shelf), ['T-01-01', 'T-02-01']);
-  // Excel/yönetici zimmeti raf boşalsa da kalır.
+  // Excel/yönetici zimmeti de raf boşalınca kalkar (Said, 2026-12-25; 3.5.0'a kadar kalıyordu).
   db.run("UPDATE product_home SET source='IMPORT' WHERE depo=1 AND product_id='103' AND shelf='T-01-01'");
   db.run("UPDATE product_home SET source='ADMIN' WHERE depo=1 AND product_id='103' AND shelf='T-02-01'");
   depo.islemler('TRM-01', 'ali', [op('TRANSFER', { productId: '103', from: 'T-02-01', to: 'T-03-01', qty: 99, depot: 1 })]);
   depo.islemler('TRM-01', 'ali', [op('TRANSFER', { productId: '103', from: 'T-01-01', to: 'T-03-01', qty: 99, depot: 1 })]);
-  assert.deepStrictEqual(depo.zimmetler(1, '103').map((z) => [z.shelf, z.source]), [['T-01-01', 'IMPORT'], ['T-02-01', 'ADMIN'], ['T-03-01', 'TERMINAL']]);
+  assert.deepStrictEqual(depo.zimmetler(1, '103').map((z) => [z.shelf, z.source]), [['T-03-01', 'TERMINAL']]);
 });
 
-test('sayımda bulunan ürün adressizse o rafa zimmetlenir; rafta yok sayılırsa terminal zimmeti kalkar', () => {
+test('sayımda bulunan ürün, başka adresi olsa da o rafa zimmetlenir; rafta yok sayılırsa terminal zimmeti kalkar', () => {
   db.run('DELETE FROM product_home');
   db.run("INSERT INTO count_session(id, no, title, blind, kind, status, source, created_at, depo) VALUES('C9','SAY-0009','Zimmet',1,'GENEL','OPEN','ADMIN',?,1)", Date.now());
   depo.islemler('TRM-01', 'ali', [op('COUNT_SUBMIT', { sessionId: 'C9', no: 'SAY-0009', shelves: ['A-01-01'], lines: [{ shelf: 'A-01-01', productId: '102', system: 0, counted: 3 }] }, Date.now() + 5000)]);
   assert.deepStrictEqual(depo.zimmetler(1, '102').map((z) => [z.shelf, z.source]), [['A-01-01', 'TERMINAL']]);
-  // Başka rafta bulununca ikinci adres eklenmez (zaten adresi var).
+  // Başka rafta da bulununca orası da adresi olur (3.6.0; önceden ikinci adres eklenmiyordu, Vega kartı eski kalıyordu).
   depo.islemler('TRM-01', 'ali', [op('COUNT_SUBMIT', { sessionId: 'C9', no: 'SAY-0009', shelves: ['B-01-01'], lines: [{ shelf: 'B-01-01', productId: '102', system: 0, counted: 2 }] }, Date.now() + 6000)]);
-  assert.deepStrictEqual(depo.zimmetler(1, '102').map((z) => z.shelf), ['A-01-01']);
+  assert.deepStrictEqual(depo.zimmetler(1, '102').map((z) => z.shelf), ['A-01-01', 'B-01-01']);
   // A-01-01'de artık yok denirse terminal adresi kalkar.
   depo.islemler('TRM-01', 'ali', [op('COUNT_SUBMIT', { sessionId: 'C9', no: 'SAY-0009', shelves: ['A-01-01'], lines: [] }, Date.now() + 7000)]);
-  assert.strictEqual(depo.zimmetler(1, '102').length, 0);
+  assert.deepStrictEqual(depo.zimmetler(1, '102').map((z) => z.shelf), ['B-01-01']);
 });
 
 test('raf adresi yazma ayarı eksikse sessiz kalmaz: durumda açık hata, başka depo zimmeti sayılır', async () => {

@@ -495,7 +495,7 @@ export default function Ayarlar({ kategori = '' }) {
                     : <>{durum.vega.rafAdresi.urun?.toLocaleString('tr-TR')} ürünün {durum.vega.rafAdresi.adres?.toLocaleString('tr-TR')} raf adresi {durum.vega.rafAdresi.alan} alanında. Son yazmada {durum.vega.rafAdresi.yazilan?.toLocaleString('tr-TR')} kart güncellendi.</>}
                   {durum.vega.rafAdresi.baskaDepo > 0 && <> {durum.vega.rafAdresi.baskaDepo.toLocaleString('tr-TR')} zimmet başka depoda; kartta tek alan olduğundan yalnız {durum.vega.rafAdresi.depoAd || 'seçili depo'} adresleri yazılır.</>}
                   {durum.vega.rafAdresi.elle > 0 && <> Vega'da elle değiştirilmiş {durum.vega.rafAdresi.elle} kartın üzerine yazıldı.</>}
-                  {durum.vega.rafAdresi.sigmayan > 0 && <> {durum.vega.rafAdresi.sigmayan} kartın adresleri {durum.vega.rafAdresi.uzunluk} karaktere sığmadı, ilk raflar yazıldı (ör. {durum.vega.rafAdresi.sigmayanListe.slice(0, 3).join(', ')}).</>}
+                  {durum.vega.rafAdresi.sigmayan > 0 && <> {durum.vega.rafAdresi.sigmayan} kartın adresleri {durum.vega.rafAdresi.uzunluk} karaktere sığmadı, önce malın durduğu raflar yazıldı (ör. {durum.vega.rafAdresi.sigmayanListe.slice(0, 3).join(', ')}).</>}
                 </p>
               </div>
             )}

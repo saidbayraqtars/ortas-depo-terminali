@@ -337,7 +337,7 @@ function Duzelt({ urun, konum, kapat, tamam }) {
       <Alan etiket="Raf" ipucu="Tanımlı bir raf kodu"><input className="inp mono" value={raf} onChange={(e) => setRaf(e.target.value.toUpperCase())} autoFocus={!konum} disabled={Boolean(konum)} /></Alan>
       <Alan etiket={`Raftaki miktar (${urun.unit})`} ipucu="0 yazılırsa ürün raftan kalkar"><input className="inp mono" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} autoFocus={Boolean(konum)} /></Alan>
       <Alan etiket="Not"><input className="inp" value={not} onChange={(e) => setNot(e.target.value)} placeholder="Neden düzeltildi" /></Alan>
-      <div className="notice info"><Icon name="info" /><p>Yalnız raf bilgisi değişir; Vega stoku değişmez. Vega'yı düzeltmek için sayım açın.</p></div>
+      <div className="notice info"><Icon name="info" /><p>Raftaki miktar ve ürünün raf adresi değişir; Vega stoku değişmez. Vega'yı düzeltmek için sayım açın.</p></div>
     </Modal>
   );
 }
@@ -354,7 +354,7 @@ function DepoSec({ depo, setDepo, kilitli }) {
   );
 }
 
-/** Ürünü başka rafa taşı; miktar boşsa raftakinin hepsi. Zimmetliyse zimmet de taşınabilir. */
+/** Ürünü başka rafa taşı; miktar boşsa raftakinin hepsi. Yeni raf ürünün adresi olur; eski rafta mal kalmazsa adresi kalkar. */
 export function Tasi({ urun, kaynak, kapat, tamam }) {
   const { toast } = useApp();
   const [hedef, setHedef] = useState('');
@@ -380,11 +380,13 @@ export function Tasi({ urun, kaynak, kapat, tamam }) {
       <div className="muted small">Kaynak: <span className="mono">{kaynak.shelf}</span>{kaynak.depoAd ? ` · ${kaynak.depoAd}` : ''} · rafta {miktar(kaynak.qty || 0)}</div>
       <Alan etiket="Hedef raf" ipucu="Tanımlı değilse açılır"><input className="inp mono" value={hedef} onChange={(e) => setHedef(e.target.value.toUpperCase())} autoFocus /></Alan>
       {kaynak.qty > 0 && <Alan etiket={`Miktar (${urun.unit})`} ipucu="Boş bırakılırsa raftakinin hepsi"><input className="inp mono" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} /></Alan>}
-      {kaynak.zimmet && (
+      {kaynak.zimmet === 'VEGA' ? (
         <label className="check">
           <input type="checkbox" checked={zimmet} onChange={() => setZimmet(!zimmet)} />
-          <span>Zimmeti de taşı{kaynak.zimmet === 'VEGA' ? " (Vega kartındaki adres kalır; yeni raf elle zimmetlenir)" : ''}</span>
+          <span>Yeni rafı elle verilmiş adres yap (Vega kartındaki eski adres kalır; onu Vega'da silin)</span>
         </label>
+      ) : (
+        <div className="muted small">Yeni raf ürünün adresi olur. {kaynak.shelf} rafında mal kalmazsa o adres kalkar.</div>
       )}
     </Modal>
   );

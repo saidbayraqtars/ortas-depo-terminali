@@ -82,6 +82,8 @@ fun ProductSearchDialog(
      * true dönerse okutma işlendi (pencere kapanır), false dönerse okunan metin arama kutusuna yazılır.
      */
     onScan: ((String) -> Boolean)? = null,
+    /** Kör sayım: sonuçlarda Vega stoku yazmaz. */
+    hideStock: Boolean = false,
 ) {
     var q by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     var results by remember { mutableStateOf<List<Product>?>(null) }
@@ -187,7 +189,7 @@ fun ProductSearchDialog(
                             Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 2)
                             MonoText(p.code, size = 12, weight = FontWeight.Medium, color = C.Muted)
                         }
-                        Column(horizontalAlignment = Alignment.End) {
+                        if (!hideStock) Column(horizontalAlignment = Alignment.End) {
                             MonoText(fmt(p.vegaStock), size = 15)
                             Text(p.unit.lowercase(), fontSize = 11.sp, color = C.Muted)
                         }
@@ -220,6 +222,8 @@ fun ProductScanField(
     expects: String? = null,
     /** Pasif kart okutulunca sorulsun mu; Ürün Sorgu (ve onu açan ana ekran) sormaz, uyarı ürün kartının üstünde durur. */
     askPassive: Boolean = true,
+    /** Kör sayım: "İsimle ara" sonuçlarında Vega stoku yazmaz. */
+    hideStock: Boolean = false,
 ) {
     var search by remember { mutableStateOf<Pair<String, String?>?>(null) }
     // Vega'da pasif ama rafta duran kart: ilk okutmada sorulur, "Yine de devam" denince bu ekranda bir daha sorulmaz.
@@ -266,6 +270,7 @@ fun ProductScanField(
             onDismiss = { search = null },
             // Pencere açıkken okutulan ürün/raf/belge yine işlenir; tanınmayan kod arama kutusuna yazılır.
             onScan = { code -> route(code).also { if (it) search = null } },
+            hideStock = hideStock,
         )
     }
     passiveAsk?.let { p ->

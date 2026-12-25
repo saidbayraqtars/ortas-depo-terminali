@@ -42,17 +42,6 @@ function secilen(ids) {
   return s.sort((a, b) => a.created_at - b.created_at || trSirala(a.no, b.no));
 }
 
-/** `id` sayımının kaynak zinciri (yeniden sayım → asıl sayım …). */
-function kaynaklari(id) {
-  const out = new Set();
-  let k = db.get('SELECT kaynak FROM count_session WHERE id=?', id)?.kaynak;
-  while (k && !out.has(k)) {
-    out.add(k);
-    k = db.get('SELECT kaynak FROM count_session WHERE id=?', k)?.kaynak;
-  }
-  return out;
-}
-
 // Sayımların arasındaki Vega hareketleri: aralık geçmiştedir, değişmez. Ekran birkaç saniyede bir yenilendiği için son sonuçlar saklanır.
 const araBellek = new Map();
 /**
@@ -97,13 +86,25 @@ async function aradakiHareket(depoNo, rafsiz, istek) {
   return out;
 }
 
+/**
+ * Seçilen ürünler tek yeni sayım olarak terminale verilir (İsmail, 2026-12-25). Kaynak yalnız o ürünleri saymış sayımlardır; hiçbiri
+ * saymadıysa ("Sayılmayan stoklu ürünleri ekle" satırı) seçilenlerin hepsi. Yeni sayım gelince listede birlikte seçilir: rafta son
+ * sayılan, rafsızda yeniden sayım geçerli olur.
+ */
+function yenidenSay({ sayimlar, urunler, ...ayar } = {}) {
+  const s = secilen(sayimlar);
+  const pidler = [...new Set((Array.isArray(urunler) ? urunler : []).map(String))];
+  const sayan = s.filter((x) => pidler.some((pid) => db.get('SELECT 1 FROM count_line WHERE session_id=? AND product_id=?', x.id, pid)));
+  return depo.yenidenSayimAc((sayan.length ? sayan : s).map((x) => x.id), { ...ayar, urunler: pidler });
+}
+
 async function hesapla(ids, { dahil = false } = {}) {
   const sayimlar = secilen(ids);
   const depoNo = sayimlar[0].depo;
   const rafsiz = sayimlar[0].kind === 'RAFSIZ';
   const secili = new Set(sayimlar.map((s) => s.id));
   const ozetler = new Map(sayimlar.map((s) => [s.id, depo.sayimOzet(s.id, { dahilSayilmayan: dahil })]));
-  const atalar = new Map(sayimlar.map((s) => [s.id, kaynaklari(s.id)]));
+  const atalar = new Map(sayimlar.map((s) => [s.id, depo.sayimAtalari(s.id)]));
   // Raflı: seçili sayımların herhangi birinde sayılmış raf "sayılmadı" değildir.
   const sayilanRaflar = new Set(rafsiz ? [] : [...ozetler.values()].flatMap((o) => o.raflar));
 
@@ -174,7 +175,8 @@ async function hesapla(ids, { dahil = false } = {}) {
     const ham = kaynak ? yuvarla(kaynak.u.farkHam + (rafsiz ? sayilan - kaynak.u.sayilan : 0)) : yuvarla(hedef - u0.vegaStock);
     const sayilmayan = new Map();
     for (const p of hepsi) for (const r of p.u.sayilmayanRaflar) if (!sayilanRaflar.has(r.shelf)) sayilmayan.set(r.shelf, r);
-    const yeniden = parcalar.map((p) => p.u.yenidenSayim).filter((y) => y && !secili.has(y.id));
+    // Seçili yeniden sayımda ürün henüz sayılmadıysa beklenir: gelmeden stok düzeltilirse sayım boşa giderdi.
+    const yeniden = parcalar.map((p) => p.u.yenidenSayim).filter((y) => y && !(secili.has(y.id) && sayan.some((p) => p.s.id === y.id)));
     const x = {
       productId: pid,
       code: u0.code,
@@ -202,7 +204,9 @@ async function hesapla(ids, { dahil = false } = {}) {
     };
     if (!duzeltildi) {
       if (acik.some((p) => p.u.bekleyenSupheli)) x.nedenler.push('Rafa bekleyen kaydın yalnız bir kısmı Vega stokuna uyuyor');
-      if (acik.some((p) => p.u.kontrol && !p.u.bekleyenSupheli)) x.nedenler.push('Sayım sırasında Vega hareketi var, sayılmadan önce mi sonra mı olduğu bilinmiyor');
+      const okumasiz = acik.some((p) => p.u.kontrol && p.u.belirsiz === null);
+      if (okumasiz) x.nedenler.push('Sayım saatine ait Vega okuması yok');
+      if (acik.some((p) => p.u.kontrol && !p.u.bekleyenSupheli && p.u.belirsiz !== null)) x.nedenler.push('Sayım sırasında Vega hareketi var, sayılmadan önce mi sonra mı olduğu bilinmiyor');
       if (dis.length) x.nedenler.push(`${dis.map((d) => d.no).join(', ')} sayımında da sayıldı, o sayım seçili değil`);
       const zamanlar = parcalar.map((p) => p.u.anlar).filter(Boolean);
       if (kaynak && parcalar.length > 1 && parcalar.every((p) => !p.u.zamansiz) && zamanlar.length > 1) {
@@ -217,7 +221,7 @@ async function hesapla(ids, { dahil = false } = {}) {
     const ara = await aradakiHareket(depoNo, rafsiz, araIstek);
     for (const { pid, x } of araIstek) {
       const b = ara.get(pid);
-      if (b === null) x.nedenler.push('Sayım saatine ait Vega okuması yok');
+      if (b === null && !x.nedenler.includes('Sayım saatine ait Vega okuması yok')) x.nedenler.push('Sayım saatine ait Vega okuması yok');
       else if (Math.abs(b) > EPS) x.nedenler.push(`Sayımların arasında Vega'da ${b > 0 ? '+' : '−'}${Math.abs(b)} hareket (satış vb.) var, hangi yerden olduğu bilinmiyor`);
     }
   } catch (e) {
@@ -438,4 +442,4 @@ async function excel(o) {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-module.exports = { hesapla, duzelt, geriAl, gecmis, excel };
+module.exports = { hesapla, yenidenSay, duzelt, geriAl, gecmis, excel };

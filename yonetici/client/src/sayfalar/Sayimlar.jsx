@@ -345,10 +345,11 @@ function YenidenRozet({ u }) {
 /**
  * Yeniden say: sayımdan işaretlenen ürünler yeni bir ürün bazlı sayım olarak terminale verilir ("iş emri"). Komple sayım geri
  * çevrilmez; bu sayım olduğu gibi kalır, yalnız bu ürünlerin farkı onayda varsayılan seçilmez.
+ * `birlesik` (Birleştir ekranı): { sayimlar, depo, depoAd, rafsiz }; ürünler birden çok sayımdan gelir, tek yeni sayım açılır.
  */
-function YenidenSayPenceresi({ ozet, urunler, kapat, tamam }) {
+export function YenidenSayPenceresi({ ozet, birlesik, urunler, kapat, tamam }) {
   const { toast } = useApp();
-  const s = ozet.oturum;
+  const s = birlesik ? { depo: birlesik.depo, depoAd: birlesik.depoAd, kind: birlesik.rafsiz ? 'RAFSIZ' : 'RAF', no: birlesik.sayimlar.map((x) => x.no).join(', ') } : ozet.oturum;
   const rafsiz = s.kind === 'RAFSIZ';
   const [title, setTitle] = useState('');
   const [blind, setBlind] = useState(true);
@@ -358,7 +359,7 @@ function YenidenSayPenceresi({ ozet, urunler, kapat, tamam }) {
   const ac = async () => {
     setMesgul(true);
     try {
-      const r = await api(`/sayim/${s.id}/yeniden-say`, { method: 'POST', body: { urunler: urunler.map((u) => u.productId), title: title.trim() || undefined, blind, note, personel } });
+      const r = await api(birlesik ? '/sayim-birlestir/yeniden-say' : `/sayim/${s.id}/yeniden-say`, { method: 'POST', body: { sayimlar: birlesik?.sayimlar.map((x) => x.id), urunler: urunler.map((u) => u.productId), title: title.trim() || undefined, blind, note, personel } });
       const atlanan = r.atlanan?.length ? ` Rafı olmadığı için atlandı: ${r.atlanan.join(', ')}.` : '';
       toast(`${r.no} açıldı (${s.depoAd}): ${r.urun} ürün${rafsiz ? '' : `, ${r.raf} raf`}; terminallerde bir dakika içinde görünür.${atlanan}`, Boolean(atlanan));
       tamam(r.id);
@@ -373,18 +374,20 @@ function YenidenSayPenceresi({ ozet, urunler, kapat, tamam }) {
       <div className="notice info">
         <Icon name="info" />
         <p>
-          {urunler.length} ürün, <b>{s.no}</b> sayımından ayrılıp yeni bir sayım olarak terminallere verilir.{' '}
+          {urunler.length} ürün{birlesik ? ' tek' : <>, <b>{s.no}</b> sayımından ayrılıp</>} yeni bir sayım olarak terminallere verilir.{' '}
           {rafsiz
             ? 'Terminalde raf okutulmadan yalnız bu ürünler okutulur; başka ürün sayıma girmez. Terminal 3.1.0 gerekir.'
             : 'Terminal, ürünlerin sayıldığı rafları sayar; yalnız bu ürünleri okutmaya izin verir, raftaki başka ürünlere dokunulmaz.'}{' '}
-          {s.no} olduğu gibi kalır; bu ürünlerin farkı onayında varsayılan seçilmez. Yeni sayım <b>{s.depoAd}</b> deposunda açılır, başka depoya düşmez.
+          {birlesik
+            ? 'Seçili sayımlar olduğu gibi kalır. Yeni sayım gelince soldan onu da işaretleyin: bu ürünlerde yeni sayılan geçerli olur.'
+            : `${s.no} olduğu gibi kalır; bu ürünlerin farkı onayında varsayılan seçilmez.`} Yeni sayım <b>{s.depoAd}</b> deposunda açılır, başka depoya düşmez.
         </p>
       </div>
       <div className="chip-list" style={{ maxHeight: 120, overflow: 'auto' }}>
         {urunler.slice(0, 40).map((u) => <span key={u.productId} className="chip" title={u.name}>{u.code}</span>)}
         {urunler.length > 40 && <span className="muted small">+{urunler.length - 40}</span>}
       </div>
-      <Alan etiket="Başlık" ipucu="Terminalde görünür"><input className="inp" value={title} placeholder={`${s.no} yeniden sayım`} onChange={(e) => setTitle(e.target.value)} autoFocus /></Alan>
+      <Alan etiket="Başlık" ipucu="Terminalde görünür"><input className="inp" value={title} placeholder={birlesik ? 'Birleşik yeniden sayım' : `${s.no} yeniden sayım`} onChange={(e) => setTitle(e.target.value)} autoFocus /></Alan>
       <PersonelSecici depo={s.depo} secili={personel} degis={setPersonel} />
       <label className="check"><input type="checkbox" checked={blind} onChange={(e) => setBlind(e.target.checked)} /><span><b>Kör sayım</b><br /><span className="muted small">Sayan kişi sistemdeki miktarı görmez. Yeniden sayımda önerilir.</span></span></label>
       <Alan etiket="Not" ipucu="Terminalde görünmez; sayım listesinde kalır"><input className="inp" value={note} onChange={(e) => setNote(e.target.value)} /></Alan>
@@ -702,7 +705,7 @@ export function SayimDetay({ id, yenileListe }) {
         const islemAcik = ['OPEN', 'CLOSED'].includes(s.status);
         return (
           <>
-            <SayfaBaslik baslik={s.title} alt={<>{s.no} · {s.depoAd} · {s.kind === 'GENEL' ? 'Genel sayım' : rafsiz ? (s.urunSayisi ? `Rafsız · ${s.urunSayisi} ürün` : 'Rafsız') : s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi} ürün` : 'Raflı'}{s.kaynak && <> · <a href={`#/sayim/${s.kaynak}`}>{s.kaynakNo || 'sayım'}'den yeniden sayım</a></>}{s.scope && !s.urunSayisi ? ` (${s.scope.split(',').join(', ')})` : ''}{s.blind ? ' · kör' : ''} · {rafsiz ? `${o.toplam.terminal} terminal saydı · ${o.toplam.urun - o.toplam.sayilmadi} ürün okutuldu` : `${o.raflar.length} raf sayıldı${o.kapsam ? ` / ${o.kapsam.raf}` : ''}`}</>} geri={['/sayimlar', 'Sayımlar']}>
+            <SayfaBaslik baslik={s.title} alt={<>{s.no} · {s.depoAd} · {s.kind === 'GENEL' ? 'Genel sayım' : rafsiz ? (s.urunSayisi ? `Rafsız · ${s.urunSayisi} ürün` : 'Rafsız') : s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi} ürün` : 'Raflı'}{s.kaynaklar?.length > 1 ? <> · {s.kaynaklar.map((k, i) => <React.Fragment key={k.id}>{i > 0 && ', '}<a href={`#/sayim/${k.id}`}>{k.no || 'sayım'}</a></React.Fragment>)} için yeniden sayım</> : s.kaynak && <> · <a href={`#/sayim/${s.kaynak}`}>{s.kaynakNo || 'sayım'}'den yeniden sayım</a></>}{s.scope && !s.urunSayisi ? ` (${s.scope.split(',').join(', ')})` : ''}{s.blind ? ' · kör' : ''} · {rafsiz ? `${o.toplam.terminal} terminal saydı · ${o.toplam.urun - o.toplam.sayilmadi} ürün okutuldu` : `${o.raflar.length} raf sayıldı${o.kapsam ? ` / ${o.kapsam.raf}` : ''}`}</>} geri={['/sayimlar', 'Sayımlar']}>
               <Rozet tur={SAYIM_DURUM[s.status][1]}>{SAYIM_DURUM[s.status][0]}</Rozet>
               <Btn icon="export" onClick={() => indir(`/sayim/${id}/csv?tur=${gorunum === 'raf' ? 'raf' : 'urun'}${dahil ? '&dahil=1' : ''}`, `${s.no}.csv`).catch((e) => toast(e.message, true))}>CSV</Btn>
               <Btn icon="export" kisayol="X" disabled={!o.urunler.length} onClick={() => setExcel(true)}>Excel</Btn>

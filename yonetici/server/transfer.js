@@ -324,7 +324,7 @@ function gonderRafla(from, to, pid, raflar, rafsiz, h, izinli = () => true) {
     const vardi = d.miktar(from, pid, shelf);
     const not = q - vardi > EPS ? ` · rafta ${vardi} vardı, ${yuvarla(q - vardi)} fazlası da gitti` : '';
     d.miktarEkle(from, pid, shelf, -q, { ...h, kind: 'TRANSFER_OUT_DEPO', ref: `→ ${hedef}${not}` });
-    if (d.miktar(from, pid, shelf) <= EPS) d.terminalZimmetBosalt(from, pid, shelf);
+    if (d.miktar(from, pid, shelf) <= EPS) d.rafBosaldi(from, pid, shelf, vardi);
     out.push({ shelf, qty: q, otomatik: 0 });
   }
   let kalan = rafsiz;
@@ -339,7 +339,7 @@ function gonderRafla(from, to, pid, raflar, rafsiz, h, izinli = () => true) {
       kalan = yuvarla(kalan - al);
       const yetmedi = kalan > EPS && r === stoklu[stoklu.length - 1] ? ` (raf stoku yetmedi, ${kalan} rafsız geçti)` : '';
       d.miktarEkle(from, pid, r.shelf, -al, { ...h, kind: 'TRANSFER_OUT_DEPO', ref: `→ ${hedef} · raf otomatik seçildi${yetmedi}` });
-      if (d.miktar(from, pid, r.shelf) <= EPS) d.terminalZimmetBosalt(from, pid, r.shelf);
+      if (d.miktar(from, pid, r.shelf) <= EPS) d.rafBosaldi(from, pid, r.shelf, r.qty);
       out.push({ shelf: r.shelf, qty: al, otomatik: 1 });
     }
   }

@@ -525,13 +525,13 @@ class Repo(val db: Db, val prefs: Prefs) {
 
     // ---- Sayım ---------------------------------------------------------------------------
 
-    /** Yönetici oturum açmadıysa terminalde serbest sayım başlatılır. */
-    fun startFreeCount(): CountSession {
+    /** Yönetici oturum açmadıysa terminalde serbest sayım başlatılır. [blind]: kör raf sayımı, sistem ve Vega adedi gösterilmez. */
+    fun startFreeCount(blind: Boolean = false): CountSession {
         val id = "LOCAL-" + UUID.randomUUID().toString().take(8)
         val no = "SAY-T" + (System.currentTimeMillis() / 1000 % 100000)
         db.writableDatabase.execSQL(
             "INSERT INTO count_session(id, no, title, blind, status, depot) VALUES(?,?,?,?,?,?)",
-            arrayOf<Any>(id, no, "Serbest sayım", 0, "OPEN", db.depot),
+            arrayOf<Any>(id, no, if (blind) "Raf sayımı (kör)" else "Serbest sayım", if (blind) 1 else 0, "OPEN", db.depot),
         )
         changed()
         return db.countSession(id)!!
@@ -666,7 +666,8 @@ class Repo(val db: Db, val prefs: Prefs) {
             val system = db.shelfContents(shelf, dep).filter { it.qty > 0 && session?.covers(it.product.id) != false }.associateBy { it.product.id }
             // Canlı sayım: fark rafın açıldığı andaki içeriğe göre; sonra başka terminalin koyduğu/aldığı ayrı (after) gösterilir,
             // sunucu da onu sayılana ekler (2.2.0+ yönetici).
-            val snap = if (session?.arrange == true) null else db.shelfSnapshot(sessionId, shelf)
+            // Ürün bazlı sayımda açılıştaki öteki ürünler de elenir; yoksa sonuçta "0 sayıldı" diye fark gibi görünürlerdi.
+            val snap = if (session?.arrange == true) null else db.shelfSnapshot(sessionId, shelf)?.filterKeys { session?.covers(it) != false }
             if (snap != null) {
                 for (pid in counted.keys + snap.keys + system.keys) {
                     val product = counted[pid]?.product ?: system[pid]?.product ?: db.productById(pid, dep) ?: continue
@@ -719,6 +720,8 @@ class Repo(val db: Db, val prefs: Prefs) {
             val payload = JSONObject().put("sessionId", session.id).put("no", session.no).put("title", session.title).put("depot", session.depot)
                 .put("shelves", JSONArray(db.countedShelves(session.id))).put("lines", lines).put("user", user)
             if (shelfTimes.length() > 0) payload.put("shelfTimes", shelfTimes)
+            // Terminalde başlatılan kör sayım: sunucu count_blind iznine bakar ve sayımı kör kaydeder. Eski yönetici alanı yok sayar.
+            if (session.localBlind) payload.put("blind", true)
             if (session.users != null) {
                 payload.put("finish", true)
                 leaveCount(w, session, user)
@@ -733,7 +736,7 @@ class Repo(val db: Db, val prefs: Prefs) {
             db.insertOp(w, if (arrange) {
                 op(OpType.SHELF_ARRANGE, payload, "Raf düzenle · ${session.no}|${diffs.size} kalem, $changedCount değişti")
             } else {
-                op(OpType.COUNT_SUBMIT, payload, "Sayım · ${session.no}|${diffs.size} kalem, $changedCount farklı")
+                op(OpType.COUNT_SUBMIT, payload, "Sayım · ${session.no}|${diffs.size} kalem" + if (session.localBlind) "" else ", $changedCount farklı")
             })
             w.setTransactionSuccessful()
         } finally {

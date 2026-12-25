@@ -26,8 +26,12 @@ Sistem iki parçadır:
    Terminal yetkiye göre menüyü daraltır; yetkisiz işlem sunucuda da reddedilir. Yanlış yazılan depo fişini **Vega'ya yazılanlar** sayfasından, yanlış rafa kaldırılan malı **Hareketler** sayfasında satırdaki **Geri al** ile geri alabilirsiniz.
 6. **Cihazlar › Yeni cihaz** (TRM-01…): açılan pencerede iki QR var (aşağıda).
 7. İstenirse **Ayarlar › Vega'daki raf adresi**: stok kartı alanı (Ortaş: KOD10), raflar hangi depoda, **Program bu alana yazsın**.
-   Terminalde rafa kaldırılan, transfer edilen ya da sayımda bulunan ürünün rafı o ürünün adresi olur ve ~3 sn sonra karta yazılır
-   (Excel ve yönetici zimmetleri de). Alan boşsa ya da kartlarda yoksa Ayarlar'da ve günlükte açık uyarı çıkar. Kartta tek alan
+   Terminalde rafa kaldırılan, transfer edilen ya da sayımda bulunan ürünün rafı, ürünün başka adresi olsa da adresi olur ve ~3 sn sonra
+   karta yazılır (3.6.0'a kadar sayım yalnız adressiz ürüne adres veriyordu; ilk açılışta eski sayımların rafları da tamamlanır). Yönetici
+   ekranından miktar düzeltme, taşıma ve Excel miktar aktarımı da adres verir. Karta sığmayan ürünlerde önce malın durduğu raflar yazılır.
+   Ürün bir raftan bütünüyle çıkınca (taşındı, alındı, 0 sayıldı) o rafın adresi kalkar, Excel'den ya da elle verilmiş olsa da; mal yeniden
+   konunca geri yazılır. Listede adresi olup programda hiç stoğu görünmemiş raf silinmez (orada sayılmamış mal olabilir); rafa kaldırma ya da
+   depo transferi geri alınırken de Excel ve yönetici adresi kalır. Alan boşsa ya da kartlarda yoksa Ayarlar'da ve günlükte açık uyarı çıkar. Kartta tek alan
    olduğundan yalnız seçili deponun adresleri yazılır. İlk yazma o alandaki eski bilgiyi bütün kartlardan siler (programda saklanır).
    Vega'yı okuma aralığı **Ayarlar › Sunucu › Vega yenileme** (varsayılan 60 sn); Özet'te son deneme, süre ve hata görünür,
    günlükte her okuma bir satırdır. İçerik değişmediyse terminallere haber gitmez.
@@ -120,7 +124,7 @@ yerine ad yazılırsa da aynı liste açılır. Ürün kodu da okutulabilir ya d
   **Okutulmayan ürünler yerinde kalsın** anahtarı açıkken okutulan adet rafta olanın üstüne eklenir (rafta 12 varken 2 okutulursa 14 olur; satırın altında "Rafta vardı 12" yazar, toplam miktar elle düzeltilebilir)
   ve rafta duran diğer ürünlere dokunulmaz (1.12.0+, varsayılan); kapalıyken satır 0'dan başlar, raf okutulana eşitlenir ve okutulmayan ürün raftan
   çıkar (ekran bunu önceden listeler). Ürünü rafta silmek için miktarını 0 yapın ya da hiç ürün okutmadan **Raf boş** deyin;
-  adresi olmayan ürünün adresi o raf olur. **Sayım oturumu açılmaz, yönetici onayı gerekmez, Vega'ya hiçbir şey yazılmaz**
+  okutulan ürünün adresi o raf olur. **Sayım oturumu açılmaz, yönetici onayı gerekmez, Vega'ya hiçbir şey yazılmaz**
   (raf adresi KOD10'a yazılması açıksa yazılır). Yetki: Kullanıcılar › **Raf düzenle** izni (Depo görevlisi şablonunda var;
   özel izin listesi verilmiş kullanıcılara yönetici programından ayrıca işaretlenir).
   Yarım kalan düzenleme menüden tekrar girilince kaldığı yerden sürer.
@@ -134,6 +138,9 @@ yerine ad yazılırsa da aynı liste açılır. Ürün kodu da okutulabilir ya d
   "Sayılmayan stoklu ürünleri ekle" ile dahil edilir.
 - Yanlış onay **Onayı geri al** ile Vega'dan silinir.
 - Terminalde başlatılan serbest sayım, gönderilince "Onay bekliyor" olarak gelir.
+- **Raf sayımı başlat (kör)** yetkisi (3.6.0+) verilen kişi terminalde raf sayımını kendisi açar; sayım ekranı, sonuç ekranı ve isimle arama
+  sistemdeki ve Vega'daki adedi göstermez. Bu yetki tek başına yeter, "Sayım gönder" gerekmez. "Tam yetkili" kullanıcılarda kendiliğinden açıktır.
+  Ürün Sorgu ekranı herkese açıktır ve stoku gösterir.
 
 ## 7. Şubeler (VPN)
 

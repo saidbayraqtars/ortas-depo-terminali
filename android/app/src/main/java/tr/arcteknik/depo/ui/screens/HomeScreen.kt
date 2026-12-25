@@ -58,7 +58,7 @@ fun HomeScreen(vm: AppVm, online: Boolean, version: Int) {
     // Rafa bekleyen mal ürün bazlı: sayı, bekleyen ürün (satır) sayısıdır. Yalnız çalışılan deponun bekleyeni sayılır: Toybelen'de
     // Merkez'in ~1000 bekleyeni rozette görünüyordu (Batuhan, 2026-11-20); Rafa Kaldır listesi de varsayılan olarak bu depoyu gösterir.
     val openReceipts = remember(version, vm.user, db.depot) { db.receipts(true).filter { it.depot == db.depot && vm.canDepot(it.depot) }.sumOf { it.lineCount - it.doneLines } }
-    val openCounts = remember(version, vm.user) { db.countSessions().count { vm.canDepot(it.depot) && it.visibleTo(vm.userName) } }
+    val openCounts = remember(version, vm.user) { db.countSessions().count { vm.canSeeCount(it) } }
     val pending = remember(version) { db.pendingOpCount() }
     val transfer = remember(version) { vm.repo.transferInfo() }
     val lastSync = vm.repo.prefs.lastSync
@@ -151,7 +151,7 @@ fun HomeScreen(vm: AppVm, online: Boolean, version: Int) {
                 if (vm.can(Perm.SHELF_ARRANGE)) add { m -> Tile("Raf Düzenle", if (halfArrange) "Yarım kalan var" else "Rafa mal tanımla", Ic.Layers, 0, m, warn = halfArrange) {
                     if (vm.canDepot(db.depot)) vm.go(Route.Count(vm.repo.startArrange().id)) else vm.error("Bu depoda işlem yapma yetkiniz yok")
                 } }
-                if (vm.can(Perm.COUNT) || vm.can(Perm.COUNT_FREE)) add { m -> Tile("Sayım", "Raf ya da tam sayım", Ic.Clipboard, openCounts, m) { vm.go(Route.Counts) } }
+                if (vm.can(Perm.COUNT) || vm.can(Perm.COUNT_FREE) || vm.can(Perm.COUNT_BLIND)) add { m -> Tile("Sayım", "Raf ya da tam sayım", Ic.Clipboard, openCounts, m) { vm.go(Route.Counts) } }
                 if (transfer.on) {
                     // Ürün bazlı kabul listesinde sayaç bekleyen ürün sayısıdır (tek liste), belge bazlıda gönderim sayısı.
                     val waiting = transfer.incoming.filter { it.to == db.depot && vm.canDepot(it.to) }.sumOf { if (it.id.startsWith("URUN-")) it.lines.size else 1 }

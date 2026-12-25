@@ -660,7 +660,7 @@ function yoneticiApi() {
     const qty = Number(b.qty);
     if (!b.productId || !shelf || !Number.isFinite(qty) || qty < 0) throw Object.assign(new Error('Ürün, raf ve miktar gerekli'), { status: 400 });
     if (!depo.rafVarMi(d, shelf)) throw Object.assign(new Error(`${shelf}, ${depo.depoAdi(d)} deposunda tanımlı bir raf değil`), { status: 400 });
-    db.tx(() => depo.miktarAyarla(d, String(b.productId), shelf, qty, { kind: 'ADJUST', ref: String(b.not || 'Yönetici düzeltmesi').slice(0, 100), user: 'yönetici', device: 'PC' }));
+    depo.miktarDuzelt(d, String(b.productId), shelf, qty, b.not);
     depo.degisti();
     return { ok: true };
   }));
@@ -1102,6 +1102,10 @@ function yoneticiApi() {
     const b = req.body || {};
     return sayimBirlestir.duzelt({ sayimlar: b.sayimlar, urunler: b.urunler, dahil: Boolean(b.dahil) });
   }));
+  r.post('/sayim-birlestir/yeniden-say', sar((req) => {
+    const b = req.body || {};
+    return sayimBirlestir.yenidenSay({ sayimlar: b.sayimlar, urunler: b.urunler, title: b.title, blind: b.blind, note: b.note, personel: b.personel });
+  }));
   r.post('/sayim-birlestir/:id/geri-al', sar(async (req) => sayimBirlestir.geriAl(req.params.id)));
 
   // Hareketler ve işlem günlüğü
@@ -1427,6 +1431,11 @@ async function baslat({ veriKlasoru, apkKlasoru, arayuz, host = '0.0.0.0', port 
     depo.rafDuzenleAdresleri();
   } catch (e) {
     log.hata('Raf Düzenle adresleri verilemedi', e);
+  }
+  try {
+    depo.sayimAdresleri();
+  } catch (e) {
+    log.hata('Sayılan rafların adresleri verilemedi', e);
   }
   depo.vegaYenile('açılış').catch(() => {});
   depo.vegaZamanla();

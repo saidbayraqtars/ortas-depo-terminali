@@ -83,7 +83,7 @@ test('rafta olup okutulmayan ürün raftan çıkar, çıkınca terminal adresi d
   assert.ok(!depo.zimmetler(1, '101').some((z) => z.shelf === 'A-01-01'));
 });
 
-test('ürünün başka adresi varsa o da korunur, düzenlenen raf ek adres olur (Vega kartına yazılan adres); Excel/yönetici adresi raf boşalınca silinmez', () => {
+test('ürünün başka adresi varsa o da korunur, düzenlenen raf ek adres olur (Vega kartına yazılan adres); hiç stoğu görünmemiş liste adresi boş bildirilince silinmez', () => {
   db.run('DELETE FROM product_home');
   depo.zimmetEkle(1, '103', 'B-01-01', 'IMPORT');
   depo.islemler('TRM-01', 'ali', [duzenle('ali', { shelves: ['A-01-02'], lines: [satir('A-01-02', '103', 3)] }, Date.now() + 3000)]);
@@ -94,8 +94,8 @@ test('ürünün başka adresi varsa o da korunur, düzenlenen raf ek adres olur 
     'adresi olan ürüne de düzenlenen raf adres olur (Toybelen: B2B liste kopyası her ürüne adres vermişti, Vega\'ya yazılmıyordu)',
   );
   depo.islemler('TRM-01', 'ali', [duzenle('ali', { shelves: ['B-01-01'], lines: [] }, Date.now() + 4000)]);
-  assert.deepStrictEqual(depo.zimmetler(1, '103').map((z) => z.shelf), ['A-01-02', 'B-01-01'], 'IMPORT adresi raf boş sayılınca silinmez');
-  // Düzenlenen raf sonradan boşaltılırsa yalnız terminalden gelen adres kalkar.
+  assert.deepStrictEqual(depo.zimmetler(1, '103').map((z) => z.shelf), ['A-01-02', 'B-01-01'], 'B-01-01 programda hiç dolu görünmedi: liste adresi kalır');
+  // Düzenlenen raf sonradan boşaltılırsa onun adresi kalkar.
   depo.islemler('TRM-01', 'ali', [duzenle('ali', { shelves: ['A-01-02'], lines: [] }, Date.now() + 4500)]);
   assert.deepStrictEqual(depo.zimmetler(1, '103').map((z) => z.shelf), ['B-01-01']);
 });

@@ -75,11 +75,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 
 @Composable
 fun CountListScreen(vm: AppVm, online: Boolean, version: Int) {
-    val sessions = remember(version, vm.user) { vm.repo.db.countSessions().filter { vm.canDepot(it.depot) && it.visibleTo(vm.userName) } }
-    Screen("Sayım", online = online, onBack = { vm.back() }, scroll = false, footer = if (vm.can(Perm.COUNT_FREE) && vm.canDepot(vm.repo.db.depot)) ({
-        SecondaryButton("Serbest sayım başlat", { vm.go(Route.Count(vm.repo.startFreeCount().id)) })
+    val sessions = remember(version, vm.user) { vm.repo.db.countSessions().filter { vm.canSeeCount(it) } }
+    val blind = vm.can(Perm.COUNT_BLIND)
+    val free = vm.can(Perm.COUNT_FREE)
+    Screen("Sayım", online = online, onBack = { vm.back() }, scroll = false, footer = if ((blind || free) && vm.canDepot(vm.repo.db.depot)) ({
+        if (blind) SecondaryButton("Raf sayımı başlat (kör)", { vm.go(Route.Count(vm.repo.startFreeCount(blind = true).id)) })
+        if (free) SecondaryButton("Serbest sayım başlat", { vm.go(Route.Count(vm.repo.startFreeCount().id)) })
     }) else null) {
-        Hint("Yönetici programında açılan sayımlar burada görünür.")
+        Hint(if (vm.can(Perm.COUNT)) "Yönetici programında açılan sayımlar burada görünür." else "Başlattığınız sayımlar burada görünür.")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(sessions, key = { it.id }) { s ->
                 val lines = remember(version) { vm.repo.db.countedShelves(s.id).size }
@@ -398,6 +401,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                         else -> false
                     }
                 },
+                hideStock = session.localBlind,
             )
             elsewhereNote?.takeIf { it.first == "$shelf|${it.second.id}" }?.let { (key, p) ->
                 val l = elsewhere[key].orEmpty()
@@ -539,6 +543,9 @@ fun CountDiffScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String)
     val written = diffs.count { it.counted > 0 && it.diff != 0.0 }
     val removed = diffs.count { it.counted <= 0 && it.system > 0 }
     var confirm by remember { mutableStateOf(false) }
+    // Terminalde başlatılan kör sayım: sistem adedi, fark ve kaç kalemin farklı olduğu yazmaz; satırlar da farka göre dizilmez.
+    val blind = session?.localBlind == true
+    val rows = if (blind) diffs.sortedWith(compareBy({ it.shelf }, { it.product.name })) else diffs
     // Ürün bazlı sayım: rafı kalan ürün varsa gönderirken açıkça söylenir (yönetici farkı kesin sayamaz).
     val missing = remember(version) {
         if (arrange || session == null || session.products.isEmpty()) emptyList()
@@ -547,24 +554,28 @@ fun CountDiffScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String)
 
     Screen(if (arrange) "Düzenleme özeti" else "Sayım sonucu", sub = session?.let { "${it.no}" + if (arrange) "" else " · ${it.title}" }, online = online, onBack = { vm.back() }, footer = {
         MessageBar(vm.message?.first, vm.message?.second == true)
-        if (changed.isNotEmpty()) SecondaryButton(if (arrange) "Düzenlemeye dön" else "Sayıma dön, farklı kalemleri tekrar say", { vm.back() })
+        if (blind) SecondaryButton("Sayıma dön", { vm.back() })
+        else if (changed.isNotEmpty()) SecondaryButton(if (arrange) "Düzenlemeye dön" else "Sayıma dön, farklı kalemleri tekrar say", { vm.back() })
         PrimaryButton(if (arrange) "Düzenlemeyi kaydet" else "Sayımı gönder", { confirm = true }, enabled = session != null && shelves.isNotEmpty())
     }) {
         if (missing.isNotEmpty()) Notice("DİKKAT: ${missing.size} ürünün sayılmayan rafı var. Bu rafları da sayın; rafta yoksa rafı boş sayın.\n" + missingText(missing), Tone.Err)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Stat("Kalem", diffs.size, Modifier.weight(1f))
-            Stat(if (arrange) "Aynı" else "Eşleşen", diffs.size - changed.size, Modifier.weight(1f))
-            Stat(if (arrange) "Değişen" else "Farklı", changed.size, Modifier.weight(1f), warn = changed.isNotEmpty())
+            if (blind) Stat("Raf", shelves.size, Modifier.weight(1f))
+            else {
+                Stat(if (arrange) "Aynı" else "Eşleşen", diffs.size - changed.size, Modifier.weight(1f))
+                Stat(if (arrange) "Değişen" else "Farklı", changed.size, Modifier.weight(1f), warn = changed.isNotEmpty())
+            }
         }
         Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp)) {
             Row(Modifier.fillMaxWidth()) {
                 Caption("Ürün · raf", Modifier.weight(1f))
-                Caption(if (arrange) "Önce" else "Sistem", Modifier.width(52.dp))
+                if (!blind) Caption(if (arrange) "Önce" else "Sistem", Modifier.width(52.dp))
                 Caption(if (arrange) "Sonra" else "Sayılan", Modifier.width(60.dp))
-                Caption("Fark", Modifier.width(44.dp))
+                if (!blind) Caption("Fark", Modifier.width(44.dp))
             }
             // Farklı kalemler başta sıralıdır; çok uzun sayımda kalanı "Daha fazla göster" ile açılır.
-            LimitedList(diffs, { it.shelf + it.product.id }, limit = 80) { d ->
+            LimitedList(rows, { it.shelf + it.product.id }, limit = 80) { d ->
                 Divider()
                 Row(Modifier.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -576,9 +587,9 @@ fun CountDiffScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String)
                             fontSize = 12.sp, color = C.Info,
                         )
                     }
-                    MonoText(fmt(d.system), modifier = Modifier.width(52.dp), weight = FontWeight.Medium)
+                    if (!blind) MonoText(fmt(d.system), modifier = Modifier.width(52.dp), weight = FontWeight.Medium)
                     MonoText(fmt(d.counted), modifier = Modifier.width(60.dp), weight = FontWeight.Medium)
-                    MonoText(
+                    if (!blind) MonoText(
                         if (d.diff == 0.0) "0" else (if (d.diff > 0) "+" else "−") + fmt(Math.abs(d.diff)),
                         modifier = Modifier.width(44.dp),
                         color = when {
@@ -613,7 +624,7 @@ fun CountDiffScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String)
                 Text(
                     if (arrange && keep) "$written ürün rafa yazılacak" + (if (removed > 0) ", $removed ürün raftan çıkacak (0 yazılan ya da boş bildirilen raf)" else "") + ". Okutulmayan ürünler raftan çıkmaz. Kaydettikten sonra bu düzenlemede değişiklik yapılamaz."
                     else if (arrange) "$written ürün rafa yazılacak, $removed ürün raftan çıkacak. Kaydettikten sonra bu düzenlemede değişiklik yapılamaz."
-                    else (if (missing.isNotEmpty()) "Şu raflar sayılmadı:\n${missingText(missing)}\nYine de gönderilsin mi?\n\n" else "") + "${shelves.size} raf, ${diffs.size} kalem, ${changed.size} farklı. Gönderdikten sonra bu sayımda değişiklik yapılamaz." +
+                    else (if (missing.isNotEmpty()) "Şu raflar sayılmadı:\n${missingText(missing)}\nYine de gönderilsin mi?\n\n" else "") + "${shelves.size} raf, ${diffs.size} kalem" + (if (blind) "" else ", ${changed.size} farklı") + ". Gönderdikten sonra bu sayımda değişiklik yapılamaz." +
                         (if (session.users != null) " Sayım listenizden kalkar; verildiği herkes bitirince kapanır." else ""),
                 )
             },

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, Ara, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
+import { YenidenSayPenceresi } from './Sayimlar.jsx';
 
 const EN_COK = 500;
 const isaret = (x) => miktar(x, true);
@@ -167,6 +168,7 @@ function Sonuc({ ids, yenileListe }) {
   const [hepsi, setHepsi] = useState(false);
   const [sec, setSec] = useState(() => new Set());
   const [pencere, setPencere] = useState(null);
+  const [yeniden, setYeniden] = useState(null);
   const gruplar = useMemo(() => {
     const l = o?.urunler || [];
     return {
@@ -178,8 +180,10 @@ function Sonuc({ ids, yenileListe }) {
       hepsi: l,
     };
   }, [o]);
-  // Yenilenen listede farkı kalmamış ürün seçimde kalmasın.
-  const secili = useMemo(() => gruplar.fark.filter((x) => sec.has(x.productId)), [gruplar, sec]);
+  // Farkı olmayan ürün de yeniden saydırılabilir (sayılmayan rafı kalan, elle bakılacak); stoğu yalnız farklı olanın düzeltilir.
+  const secilir = (x) => x.vegadaVar && !x.duzeltildi;
+  const secili = useMemo(() => gruplar.hepsi.filter((x) => secilir(x) && sec.has(x.productId)), [gruplar, sec]);
+  const duzeltilecek = secili.filter((x) => x.farkli);
   const gorunen = useMemo(() => {
     const a = q.trim().toLocaleLowerCase('tr');
     return a ? gruplar[suzgec].filter((x) => `${x.code} ${x.name}`.toLocaleLowerCase('tr').includes(a)) : gruplar[suzgec];
@@ -225,8 +229,8 @@ function Sonuc({ ids, yenileListe }) {
           </div>
           <div className="toolbar birlestir-eylem">
             {secili.length > 0
-              ? <><b className="small">{secili.length} ürün seçili</b><Btn size="sm" onClick={() => setSec(new Set())}>Seçimi kaldır</Btn><Btn size="sm" kind="primary" icon="database" onClick={() => setPencere(secili)}>Seçilenlerin stoğunu düzelt</Btn></>
-              : <span className="muted small">Stoğu düzeltmek için ürünleri işaretleyin. Baştaki kutu yalnız farkı kesin olanları seçer.</span>}
+              ? <><b className="small">{secili.length} ürün seçili</b><Btn size="sm" onClick={() => setSec(new Set())}>Seçimi kaldır</Btn><Btn size="sm" icon="refresh" onClick={() => setYeniden(secili)}>Seçilenleri yeniden say</Btn><Btn size="sm" kind="primary" icon="database" disabled={!duzeltilecek.length} onClick={() => setPencere(duzeltilecek)}>Seçilenlerin stoğunu düzelt{duzeltilecek.length < secili.length ? ` · ${duzeltilecek.length}` : ''}</Btn></>
+              : <span className="muted small">Stoğu düzeltmek ya da yeniden saydırmak için ürünleri işaretleyin. Baştaki kutu yalnız farkı kesin olanları seçer.</span>}
           </div>
           {gorunen.length === 0 ? <div className="empty">{o.urunler.length ? 'Bu süzgece uyan ürün yok.' : 'Bu sayımlara henüz sayım gelmedi.'}</div> : (
             <div className="tbl-wrap tbl-scroll sayim-tablo birlestir-tablo">
@@ -235,7 +239,7 @@ function Sonuc({ ids, yenileListe }) {
                 <tbody>
                   {goster.map((x) => (
                     <tr key={x.productId} className={`click${x.sayilmayanRaflar.length ? ' eksik' : ''}`} onClick={() => (window.location.hash = `/urun/${x.productId}`)}>
-                      <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={x.farkli && sec.has(x.productId)} disabled={!x.farkli} onChange={() => cevir(x.productId)} /></td>
+                      <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={secilir(x) && sec.has(x.productId)} disabled={!secilir(x)} onChange={() => cevir(x.productId)} /></td>
                       <td><div className="name">{x.name}</div><div className="code">{x.code}</div></td>
                       <td><Yerler x={x} /></td>
                       <td className="num"><b>{miktar(x.sayilan)}</b></td>
@@ -253,6 +257,7 @@ function Sonuc({ ids, yenileListe }) {
           <div className="muted small" style={{ padding: '10px 18px 16px' }}>
             {o.rafsiz ? 'Aynı ürünün sayımlardaki adetleri toplanır, Vega bir kez düşülür.' : 'Fark deponun bütün raflarına göredir. Aynı rafı iki sayım saydıysa son sayılan geçerlidir.'} Burada düzeltilen ürün, sayımlar sonra tek tek onaylanınca Vega'ya ikinci kez yazılmaz.
           </div>
+          {yeniden && <YenidenSayPenceresi birlesik={o} urunler={yeniden} kapat={() => setYeniden(null)} tamam={() => { setYeniden(null); setSec(new Set()); yukle({ sessiz: true }); yenileListe(); }} />}
           {pencere && <DuzeltPenceresi o={o} urunler={pencere} dahil={dahil} kapat={(yeniden) => { setPencere(null); if (yeniden) yukle({ sessiz: true }); }} tamam={() => { setPencere(null); setSec(new Set()); yukle({ sessiz: true }); yenileListe(); }} />}
         </>
       )}

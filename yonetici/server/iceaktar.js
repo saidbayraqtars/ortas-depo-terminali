@@ -244,6 +244,7 @@ function uygula(c, { miktarModu = 'ayarla' } = {}) {
       if (s.productId && s.qty !== null) {
         const yeni = miktarModu === 'ekle' ? depo.miktar(s.depo, s.productId, s.raf) + s.qty : s.qty;
         depo.miktarAyarla(s.depo, s.productId, s.raf, yeni, { ...h, ts: Date.now() });
+        depo.rafAdresiUydur(s.depo, s.productId, s.raf);
         miktar++;
       } else if (s.productId) {
         // Ürün birden çok rafa zimmetlenebilir; Excel'deki her satır bir zimmet ekler.

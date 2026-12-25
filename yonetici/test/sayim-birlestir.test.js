@@ -350,6 +350,61 @@ test('Vega yazımı başarısızsa karar ve kayıt kalmaz', async () => {
   assert.strictEqual((await urun([a, b], '127')).fark, -3);
 });
 
+test('yeniden say: ürünler iki sayımdan tek yeni sayıma gider; sayılana kadar fark kesin olmaz, gelince yenisi geçerli', async () => {
+  const [p1, p2] = ['136', '137'];
+  stok[1][p1] = 80;
+  stok[1][p2] = 5;
+  const a = oturum();
+  const b = oturum();
+  const ilgisiz = oturum();
+  say(a, 'sefa', 'KAT-3', [[p1, 30]]);
+  say(b, 'batuhan', 'KAT-2', [[p1, 49], [p2, 4]]);
+  await oku();
+  const r = birlestir.yenidenSay({ sayimlar: [a, b, ilgisiz], urunler: [p1, p2] });
+  assert.deepStrictEqual([r.urun, r.raf, r.atlanan], [2, 2, []]);
+  const y = db.get('SELECT * FROM count_session WHERE id=?', r.id);
+  assert.deepStrictEqual([y.title, y.status, y.kind, y.depo, y.blind], ['Birleşik yeniden sayım', 'OPEN', 'RAF', 1, 1]);
+  assert.deepStrictEqual(y.scope.split(',').map(kisa).sort(), ['KAT-2', 'KAT-3'], 'ürünün iki sayımda sayıldığı raflar');
+  assert.deepStrictEqual(depo.sayimOzet(r.id).oturum.kaynaklar.map((k) => k.id), [a, b], 'ürünü saymayan sayım kaynak değildir');
+  // İki kaynak sayımda da "yeniden sayılıyor" görünür; yeni sayım seçilse de ürün onda sayılana kadar kesin değildir.
+  for (const id of [a, b]) assert.strictEqual(depo.sayimOzet(id).urunler.find((u) => u.productId === p1).yenidenSayim.no, r.no);
+  for (const ids of [[a, b], [a, b, r.id]]) {
+    const u = await urun(ids, p1);
+    assert.deepStrictEqual([u.fark, u.kesin, u.yenidenSayim?.no], [-1, false, r.no]);
+  }
+  await bekle();
+  say(r.id, 'ali', 'KAT-3', [[p1, 31]]);
+  say(r.id, 'ali', 'KAT-2', [[p1, 49], [p2, 5]]);
+  await oku();
+  const u = await urun([a, b, r.id], p1);
+  assert.deepStrictEqual([u.sayilan, u.fark, u.kesin, u.yenidenSayim], [80, 0, true, null]);
+  assert.strictEqual((await urun([a, b, r.id], p2)).fark, 0);
+});
+
+test('yeniden say, rafsız: yeni sayım iki kaynağın da yerine geçer', async () => {
+  const p = '138';
+  stok[1][p] = 10;
+  const a = oturum('RAFSIZ');
+  const b = oturum('RAFSIZ');
+  rafsizSay(a, 'sefa', [[p, 4]]);
+  rafsizSay(b, 'batuhan', [[p, 3]]);
+  await oku();
+  assert.strictEqual((await urun([a, b], p)).fark, -3);
+  const r = birlestir.yenidenSay({ sayimlar: [a, b], urunler: [p] });
+  await bekle();
+  rafsizSay(r.id, 'ali', [[p, 9]]);
+  await oku();
+  const u = await urun([a, b, r.id], p);
+  assert.deepStrictEqual([u.sayilan, u.fark], [9, -1]);
+});
+
+test('yeniden say: ürün seçilmezse ya da onaylı sayım varsa reddedilir', () => {
+  const a = oturum();
+  const b = oturum('RAF', { status: 'APPROVED' });
+  assert.throws(() => birlestir.yenidenSay({ sayimlar: [a, oturum()], urunler: [] }), /ürün seçilmedi/);
+  assert.throws(() => birlestir.yenidenSay({ sayimlar: [a, b], urunler: ['101'] }), /onaylanmış/);
+});
+
 test('uygun olmayan seçim reddedilir', async () => {
   const [r1, r2, z, t] = [oturum(), oturum(), oturum('RAFSIZ'), oturum('RAF', { d: 108 })];
   const iptal = oturum('RAF', { status: 'CANCELLED' });

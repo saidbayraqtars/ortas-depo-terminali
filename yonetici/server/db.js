@@ -642,6 +642,13 @@ function migrate() {
   // (boş = elle açılmış sayım). Şema sürümüne bağlı değil (tek_raf ile aynı gerekçe).
   const sayimSutunlar = new Set(db.prepare('PRAGMA table_info(count_session)').all().map((c) => c.name));
   if (!sayimSutunlar.has('kaynak')) db.exec("ALTER TABLE count_session ADD COLUMN kaynak TEXT NOT NULL DEFAULT ''");
+  // Birleştir ekranından açılan yeniden sayımın (2026-12-25, İsmail) birden çok kaynağı vardır: hepsi burada, `count_session.kaynak` ilkidir.
+  // Tek kaynaklı yeniden sayımda satır yoktur. Okuyan: depo.sayimKaynaklari.
+  db.exec(`CREATE TABLE IF NOT EXISTS count_kaynak(
+    session_id TEXT NOT NULL,
+    kaynak TEXT NOT NULL,
+    PRIMARY KEY(session_id, kaynak)
+  )`);
   // Satır kararı (2026-12-21, İsmail): sayım ekranında ürün başına verilen karar. KABUL: sayım doğru kabul edildi ("sayıldı" notu);
   // DUZELTME: Vega stoku sayılana çekildi (fiş `belge`de, geri alınabilsin diye). `sayilan` karar anındaki sayılan toplam: ürün sonradan
   // yeniden sayılıp toplam değişirse karar geçersiz olur. "Sayıma gönder" kararı burada tutulmaz (count_session.kaynak'tan bulunur).
