@@ -175,6 +175,7 @@ export default function Sayimlar({ secili = '' }) {
   return (
     <>
       <SayfaBaslik baslik="Sayımlar" alt="Vega ile karşılaştırma">
+        <Btn icon="layers" title="Parça parça yapılan sayımları tek listede değerlendir, stoğu oradan düzelt" onClick={() => (window.location.hash = '/sayim-birlestir')}>Birleştir</Btn>
         <Btn icon="folder" onClick={() => (window.location.hash = '/raporlar/sayim-sonucu')}>Toplam sonuç</Btn>
         <Btn kind="accent" icon="plus" kisayol="N" onClick={() => setYeni(true)}>Yeni sayım</Btn>
       </SayfaBaslik>
@@ -483,10 +484,10 @@ function UrunKararPenceresi({ ozet, u, dahil, kapat, tamam, yenidenAc }) {
         no="2"
         baslik="Stoğu düzelt"
         aciklama={u.duzeltildi
-          ? `Vega stoku sayılana çekildi (${isaret(k.fark)}${k.belgeler.length ? ` · ${k.belgeler.map((d) => d.belgeNo).join(', ')}` : ''}). Yanlışlıkla yapıldıysa geri alınır: fiş Vega'dan silinir.`
+          ? `Vega stoku sayılana çekildi (${isaret(k.fark)}${k.belgeler.length ? ` · ${k.belgeler.map((d) => d.belgeNo).join(', ')}` : ''}). ${k.birlesim ? `Başka sayımlarla birlikte ${k.birlesim.no} ile yapıldı; geri almak için Birleştir ekranını açın.` : "Yanlışlıkla yapıldıysa geri alınır: fiş Vega'dan silinir."}`
           : `Sayılan doğru sayılır; ${s.depoAd} deposunda Vega stoku ${miktar(u.vegaStock)} → ${miktar(yeniStok)} yapılır (${u.fark > 0 ? 'sayım giriş' : 'sayım çıkış'} fişi, ${miktar(Math.abs(u.fark))} adet).${u.sayilmadi ? ' Ürün hiç okutulmadı: stok 0\'a çekilir.' : ''}`}
       >
-        {duzeltmeVar && !u.duzeltildi && (
+        {duzeltmeVar && !u.duzeltildi && !k.birlesim && (
           <div className="notice info">
             <Icon name="info" />
             <p>Bu ürünün Vega stoku daha önce bu satırdan düzeltilmişti{eskiBelge ? ` (${eskiBelge})` : ''}; sonra yeniden sayıldı. Yukarıdaki fark o düzeltmeden sonrasıdır.{' '}
@@ -499,7 +500,7 @@ function UrunKararPenceresi({ ozet, u, dahil, kapat, tamam, yenidenAc }) {
         {!u.duzeltildi && !rafsiz && <div className="notice warn"><Icon name="warning" /><p>Bu bir raf sayımı. Ürünün sayılmayan yerlerde (rafsız, başka bölümde) malı varsa Vega stoku eksik düşer.</p></div>}
         {!vegaOk && !u.duzeltildi && <div className="notice err"><Icon name="wifiOff" /><p>Vega'ya şu an ulaşılamıyor.</p></div>}
         <div className="row" style={{ flexWrap: 'wrap' }}>
-          {u.duzeltildi ? (
+          {u.duzeltildi && k.birlesim ? <Btn icon="layers" onClick={() => (window.location.hash = '/sayim-birlestir')}>Birleştir ekranı</Btn> : u.duzeltildi ? (
             adim === 'geri'
               ? <><Btn kind="danger solid" icon="undo" busy={mesgul === 'geri'} disabled={Boolean(mesgul)} onClick={() => yap('geri', 'duzeltme-geri-al', {}, () => 'Düzeltme geri alındı')}>Evet, geri al</Btn><Btn onClick={() => setAdim('')} disabled={Boolean(mesgul)}>Vazgeç</Btn></>
               : <Btn icon="undo" disabled={Boolean(mesgul) || !vegaOk} onClick={() => setAdim('geri')}>Düzeltmeyi geri al</Btn>

@@ -657,6 +657,23 @@ function migrate() {
     kullanici TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(session_id, product_id)
   )`);
+  // Birleşik düzeltme (2026-12-25, İsmail: "parça parça sayıyoruz, sonuçları birleştirip değerlendirsek"): birden çok sayımın ürünleri tek
+  // fişle düzeltilir. Fiş kimseye ait olmadığından burada durur; katılan sayımların count_karar satırı `birlesim` ile buraya bağlanır.
+  // `eski`: yerine geçilen kararlar (geri alınınca döner). `geri_at` dolu = fiş Vega'dan silindi.
+  db.exec(`CREATE TABLE IF NOT EXISTS sayim_birlesim(
+    id TEXT PRIMARY KEY,
+    no TEXT NOT NULL,
+    depo INTEGER NOT NULL,
+    sayimlar TEXT NOT NULL,
+    urunler TEXT NOT NULL,
+    belge TEXT,
+    eski TEXT NOT NULL DEFAULT '[]',
+    at INTEGER NOT NULL,
+    kullanici TEXT NOT NULL DEFAULT '',
+    geri_at INTEGER
+  )`);
+  const kararSutunlar = new Set(db.prepare('PRAGMA table_info(count_karar)').all().map((c) => c.name));
+  if (!kararSutunlar.has('birlesim')) db.exec("ALTER TABLE count_karar ADD COLUMN birlesim TEXT NOT NULL DEFAULT ''");
   // "Tekilleştirilemiyor" sütunları tablonun ilk halinde yoktu (geliştirme sırasında açılmış veritabanları için eklenir).
   const tekRafSutunlar = new Set(db.prepare('PRAGMA table_info(tek_raf)').all().map((c) => c.name));
   for (const [ad, tanim] of [['skip_at', 'INTEGER'], ['skip_by', "TEXT NOT NULL DEFAULT ''"], ['skip_device', "TEXT NOT NULL DEFAULT ''"], ['skip_reason', "TEXT NOT NULL DEFAULT ''"]]) {

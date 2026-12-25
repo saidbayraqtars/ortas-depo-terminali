@@ -3410,6 +3410,37 @@ async function sayimDondurAsil() {
   return n;
 }
 
+/**
+ * Ürünün Vega stoku sayım fişiyle değişti (stoğu düzelt, onay, geri alma): aynı üründe duran öteki açık sayımların farkı yeniden
+ * dondurulur. Yoksa eski farkları kapanmış farkı bir daha yazardı (iki sayımda da duran üründe Vega 79 yerine 69 oluyordu).
+ * Dondurma sayım anına göre hesapladığından yeniden dondurmak sayımdan sonraki satışı farka katmaz.
+ * `sonra`: yalnız bu andan sonra dondurulmuş olanlar (geri almada: fiş varken dondurulanlar).
+ * Bekleyenlerin gönderim anı da ilerler: fişten önce okunmuş Vega ile dondurulmasınlar.
+ */
+function sayimFarkiTazele(depo, urunler, { haric = [], sonra = 0 } = {}) {
+  const atla = new Set(haric.map(String));
+  const t = now();
+  let n = 0;
+  db.tx(() => {
+    for (const pid of new Set(urunler.map(String))) {
+      const l = db.all(
+        `SELECT u.session_id AS sid FROM count_urun u JOIN count_session s ON s.id=u.session_id
+         WHERE u.product_id=? AND (u.durum='BEKLIYOR' OR (u.durum='TAMAM' AND COALESCE(u.dondu_at,0) >= ?)) AND s.depo=? AND s.status IN ('OPEN','CLOSED')`,
+        pid, sonra, depo,
+      );
+      for (const { sid } of l) {
+        if (atla.has(String(sid))) continue;
+        db.run("UPDATE count_urun SET durum='BEKLIYOR', gonderim_at=? WHERE session_id=? AND product_id=?", t, sid, pid);
+        n++;
+      }
+    }
+  });
+  if (n) sayimDondurmaIste();
+  return n;
+}
+
+const fisUrunleri = (sonuc) => (sonuc?.lines || []).map((l) => String(l.stokno));
+
 function sayimNo() {
   const son = Number(db.meta('sayimNo', 0)) + 1;
   db.set('sayimNo', son);
@@ -3570,6 +3601,8 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
     const kr = kararlar.get(u.productId);
     const krGecerli = Boolean(kr) && Math.abs(kr.sayilan - yuvarla(u.sayilan)) < EPS;
     const duzeltildi = krGecerli && kr.karar === 'DUZELTME';
+    // Birleşik düzeltme (sayimbirlestir.js): fişi birden çok sayımın ortak malıdır, kaydı sayim_birlesim'dedir.
+    const birlesim = kr && kr.birlesim ? db.get('SELECT id, no, belge FROM sayim_birlesim WHERE id=?', kr.birlesim) : null;
     return {
       ...u,
       sayilan: yuvarla(u.sayilan),
@@ -3600,6 +3633,9 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
       vegaStock: vs,
       // Vega stoku bu satırdan düzeltildiyse (henüz yeni Vega okuması gelmemiş olabilir) fark kapanmış sayılır.
       fark: duzeltildi ? 0 : donmus ? donukFark.fark : farkSimdi,
+      // Birleştirme ekranı için: düzeltilmiş olsa da hesaplanan fark ve dayandığı anlar.
+      farkHam: donmus ? donukFark.fark : farkSimdi,
+      anlar: d ? { ilk: d.ilk_ts, son: d.son_ts, gonderim: d.gonderim_at, donma: donmus ? detay?.qAt || d.dondu_at || 0 : 0 } : null,
       duzeltildi,
       kabul: krGecerli && kr.karar === 'KABUL',
       karar: kr
@@ -3611,7 +3647,8 @@ function sayimOzet(id, { dahilSayilmayan = false } = {}) {
             zaman: kr.at,
             kullanici: kr.kullanici,
             not: kr.note,
-            belgeler: kr.belge ? JSON.parse(kr.belge).docs || [] : [],
+            belgeler: [...(kr.belge ? JSON.parse(kr.belge).docs || [] : []), ...(birlesim?.belge ? JSON.parse(birlesim.belge).docs || [] : [])],
+            birlesim: birlesim ? { id: birlesim.id, no: birlesim.no } : null,
           }
         : null,
       yenidenSayim: yeniden.get(String(u.productId)) || null,
@@ -3841,6 +3878,7 @@ async function sayimOnaylaAsil(id, { vegaYaz = false, stoknolar = null, dahilSay
     `Onaylayan: ${kullanici}`,
     id,
   );
+  sayimFarkiTazele(s.depo, fisUrunleri(sonuc), { haric: [id] });
   degisti();
   if (sonuc) vegaYenile('sayım').catch(() => {});
   return sonuc;
@@ -3855,9 +3893,11 @@ async function sayimGeriAlAsil(id) {
   if (!s) throw new Error('Sayım bulunamadı');
   // Yalnız onaylanmış sayım geri alınır: iptal edilmiş ya da açık sayım "onay bekliyor"a döndürülmesin.
   if (s.status !== 'APPROVED') throw new Error('Sayım onaylanmış durumda değil; geri alınacak onay yok');
-  const docs = s.vega_docs ? JSON.parse(s.vega_docs).docs : [];
+  const fis = s.vega_docs ? JSON.parse(s.vega_docs) : null;
+  const docs = fis ? fis.docs : [];
   if (docs.length) await veriKaynagi.sayimGeriAl(config.load(), docs);
   db.run("UPDATE count_session SET status='CLOSED', vega_docs=NULL, vega_written_at=NULL, note=TRIM(note || ' · onay geri alındı') WHERE id=?", id);
+  if (docs.length) sayimFarkiTazele(s.depo, fisUrunleri(fis), { sonra: s.vega_written_at || 0 });
   log.bilgi(`Sayım ${s.no} onayı geri alındı (${docs.map((d) => d.belgeNo).join(', ') || 'Vega fişi yoktu'})`);
   degisti();
   vegaYenile('sayım geri alındı').catch(() => {});
@@ -3946,6 +3986,7 @@ async function sayimUrunDuzeltAsil(id, productId, { dahilSayilmayan = false, kul
     now(),
     kullanici,
   );
+  if (docs.length) sayimFarkiTazele(s.depo, [pid], { haric: [id] });
   log.bilgi(`Sayım ${s.no} (${s.depoAd}) ${u.code} Vega'ya yazıldı: ${docs.map((d) => d.belgeNo).join(', ') || 'fark yok'}`);
   degisti();
   if (docs.length) vegaYenile('sayım').catch(() => {});
@@ -3959,9 +4000,14 @@ async function sayimUrunDuzeltmeGeriAl(id, productId) {
     const pid = String(productId ?? '').trim();
     const k = db.get('SELECT * FROM count_karar WHERE session_id=? AND product_id=?', String(id || ''), pid);
     if (!k || k.karar !== 'DUZELTME') throw hata('Bu ürün için geri alınacak bir Vega düzeltmesi yok');
+    if (k.birlesim) {
+      const b = db.get('SELECT no FROM sayim_birlesim WHERE id=?', k.birlesim);
+      throw hata(`Bu ürün ${b?.no || 'birleşik'} düzeltmesiyle başka sayımlarla birlikte düzeltildi; Sayımlar › Birleştir ekranından geri alın`);
+    }
     const docs = k.belge ? JSON.parse(k.belge).docs || [] : [];
     if (docs.length) await veriKaynagi.sayimGeriAl(config.load(), docs);
     db.run('DELETE FROM count_karar WHERE session_id=? AND product_id=?', id, pid);
+    if (docs.length) sayimFarkiTazele(db.get('SELECT depo FROM count_session WHERE id=?', id).depo, [pid], { sonra: k.at });
     log.bilgi(`Sayım satır düzeltmesi geri alındı (${docs.map((d) => d.belgeNo).join(', ') || 'Vega fişi yoktu'})`);
     degisti();
     if (docs.length) vegaYenile('sayım geri alındı').catch(() => {});
@@ -4054,6 +4100,11 @@ module.exports = {
   sayimOzet,
   sayimExcel,
   sayimDondur,
+  sayimFarkiTazele,
+  sayimGondermeyen,
+  _filigranAni: filigranAni,
+  _rafHareketToplam: rafHareketToplam,
+  _notrVegaTurleri: notrVegaTurleri,
   sayimOnayla,
   sayimGeriAl,
   rafaKaldirmaGeriAl,

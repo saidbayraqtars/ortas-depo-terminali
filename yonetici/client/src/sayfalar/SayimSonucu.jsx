@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Ara, Btn, Durum, Icon, indir, miktar, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useVeri } from '../lib.jsx';
 import { donem } from './Raporlar.jsx';
 
-const YOL = { ONAY: 'Sayım onayı', DUZELTME: 'Stoğu düzelt', KABUL: 'Kabul edildi' };
+const YOL = { BIRLESIK: 'Birleşik düzeltme', ONAY: 'Sayım onayı', DUZELTME: 'Stoğu düzelt', KABUL: 'Kabul edildi' };
 const EN_COK = 500;
 
 /** Vega stoku hiç yokken var olan ya da sıfıra inen ürün, miktarı değişenden ayrılsın. */
@@ -50,7 +50,7 @@ function UrunTablosu({ liste, bos, vegasiz = false }) {
                           <tbody>
                             {u.kayitlar.map((x, i) => (
                               <tr key={i}>
-                                <td><a href={`#/sayim/${x.sayimId}`}><span className="mono">{x.sayimNo}</span> {x.baslik}</a></td>
+                                <td><a href={x.birlesim ? '#/sayim-birlestir' : `#/sayim/${x.sayimId}`}><span className="mono">{x.sayimNo}</span> {x.baslik}</a></td>
                                 <td className="muted">{tarihSaat(x.zaman)}</td>
                                 <td>{YOL[x.yol]}</td>
                                 <td className="muted">{x.sayanlar.join(', ') || '—'}</td>
@@ -83,7 +83,7 @@ function SayimTablosu({ liste }) {
         <thead><tr><th>Sayım</th><th>Depo</th><th>Sayan</th><th className="num">Sayılan ürün</th><th className="num">Düzeltilen ürün</th><th className="num">Var oldu</th><th className="num">Eksik</th><th>Tarih</th></tr></thead>
         <tbody>
           {liste.map((s) => (
-            <tr key={s.id} className="click" onClick={() => (window.location.hash = `/sayim/${s.id}`)}>
+            <tr key={s.id} className="click" onClick={() => (window.location.hash = s.birlesim ? '/sayim-birlestir' : `/sayim/${s.id}`)}>
               <td><div className="name">{s.baslik}</div><div className="code">{s.no}</div></td>
               <td>{s.depoAd}</td>
               <td className="muted small">{s.sayanlar.join(', ') || '—'}</td>

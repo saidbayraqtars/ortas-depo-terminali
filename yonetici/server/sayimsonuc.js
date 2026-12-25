@@ -3,6 +3,7 @@
 // artı kalan "yoktu, var oldu", eksi kalan "vardı, eksik". Kaynak, yazılan fişlerin satırlarıdır (sayimYaz `lines`):
 //  - satırdan "Stoğu düzelt" (count_karar DUZELTME)
 //  - sayımın Vega'ya yazılarak onaylanması (count_session.vega_docs)
+//  - birleştirilen sayımların ortak düzeltmesi (sayim_birlesim): fiş birden çok sayımındır, bir kez toplanır
 // Geri alınan fişin kaydı silindiği için toplama girmez. "Kabul edildi" denip Vega'ya yazılmamış farklar ayrı listededir.
 const db = require('./db');
 const depo = require('./depo');
@@ -154,6 +155,32 @@ function hesapla({ bas = '', bit = '', depo: depoNo = '', kisi = '' } = {}) {
         eksilen: topla(buYazilan.filter((x) => x.fark < 0), (x) => -x.fark),
       });
     }
+  }
+
+  for (const b of db.all('SELECT * FROM sayim_birlesim WHERE geri_at IS NULL')) {
+    if ((dp !== null && b.depo !== dp) || !aralikta(b.at)) continue;
+    const belge = coz(b.belge);
+    const urunleri = new Map((coz(b.urunler) || []).map((u) => [String(u.id), u]));
+    const noList = (coz(b.sayimlar) || []).map((id) => db.get('SELECT no FROM count_session WHERE id=?', id)?.no).filter(Boolean);
+    const buYazilan = (belge?.lines || []).map((l) => {
+      const u = urunleri.get(String(l.stokno));
+      const fis = (belge.docs || []).find((d) => Boolean(d.giris) === l.fark > 0);
+      return {
+        sayimId: b.id, sayimNo: b.no, baslik: noList.join(' + '), birlesim: true, depo: b.depo, productId: String(l.stokno),
+        sayilan: yuvarla(u?.sayilan), sayanlar: u?.kisiler || [], yol: 'BIRLESIK', zaman: b.at,
+        once: l.once, sonra: l.hedef, fark: yuvarla(l.fark), belgeNo: fis ? fis.belgeNo : '',
+      };
+    });
+    if (!buYazilan.length) continue;
+    yazilan.push(...buYazilan);
+    sayimlar.push({
+      id: b.id, no: b.no, baslik: `Birleşik: ${noList.join(' + ')}`, birlesim: true, depoAd: depo.depoAdi(b.depo), durum: 'BIRLESIK', zaman: b.at,
+      sayanlar: [...new Set(buYazilan.flatMap((x) => x.sayanlar))].sort((x, z) => x.localeCompare(z, 'tr')),
+      urun: urunleri.size,
+      yazilan: buYazilan.length,
+      artan: topla(buYazilan.filter((x) => x.fark > 0), (x) => x.fark),
+      eksilen: topla(buYazilan.filter((x) => x.fark < 0), (x) => -x.fark),
+    });
   }
 
   const kisiler = [...new Set([...yazilan, ...kabulEdilen, ...sayimlar].flatMap((x) => x.sayanlar))].sort((a, b) => a.localeCompare(b, 'tr'));

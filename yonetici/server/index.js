@@ -22,6 +22,7 @@ const iceaktar = require('./iceaktar');
 const rapor = require('./rapor');
 const calisan = require('./calisan');
 const sayimSonuc = require('./sayimsonuc');
+const sayimBirlestir = require('./sayimbirlestir');
 const kapsam = require('./kapsam');
 const transfer = require('./transfer');
 const siparis = require('./siparis');
@@ -1086,6 +1087,22 @@ function yoneticiApi() {
   }));
   r.post('/sayim/:id/urun/:pid/duzelt', sar(async (req) => depo.sayimUrunDuzelt(req.params.id, req.params.pid, { dahilSayilmayan: Boolean((req.body || {}).dahil) })));
   r.post('/sayim/:id/urun/:pid/duzeltme-geri-al', sar(async (req) => depo.sayimUrunDuzeltmeGeriAl(req.params.id, req.params.pid)));
+
+  // Birleştir (İsmail, 2026-12-25): parça parça yapılan sayımlar seçilir, ürün başına tek fark; stok oradan tek fişle düzeltilir.
+  const idListe = (x) => String(x || '').split(',').map((v) => v.trim()).filter(Boolean);
+  r.get('/sayim-birlestir', sar((req) => sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1' })));
+  r.get('/sayim-birlestir/gecmis', sar(() => sayimBirlestir.gecmis()));
+  r.get('/sayim-birlestir.xlsx', sar(async (req, res) => {
+    const buf = await sayimBirlestir.excel(await sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1' }));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent('birlesik-sayim.xlsx')}`);
+    res.send(buf);
+  }));
+  r.post('/sayim-birlestir/duzelt', sar(async (req) => {
+    const b = req.body || {};
+    return sayimBirlestir.duzelt({ sayimlar: b.sayimlar, urunler: b.urunler, dahil: Boolean(b.dahil) });
+  }));
+  r.post('/sayim-birlestir/:id/geri-al', sar(async (req) => sayimBirlestir.geriAl(req.params.id)));
 
   // Hareketler ve işlem günlüğü
   const hareketSorgu = (q) => {

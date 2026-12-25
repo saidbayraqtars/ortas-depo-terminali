@@ -1,0 +1,373 @@
+// Sayımları birleştir (Ortaş İsmail, 2026-12-25): parça parça yapılan sayımlar ürün başına tek farkta toplanır, stok tek fişle düzeltilir.
+// 80'lik üründe Kat 3'te 30 + Kat 2'de 49 = 79, 1 eksik. Aynı fark hiçbir yoldan ikinci kez yazılmamalı.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ortas-birlestir-'));
+const config = require('../server/config');
+const db = require('../server/db');
+const depo = require('../server/depo');
+const vega = require('../server/vega');
+const birlestir = require('../server/sayimbirlestir');
+const sonuc = require('../server/sayimsonuc');
+config.init(path.join(dir, 'config.json'));
+config.update({ vega: { depo: 1 } });
+db.open(path.join(dir, 'depo.db'), { varsayilanDepo: 1 });
+
+// Sahte Vega: hareketler IND sırasıyla tutulur (gerçek TBLDEPOENVANTER gibi), fiş kesilince ve geri alınınca stok değişir.
+const T0 = Date.now() - 5 * 3600 * 1000;
+const PID = Array.from({ length: 40 }, (_, i) => String(101 + i));
+const stok = { 1: {}, 108: {} };
+let ind = 500;
+let hareketler = [];
+let okumaHatasi = false;
+const hareket = (d, pid, miktar, tip) => { hareketler.push({ depo: d, stokno: pid, ind: ++ind, tip, miktar }); stok[d][pid] = (stok[d][pid] || 0) + miktar; };
+const filigran = (at) => db.run('INSERT OR REPLACE INTO vega_filigran(at, ind) VALUES(?,?)', at, ind);
+const bekle = (ms = 3) => new Promise((r) => setTimeout(r, ms));
+/** Vega okuması + dondurma. */
+const oku = async () => {
+  await bekle();
+  const at = Date.now();
+  depo._goruntuKur({
+    surum: 2, at, filigran: ind, filigranAt: at,
+    depolar: [{ ind: 1, ad: 'MERKEZ' }, { ind: 108, ad: 'TOYBELEN' }],
+    products: PID.map((id) => ({ id, code: `K-${id}`, name: `Ürün ${id}`, unit: 'Adet' })),
+    stock: JSON.parse(JSON.stringify(stok)), moved: [], barcodes: {}, receipts: [],
+  });
+  await depo.sayimDondur();
+  await bekle();
+};
+let fisNo = 0;
+let yazimlar = [];
+vega.sayimHareketleri = async (cfg, { depo: d, stoknolar, altInd, ustInd }) => {
+  if (okumaHatasi) throw new Error('bağlantı yok');
+  const depolar = [].concat(d).map(Number);
+  return hareketler.filter((h) => depolar.includes(h.depo) && stoknolar.map(String).includes(h.stokno) && h.ind > altInd && h.ind <= ustInd);
+};
+vega.sayimYaz = async (cfg, kalemler, { depo: d }) => {
+  const lines = kalemler.map((k) => {
+    const once = stok[d][k.stokno] || 0;
+    const fark = Math.round((k.fark !== undefined ? k.fark : k.hedef - once) * 10000) / 10000;
+    return { stokno: k.stokno, once, hedef: once + fark, fark };
+  }).filter((l) => l.fark);
+  const docs = [true, false].filter((g) => lines.some((l) => l.fark > 0 === g)).map((giris) => ({ belgeNo: `T${++fisNo}`, giris, satir: lines.filter((l) => l.fark > 0 === giris) }));
+  for (const l of lines) hareket(d, String(l.stokno), l.fark, l.fark > 0 ? 93 : 94);
+  yazimlar.push({ depo: d, docs, lines });
+  return { docs, lines };
+};
+vega.sayimGeriAl = async (cfg, docs) => {
+  for (const d of docs) {
+    const y = yazimlar.find((x) => x.docs.some((z) => z.belgeNo === d.belgeNo));
+    for (const l of d.satir) stok[y.depo][l.stokno] -= l.fark;
+  }
+};
+
+// Raf sayımı rafta okutulmayan ürünü sıfırlar: her test kendi raflarını kullanır (KAT-3 → KAT-3-T7).
+let tno = 0;
+const raf0 = (r) => `${r}-T${tno}`;
+const kisa = (r) => r.replace(/-T\d+$/, '');
+test.beforeEach((t) => { if (!/^düzeltme tek fiş|^onaylı sayım varken/.test(t.name)) tno++; });
+
+let sno = 0;
+const oturum = (kind = 'RAF', { d = 1, kaynak = '', status = 'OPEN' } = {}) => {
+  const id = `S${++sno}`;
+  db.run('INSERT INTO count_session(id, no, title, blind, kind, status, source, created_at, depo, kaynak) VALUES(?,?,?,1,?,?,?,?,?,?)', id, `SAY-${sno}`, `Sayım ${sno}`, kind, status, 'ADMIN', T0 + sno, d, kaynak);
+  return id;
+};
+let n = 0;
+/** `an`: rafın sayıldığı an (verilirse canlı sayım; o anın Vega filigranı da yazılır). */
+const say = (sid, kim, rafAd, satir, { an = null, d = 1 } = {}) => {
+  const raf = raf0(rafAd);
+  depo.rafEkle(d, raf);
+  const payload = { user: kim, device: `T-${kim}`, sessionId: sid, no: sid, depot: d, shelves: [raf], lines: satir.map(([p, q]) => ({ shelf: raf, productId: p, system: 0, counted: q, ...(an ? { at: an } : {}) })) };
+  if (an) { filigran(an - 1); payload.shelfTimes = [{ shelf: raf, start: an, end: an }]; }
+  const r = depo.islemler(`T-${kim}`, kim, [{ id: `b-${++n}`, type: 'COUNT_SUBMIT', createdAt: an || Date.now(), payload }], { sentAt: Date.now() });
+  assert.ok(r[0].ok, r[0].error);
+};
+const rafsizSay = (sid, kim, satir, d = 1) => {
+  const r = depo.islemler(`T-${kim}`, kim, [{ id: `b-${++n}`, type: 'COUNT_SUBMIT', createdAt: Date.now(), payload: { user: kim, device: `T-${kim}`, sessionId: sid, no: sid, depot: d, shelfless: true, lines: satir.map(([p, q]) => ({ shelf: '', productId: p, system: 0, counted: q })) } }]);
+  assert.ok(r[0].ok, r[0].error);
+};
+const rafta = (pid, rafAd, q, d = 1) => { const raf = raf0(rafAd); depo.rafEkle(d, raf); db.tx(() => depo.miktarAyarla(d, pid, raf, q, { kind: 'ADJUST', ts: T0 })); };
+const urun = async (ids, pid, s) => (await birlestir.hesapla(ids, s)).urunler.find((u) => u.productId === pid);
+const duzelt = async (ids, pidler, s = {}) => {
+  const o = await birlestir.hesapla(ids, s);
+  return birlestir.duzelt({ sayimlar: ids, urunler: pidler.map((id) => ({ id, fark: o.urunler.find((u) => u.productId === id).fark })), ...s });
+};
+
+test('30 + 49 = 79, Vega 80: 1 eksik; iki sayımda da sayılan rafın "kesin değil"i kalkar', async () => {
+  stok[1]['101'] = 80;
+  rafta('101', 'KAT-3', 30); rafta('101', 'KAT-2', 50);
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-3', [['101', 30]]); await oku();
+  say(b, 'batuhan', 'KAT-2', [['101', 49]]); await oku();
+  assert.strictEqual(depo.sayimOzet(b).urunler[0].sayilmayanRaflar.length, 1, 'tek başına bakınca KAT-3 sayılmamış');
+  const o = await birlestir.hesapla([b, a]);
+  const u = o.urunler[0];
+  assert.deepStrictEqual([u.sayilan, u.hedef, u.vegaStock, u.fark], [79, 79, 80, -1]);
+  assert.deepStrictEqual(u.yerler.map((y) => [kisa(y.yer), y.adet, y.kisi]), [['KAT-2', 49, 'batuhan'], ['KAT-3', 30, 'sefa']]);
+  assert.deepStrictEqual([u.kisiler, u.sayilmayanRaflar, u.kesin, u.donmus], [['batuhan', 'sefa'], [], true, true]);
+  assert.deepStrictEqual([o.toplam.eksilenUrun, o.toplam.eksilenAdet, o.toplam.artanUrun, o.toplam.net], [1, 1, 0, -1]);
+  assert.deepStrictEqual(o.sayimlar.map((s) => s.no), ['SAY-1', 'SAY-2']);
+});
+
+test('düzeltme tek fiş keser; sayımlar tek tek düzeltilince ya da onaylanınca aynı fark yeniden yazılmaz; rapor bir kez sayar', async () => {
+  const ids = ['S1', 'S2'];
+  yazimlar = [];
+  const r = await duzelt(ids, ['101']);
+  assert.strictEqual(stok[1]['101'], 79);
+  assert.deepStrictEqual([r.docs.length, yazimlar.length], [1, 1]);
+  await assert.rejects(depo.sayimUrunDuzelt('S1', '101'), /zaten düzeltildi/);
+  const u = await urun(ids, '101');
+  assert.deepStrictEqual([u.fark, u.duzeltildi, u.birlesim.no], [0, true, r.no]);
+  await oku();
+  await depo.sayimOnayla('S1', { vegaYaz: true });
+  await depo.sayimOnayla('S2', { vegaYaz: true, dahilSayilmayan: true });
+  assert.strictEqual(stok[1]['101'], 79);
+  const x = sonuc.hesapla();
+  assert.deepStrictEqual(x.eksilen.filter((k) => k.productId === '101').map((k) => [k.fark, k.once, k.sonra, k.sayanlar, k.kayitlar.length]), [[-1, 80, 79, ['batuhan', 'sefa'], 1]]);
+  assert.ok(x.sayimlar.some((s) => s.birlesim && s.no === r.no && s.eksilen === 1));
+});
+
+test('onaylı sayım varken geri alınmaz; onay geri alınınca düzeltme de geri alınır, fark geri gelir', async () => {
+  const b = birlestir.gecmis()[0];
+  await assert.rejects(birlestir.geriAl(b.id), /onaylanmış/);
+  await assert.rejects(birlestir.hesapla(['S1', 'S2']), /onaylanmış/);
+  await depo.sayimGeriAl('S1'); await depo.sayimGeriAl('S2');
+  await assert.rejects(depo.sayimUrunDuzeltmeGeriAl('S1', '101'), /Birleştir ekranından/);
+  await birlestir.geriAl(b.id);
+  assert.strictEqual(stok[1]['101'], 80);
+  await assert.rejects(birlestir.geriAl(b.id), /zaten geri/);
+  await oku();
+  const u = await urun(['S1', 'S2'], '101');
+  assert.deepStrictEqual([u.fark, u.duzeltildi], [-1, false]);
+  assert.strictEqual(sonuc.hesapla().eksilen.filter((k) => k.productId === '101').length, 0);
+  assert.ok(birlestir.gecmis()[0].geriAt);
+});
+
+test('iki sayımın farkı toplanmaz: −10 ve −1 görünen üründe birleşik fark −1', async () => {
+  stok[1]['102'] = 80;
+  rafta('102', 'KAT-3', 40); rafta('102', 'KAT-2', 40);
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-3', [['102', 30]]); await oku();
+  assert.strictEqual(depo.sayimOzet(a).urunler[0].fark, -10);
+  say(b, 'batuhan', 'KAT-2', [['102', 49]]); await oku();
+  assert.strictEqual((await urun([a, b], '102')).fark, -1);
+  await duzelt([a, b], ['102']);
+  assert.strictEqual(stok[1]['102'], 79);
+});
+
+for (const sira of ['AB', 'BA']) {
+  test(`tek tek düzeltmede de çift yazılmaz (${sira}): öteki sayımın eski farkı yenilenir`, async () => {
+    const pid = sira === 'AB' ? '103' : '104';
+    stok[1][pid] = 80;
+    rafta(pid, 'KAT-3', 40); rafta(pid, 'KAT-2', 40);
+    const s = { A: oturum(), B: oturum() };
+    say(s.A, 'sefa', 'KAT-3', [[pid, 30]]); await oku();
+    say(s.B, 'batuhan', 'KAT-2', [[pid, 49]]); await oku();
+    for (const x of sira) {
+      await depo.sayimUrunDuzelt(s[x], pid).catch((e) => assert.match(e.message, /fark yok/));
+      await oku();
+    }
+    assert.strictEqual(stok[1][pid], 79);
+    const u = await urun([s.A, s.B], pid);
+    assert.strictEqual(u.fark, 0);
+  });
+}
+
+test('biri tek başına düzeltilmiş ürün: birleşik fark yalnız kalanı yazar', async () => {
+  stok[1]['105'] = 80;
+  rafta('105', 'KAT-3', 40); rafta('105', 'KAT-2', 40);
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-3', [['105', 30]]); await oku();
+  await depo.sayimUrunDuzelt(a, '105');
+  assert.strictEqual(stok[1]['105'], 70);
+  await oku();
+  say(b, 'batuhan', 'KAT-2', [['105', 49]]); await oku();
+  assert.strictEqual((await urun([a, b], '105')).fark, 9);
+  const r = await duzelt([a, b], ['105']);
+  assert.strictEqual(stok[1]['105'], 79);
+  const x = sonuc.hesapla().eksilen.find((k) => k.productId === '105');
+  assert.deepStrictEqual([x.fark, x.kayitlar.length], [-1, 2], 'iki fişin toplamı');
+  await birlestir.geriAl(r.id);
+  assert.strictEqual(stok[1]['105'], 70, 'yalnız birleşik fiş silinir');
+  assert.ok(depo.sayimOzet(a).urunler[0].duzeltildi, 'önceki satır düzeltmesi yerinde');
+});
+
+test('aynı rafı iki sayım saydıysa son sayılan geçerli, eskisi toplama girmez', async () => {
+  stok[1]['106'] = 10;
+  rafta('106', 'KAT-1', 10);
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-1', [['106', 7]]); await oku();
+  say(b, 'batuhan', 'KAT-1', [['106', 9]]); await oku();
+  const u = await urun([a, b], '106');
+  assert.deepStrictEqual([u.sayilan, u.fark, u.kisiler], [9, -1, ['batuhan']]);
+  assert.deepStrictEqual(u.yerler.map((y) => [y.adet, y.eski]), [[9, false], [7, true]]);
+});
+
+test('hiçbir sayımda sayılmayan raf: fark kesin değil', async () => {
+  stok[1]['107'] = 30;
+  for (const r of ['KAT-1', 'KAT-2', 'KAT-3']) rafta('107', r, 10);
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-1', [['107', 9]]); say(b, 'batuhan', 'KAT-2', [['107', 10]]); await oku();
+  const o = await birlestir.hesapla([a, b]);
+  assert.deepStrictEqual(o.urunler[0].sayilmayanRaflar.map((r) => [kisa(r.shelf), r.qty]), [['KAT-3', 10]]);
+  assert.deepStrictEqual([o.urunler[0].kesin, o.toplam.bakilacak], [false, 1]);
+});
+
+test('rafsız: sayılanlar toplanır, Vega bir kez düşülür', async () => {
+  stok[108]['110'] = 80; stok[108]['111'] = 5;
+  const [a, b] = [oturum('RAFSIZ', { d: 108 }), oturum('RAFSIZ', { d: 108 })];
+  rafsizSay(a, 'sefa', [['110', 30], ['111', 5]], 108); await oku();
+  rafsizSay(b, 'batuhan', [['110', 49]], 108); await oku();
+  assert.deepStrictEqual([a, b].map((s) => depo.sayimOzet(s).urunler.find((u) => u.productId === '110').fark), [-50, -31]);
+  const u = await urun([a, b], '110');
+  assert.deepStrictEqual([u.sayilan, u.fark, u.kesin], [79, -1, true]);
+  assert.strictEqual((await urun([a, b], '111')).fark, 0);
+  await duzelt([a, b], ['110']);
+  assert.strictEqual(stok[108]['110'], 79);
+  await oku();
+  await depo.sayimOnayla(a, { vegaYaz: true }); await depo.sayimOnayla(b, { vegaYaz: true, dahilSayilmayan: true, stoknolar: ['110'] });
+  assert.strictEqual(stok[108]['110'], 79);
+});
+
+test('rafsız: biri tek başına düzeltilmişse birleşik düzeltme stoğu toplam sayılana getirir', async () => {
+  stok[108]['112'] = 80;
+  const [a, b] = [oturum('RAFSIZ', { d: 108 }), oturum('RAFSIZ', { d: 108 })];
+  rafsizSay(a, 'sefa', [['112', 30]], 108); rafsizSay(b, 'batuhan', [['112', 49]], 108); await oku();
+  await depo.sayimUrunDuzelt(a, '112');
+  assert.strictEqual(stok[108]['112'], 30);
+  await oku();
+  await duzelt([a, b], ['112']);
+  assert.strictEqual(stok[108]['112'], 79);
+});
+
+test('rafsız yeniden sayım seçiliyse eskisinin yerine geçer', async () => {
+  stok[108]['113'] = 20;
+  const a = oturum('RAFSIZ', { d: 108 });
+  rafsizSay(a, 'sefa', [['113', 12]], 108); await oku();
+  const b = oturum('RAFSIZ', { d: 108, kaynak: a });
+  rafsizSay(b, 'batuhan', [['113', 19]], 108); await oku();
+  const u = await urun([a, b], '113');
+  assert.deepStrictEqual([u.sayilan, u.fark, u.kisiler, u.yerler.map((y) => y.eski)], [19, -1, ['batuhan'], [false, true]]);
+});
+
+test('sayılmayan stoklu ürünler istenirse eklenir; hiçbir sayımda okutulmayan 0 sayılır', async () => {
+  stok[108]['114'] = 4;
+  const [a, b] = [oturum('RAFSIZ', { d: 108 }), oturum('RAFSIZ', { d: 108 })];
+  rafsizSay(a, 'sefa', [['115', 1]], 108); rafsizSay(b, 'batuhan', [['115', 1]], 108); await oku();
+  assert.strictEqual(await urun([a, b], '114'), undefined);
+  const u = await urun([a, b], '114', { dahil: true });
+  assert.deepStrictEqual([u.sayilmadi, u.sayilan, u.fark], [true, 0, -4]);
+  await duzelt([a, b], ['114'], { dahil: true });
+  assert.strictEqual(stok[108]['114'], 0);
+  await oku();
+  await depo.sayimOnayla(b, { vegaYaz: true, dahilSayilmayan: true, stoknolar: ['114'] });
+  assert.strictEqual(stok[108]['114'], 0);
+});
+
+test('sayımlar arasında satış olduysa fark kesin değildir; sayımdan sonraki satış farka karışmaz', async () => {
+  const an = T0 + 3600 * 1000;
+  for (const p of ['120', '121']) { stok[1][p] = 80; rafta(p, 'KAT-3', 30); rafta(p, 'KAT-2', 50); }
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-3', [['120', 30], ['121', 30]], { an });
+  await oku();
+  hareket(1, '120', -5, 21); // iki sayımın arasında satış
+  say(b, 'batuhan', 'KAT-2', [['120', 49], ['121', 49]], { an: an + 600000 });
+  hareket(1, '121', -7, 21); // sayımdan sonra satış
+  await oku();
+  const o = await birlestir.hesapla([a, b]);
+  const bul = (p) => o.urunler.find((u) => u.productId === p);
+  assert.strictEqual(bul('120').kesin, false);
+  assert.match(bul('120').nedenler.join(), /arasında Vega'da −5/);
+  assert.deepStrictEqual([bul('121').fark, bul('121').vegaStock, bul('121').kesin], [-1, 73, true]);
+  await duzelt([a, b], ['121']);
+  assert.strictEqual(stok[1]['121'], 72, 'satış fişe karışmadı');
+});
+
+test('Vega hareketi okunamazsa liste yine gelir, ürünler "bakılacak" olur', async () => {
+  const [a, b] = [oturum(), oturum()];
+  stok[1]['122'] = 80; rafta('122', 'KAT-3', 30); rafta('122', 'KAT-2', 50);
+  const an = T0 + 2 * 3600 * 1000;
+  say(a, 'sefa', 'KAT-3', [['122', 30]], { an }); hareket(1, '130', -1, 21); say(b, 'batuhan', 'KAT-2', [['122', 49]], { an: an + 600000 }); await oku();
+  okumaHatasi = true;
+  const o = await birlestir.hesapla([a, b]);
+  okumaHatasi = false;
+  assert.ok(o.okunamadi);
+  assert.strictEqual(o.urunler[0].kesin, false);
+  assert.strictEqual((await birlestir.hesapla([a, b])).urunler[0].kesin, true);
+});
+
+test('seçilmemiş sayımda da sayılan ürün işaretlenir', async () => {
+  stok[1]['123'] = 9;
+  const [a, b, c] = [oturum(), oturum(), oturum()];
+  say(a, 'sefa', 'KAT-1', [['123', 3]]); say(b, 'batuhan', 'KAT-2', [['123', 3]]); say(c, 'mustafa', 'KAT-3', [['123', 3]]); await oku();
+  const u = await urun([a, b], '123');
+  assert.strictEqual(u.kesin, false);
+  assert.match(u.nedenler.join(), new RegExp(db.get('SELECT no FROM count_session WHERE id=?', c).no));
+  assert.strictEqual((await urun([a, b, c], '123')).fark, 0);
+});
+
+test('birleşik düzeltmeden sonra yeniden sayılan ürün yeniden fark verir, eski fark tekrarlanmaz', async () => {
+  stok[1]['124'] = 10; rafta('124', 'KAT-1', 5); rafta('124', 'KAT-2', 5);
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-1', [['124', 4]]); say(b, 'batuhan', 'KAT-2', [['124', 5]]); await oku();
+  await duzelt([a, b], ['124']); await oku();
+  assert.strictEqual(stok[1]['124'], 9);
+  say(a, 'sefa', 'KAT-1', [['124', 6]]); await oku();
+  const u = await urun([a, b], '124');
+  assert.deepStrictEqual([u.duzeltildi, u.sayilan, u.fark], [false, 11, 2]);
+  await duzelt([a, b], ['124']);
+  assert.strictEqual(stok[1]['124'], 11);
+});
+
+test('ekrandaki fark değiştiyse hiçbir şey yazılmaz; çift tıklama ikinci fiş kesmez', async () => {
+  stok[1]['125'] = 5; stok[1]['126'] = 5;
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-1', [['125', 3], ['126', 6]]); say(b, 'batuhan', 'KAT-2', [['125', 1]]); await oku();
+  yazimlar = [];
+  await assert.rejects(birlestir.duzelt({ sayimlar: [a, b], urunler: [{ id: '126', fark: 1 }, { id: '125', fark: -3 }] }), /değişti/);
+  assert.strictEqual(yazimlar.length, 0);
+  const istek = { sayimlar: [a, b], urunler: [{ id: '126', fark: 1 }, { id: '125', fark: -1 }] };
+  const r = await Promise.allSettled([birlestir.duzelt(istek), birlestir.duzelt(istek), depo.sayimUrunDuzelt(a, '125')]);
+  assert.deepStrictEqual(r.map((x) => x.status), ['fulfilled', 'rejected', 'rejected']);
+  assert.deepStrictEqual([stok[1]['125'], stok[1]['126'], yazimlar.length, r[0].value.docs.length], [4, 6, 1, 2]);
+});
+
+test('Vega yazımı başarısızsa karar ve kayıt kalmaz', async () => {
+  stok[1]['127'] = 5;
+  const [a, b] = [oturum(), oturum()];
+  say(a, 'sefa', 'KAT-1', [['127', 1]]); say(b, 'batuhan', 'KAT-2', [['127', 1]]); await oku();
+  const asil = vega.sayimYaz;
+  const once = birlestir.gecmis().length;
+  vega.sayimYaz = async () => { throw new Error('bağlantı koptu'); };
+  await assert.rejects(duzelt([a, b], ['127']), /bağlantı koptu/);
+  vega.sayimYaz = asil;
+  assert.strictEqual(birlestir.gecmis().length, once);
+  assert.strictEqual((await urun([a, b], '127')).fark, -3);
+});
+
+test('uygun olmayan seçim reddedilir', async () => {
+  const [r1, r2, z, t] = [oturum(), oturum(), oturum('RAFSIZ'), oturum('RAF', { d: 108 })];
+  const iptal = oturum('RAF', { status: 'CANCELLED' });
+  await assert.rejects(birlestir.hesapla([r1, r1]), /en az iki/);
+  await assert.rejects(birlestir.hesapla([r1, z]), /Raflı ve rafsız/);
+  await assert.rejects(birlestir.hesapla([r1, t]), /Farklı depo/);
+  await assert.rejects(birlestir.hesapla([r1, iptal]), /iptal/);
+  await assert.rejects(birlestir.hesapla([r1, 'yok']), /bulunamadı/);
+  assert.strictEqual((await birlestir.hesapla([r1, r2])).urunler.length, 0);
+});
+
+test('Excel: toplam ve ürün sayfası', async () => {
+  const [a, b] = [oturum(), oturum()];
+  stok[1]['128'] = 80; rafta('128', 'KAT-3', 30); rafta('128', 'KAT-2', 50);
+  say(a, 'sefa', 'KAT-3', [['128', 30]]); say(b, 'batuhan', 'KAT-2', [['128', 49]]); await oku();
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(await birlestir.excel(await birlestir.hesapla([a, b])));
+  assert.deepStrictEqual(wb.worksheets.map((w) => w.name), ['Toplam', 'Ürünler']);
+  assert.deepStrictEqual(wb.getWorksheet('Ürünler').getRow(2).values.slice(1, 10), ['K-128', 'Ürün 128', 'Adet', `${raf0('KAT-2')}: 49, ${raf0('KAT-3')}: 30`, 'batuhan, sefa', 79, 79, 80, -1]);
+});

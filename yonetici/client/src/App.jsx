@@ -6,6 +6,7 @@ import Kabul, { KabulDetay } from './sayfalar/Kabul.jsx';
 import Urunler from './sayfalar/Urunler.jsx';
 import Raflar, { RafDetay } from './sayfalar/Raflar.jsx';
 import Sayimlar from './sayfalar/Sayimlar.jsx';
+import SayimBirlestir from './sayfalar/SayimBirlestir.jsx';
 import TekRaf from './sayfalar/TekRaf.jsx';
 import Transferler from './sayfalar/Transferler.jsx';
 import Siparisler from './sayfalar/Siparisler.jsx';
@@ -42,6 +43,7 @@ const ESLE = {
   '/siparis': '/siparisler',
   '/raf': '/raflar',
   '/sayim': '/sayimlar',
+  '/sayim-birlestir': '/sayimlar',
   '/cihazlar': '/kullanicilar',
   '/bekleme': '/ayarlar',
   '/hareketler': '/raporlar',
@@ -53,6 +55,7 @@ const EK_SAYFALAR = [
   { yol: '/bekleme', ikon: 'calendar', ad: 'Bekleme depoları', anahtar: ['ayarlar', 'mahsup'] },
   { yol: '/cihazlar', ikon: 'mobile', ad: 'Cihazlar', anahtar: ['terminal', 'qr'] },
   { yol: '/kurulum', ikon: 'database', ad: 'Kurulum sihirbazı', anahtar: ['ilk açılış', 'vega', 'bağlantı', 'firma'] },
+  { yol: '/sayim-birlestir', ikon: 'count', ad: 'Sayımları birleştir', anahtar: ['sayım', 'parça', 'toplam', 'fark'] },
   { yol: '/raporlar/sayim-sonucu', ikon: 'count', ad: 'Sayım sonucu (toplam)', anahtar: ['rapor', 'fark', 'eksik', 'fazla'] },
   { yol: '/raporlar/calisan', ikon: 'folder', ad: 'Çalışan performansı', anahtar: ['rapor', 'prim'] },
   { yol: '/raporlar/hareketler', ikon: 'history', ad: 'Rafa kaldırma günlüğü ve hareketler', anahtar: ['rapor', 'hareket'] },
@@ -75,6 +78,8 @@ function Sayfa({ yol }) {
     case 'sayimlar':
     case 'sayim':
       return <Sayimlar secili={kok === 'sayim' ? p : ''} />;
+    case 'sayim-birlestir':
+      return <SayimBirlestir secili={p} />;
     case 'bekleme':
       return <Ayarlar kategori="bekleme" />;
     case 'tek-raf':

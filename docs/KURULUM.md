@@ -125,6 +125,7 @@ yerine ad yazılırsa da aynı liste açılır. Ürün kodu da okutulabilir ya d
   özel izin listesi verilmiş kullanıcılara yönetici programından ayrıca işaretlenir).
   Yarım kalan düzenleme menüden tekrar girilince kaldığı yerden sürer.
 - Sayım bir depoda açılır; terminalde yalnız o depoyu seçen cihazlarda görünür.
+- Parça parça yapılan sayımlar **Sayımlar › Birleştir** ekranında birlikte değerlendirilir: sayımlar seçilir, ürün başına tek fark çıkar, stok oradan düzeltilir. Düzeltilen ürün, sayımlar sonra tek tek onaylanınca Vega'ya ikinci kez yazılmaz.
 - **Raf sayımı:** yalnız raf miktarları düzelir; Vega değişmez. İlk yerleşim (kurulumdan sonra bütün rafların bir kez
   sayılması) ve bölüm sayımları için.
 - **Genel sayım:** onaylarken "Vega'ya sayım fişi yaz" seçilir. Ürün başına olması gereken = raflardaki toplam +
