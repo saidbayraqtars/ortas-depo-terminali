@@ -44,7 +44,9 @@ import tr.arcteknik.depo.data.Product
 import tr.arcteknik.depo.data.CountSession
 import tr.arcteknik.depo.data.SHELFLESS
 import tr.arcteknik.depo.data.isArrangeId
+import kotlinx.coroutines.delay
 import tr.arcteknik.depo.sync.CountClaim
+import tr.arcteknik.depo.sync.ShelfClaim
 import tr.arcteknik.depo.ui.draftWhen
 import tr.arcteknik.depo.ui.AppVm
 import tr.arcteknik.depo.ui.ActionRow
@@ -67,6 +69,9 @@ import tr.arcteknik.depo.ui.Screen
 import tr.arcteknik.depo.ui.SecondaryButton
 import tr.arcteknik.depo.ui.Toggle
 import tr.arcteknik.depo.ui.Tone
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 
 @Composable
 fun CountListScreen(vm: AppVm, online: Boolean, version: Int) {
@@ -85,6 +90,7 @@ fun CountListScreen(vm: AppVm, online: Boolean, version: Int) {
                         Hint(if (s.blind) "Kör sayım" else "Açık sayım")
                     }
                     Text(s.title, fontWeight = FontWeight.SemiBold)
+                    if (s.closedByAdmin) Text("Yönetici kapattı · saydıklarınız gönderilmedi, açıp gönderin", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.WarnText)
                     if (s.users != null) Text("Size verildi", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Info)
                     if (s.scope.isNotEmpty()) MonoText("Raflar: " + s.scope.joinToString(", "), size = 13, weight = FontWeight.Medium, color = C.Text2)
                     if (s.shelfless) {
@@ -142,15 +148,92 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
     val left = remember(scopeShelves, shelves) { scopeShelves.filter { it !in shelves.toSet() } }
     fun inScope(s: String) = session == null || Kapsam.icinde(s, session.scope)
     fun scopeError(s: String) = vm.error("$s bu sayımda değil; yalnız ${session!!.scope.joinToString(", ")} rafları sayılır")
-    val scans = remember(version) { db.countLines(sessionId).sumOf { it.qty } }
     DisposableEffect(sessionId) { onDispose { vm.repo.discardEmptyLocal(sessionId) } }
     // Canlı sayım: rafın açıldığı an kaydedilir (sunucu sayarken rafa yapılan hareketi buna göre korur).
     LaunchedEffect(shelf) { if (!arrange) shelf?.let { vm.repo.openShelf(sessionId, it) } }
     // Bölümler karışınca aynı raf ikinci kez okutulursa sorulur (üzerine ekle / baştan say); başka terminal aynı rafı sayıyor ya da
-    // saydıysa uyarılır (iki gönderimde son gönderen geçerli olur, sayılar toplanmaz).
+    // saydıysa uyarılır (iki gönderimde en son sayan geçerli olur, sayılar toplanmaz).
     var recount by remember { mutableStateOf<String?>(null) }
     var others by remember { mutableStateOf<Pair<String, List<CountClaim>>?>(null) }
     LaunchedEffect(shelf) { if (!arrange) shelf?.let { s -> vm.countClaim(sessionId, s, null) { if (shelf == s) others = s to it } } }
+    // Ürün başka rafta da sayıldıysa haber verilir ve raflardaki toplam gösterilir (İsmail, 2026-12-25: "80 var, 30 okuttuk, aşağıda 49
+    // okuttum, 79 yaptı, demek ki 1 eksik"). Aynı ürünün iki rafta durması normaldir: okutmayı kesen pencere açılmaz; ses + ekranda kalan
+    // not + satırda toplam. Adet değiştikçe sunucuya bildirilir; bağlantı yoksa bildirim sonraki değişiklikte ya da 15 sn'de bir yinelenir.
+    val elsewhere = remember(sessionId) { mutableStateMapOf<String, List<ShelfClaim>>() }
+    var elsewhereNote by remember(sessionId) { mutableStateOf<Pair<String, Product>?>(null) }
+    val noted = remember(sessionId) { mutableSetOf<String>() }
+    val mine = remember(version, scanned.toMap()) { if (arrange) emptyList() else db.countLines(sessionId) }
+    val mineBy = remember(mine) { mine.groupBy { it.product.id } }
+    val claimed = remember(sessionId) { vm.claimedQty.getOrPut(sessionId) { mutableMapOf() } }
+    // Bu ekranda en az bir kez bildirilen satırlar: ekran açılınca öteki rafların güncel sayısı da gelsin.
+    val fresh = remember(sessionId) { mutableSetOf<String>() }
+    val boot = remember(sessionId) { longArrayOf(0L) }
+    val claimScope = rememberCoroutineScope()
+    val onlineNow by rememberUpdatedState(online)
+    val mineNow by rememberUpdatedState(mine)
+    /** Satırı bildirir; sunucuya ulaşılamazsa false döner ve satır bildirilmemiş kalır. [p] doluysa başka rafta sayıldığı haber verilir. */
+    suspend fun claimProduct(s: String, productId: String, qty: Double, p: Product?): Boolean {
+        val key = "$s|$productId"
+        val before = claimed[key]
+        claimed[key] = qty
+        var done = false
+        try {
+            val r = vm.productClaim(sessionId, s, productId, qty, session?.depot ?: db.depot) ?: return false
+            done = true
+            fresh += key
+            // Yönetici programı yeniden başladı: bildirilenler onun belleğinden gitti, hepsi yeniden bildirilir.
+            if (boot[0] != 0L && r.boot != boot[0]) { claimed.keys.retainAll(setOf(key)) }
+            boot[0] = r.boot
+            if (qty <= 0) { claimed.remove(key); elsewhere.remove(key) } else {
+                elsewhere[key] = r.list
+                // Aynı raf için bir kez haber verilir; adet güncellemesi yeniden ses çıkarmaz.
+                val own = mineNow.filter { it.product.id == productId }.map { it.shelf }.toSet()
+                if (p != null && r.list.filter { it.shelf !in own }.map { noted.add("$key|${it.shelf}") }.any { it }) {
+                    elsewhereNote = key to p
+                    vm.feedback.warn()
+                }
+            }
+            return true
+        } finally {
+            // Ulaşılamadı ya da ekrandan çıkıldı: bu arada yeni adet bildirilmediyse yeniden denenecek hale döner.
+            if (!done && claimed[key] == qty) { if (before == null) claimed.remove(key) else claimed[key] = before }
+        }
+    }
+    // Bağlantı geri geldi: bu arada ötekilerin saydığı değişmiş, yönetici programı yeniden başlamış olabilir; hepsi yeniden bildirilir.
+    LaunchedEffect(online) { if (online) fresh.clear() }
+    // Bildirimler sırayla gider; ilk hatada durulur ve 15 sn beklenir. Çevrimdışıyken istek atılmaz, sayım cihazda sürer.
+    LaunchedEffect(sessionId) {
+        if (arrange || session == null || session.shelfless) return@LaunchedEffect
+        while (true) {
+            delay(1200)
+            if (!onlineNow) continue
+            val now = mineNow.associateBy { "${it.shelf}|${it.product.id}" }
+            var ok = true
+            for ((k, l) in now) {
+                // Ekran açılışındaki toplu bildirim ses çıkarmaz; bu ekranda okutulan ürün haber verir.
+                if (ok && (claimed[k] != l.qty || k !in fresh)) ok = claimProduct(l.shelf, l.product.id, l.qty, l.product.takeIf { scanned.containsKey(k) })
+            }
+            for (k in claimed.keys.toList()) if (ok && k !in now) ok = claimProduct(k.substringBeforeLast('|'), k.substringAfterLast('|'), 0.0, null)
+            if (!ok) delay(15000)
+        }
+    }
+    /** Ürünün öteki raflarda sayılan adedi (raf → adet): bu cihazdakiler + başkalarının; aynı raf iki kez toplanmaz, en yenisi geçerlidir. */
+    fun otherShelves(s: String, productId: String): Map<String, Double> {
+        val out = linkedMapOf<String, Double>()
+        for (l in mineBy[productId].orEmpty()) if (l.shelf != s) out[l.shelf] = l.qty
+        for (c in elsewhere["$s|$productId"].orEmpty()) if (c.shelf != s && c.shelf !in out) out[c.shelf] = c.qty ?: 0.0
+        return out.filterValues { it > 0 }
+    }
+    /** "Toplam 79 (KAT-3: 30 + burada 49) · Vega 80, 1 eksik". Kör sayımda Vega stoku yazılmaz. Başka rafta sayılmadıysa null. */
+    fun totalText(s: String, p: Product, here: Double): String? {
+        val o = otherShelves(s, p.id)
+        if (o.isEmpty()) return null
+        val total = o.values.sum() + here
+        val parts = o.entries.take(3).joinToString(" + ") { "${it.key}: ${fmt(it.value)}" } + if (o.size > 3) " + ${o.size - 3} raf" else ""
+        val diff = total - p.vegaStock
+        return "Toplam ${fmt(total)} ($parts + burada ${fmt(here)})" + if (session?.blind != false) "" else
+            " · Vega ${fmt(p.vegaStock)}, " + if (diff == 0.0) "tamam" else if (diff < 0) "${fmt(-diff)} eksik" else "${fmt(diff)} fazla"
+    }
     fun countedHere(s: String) = !arrange && s != shelf && s in shelves
     var leave by remember { mutableStateOf(false) }
 
@@ -185,6 +268,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
             }
         },
     ) {
+        if (!arrange) CountStatusNotice(session, online)
         // İlerleme (B10): yalnız "Raf 14 / 60" ve ince çubuk; kapsamsız sayımda sayılan raf sayısı.
         if (!arrange) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -294,7 +378,10 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                 onProduct = { p ->
                     // Ürün bazlı sayım: listedeki ürünler dışında okutulan mal sayıma girmez, rafta olduğu gibi kalır.
                     if (session?.covers(p.id) == false) vm.error("${p.code} bu sayımda değil; yalnız ${session.products.size} ürün sayılır")
-                    else { vm.repo.addCount(sessionId, shelf!!, p, 1.0); markScan(shelf!!, p); vm.feedback.ok() }
+                    else { vm.repo.addCount(sessionId, shelf!!, p, 1.0); markScan(shelf!!, p); vm.feedback.ok(); 
+                        val at = shelf!!
+                        if (!arrange && online && "$at|${p.id}" !in claimed) claimScope.launch { claimProduct(at, p.id, 1.0, p) }
+                    }
                 },
                 onOther = { code ->
                     val s = code.trim().uppercase()
@@ -312,6 +399,16 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                     }
                 },
             )
+            elsewhereNote?.takeIf { it.first == "$shelf|${it.second.id}" }?.let { (key, p) ->
+                val l = elsewhere[key].orEmpty()
+                val here = lines.firstOrNull { it.product.id == p.id }?.qty ?: 0.0
+                Notice(
+                    l.take(4).joinToString("\n") { elsewhereText(it) } + (if (l.size > 4) "\n+${l.size - 4} kayıt daha" else "") +
+                        (totalText(shelf!!, p, here)?.let { "\n$it" } ?: "") + "\nBuradaki mal sayıma eklenir. Aynı malı iki kez saymayın.",
+                    Tone.Warn, title = "${p.code} başka rafta da " + if (l.any { it.sent }) "sayıldı" else "sayılıyor",
+                )
+                Text("Tamam, gördüm", color = C.Info, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.focusProperties { canFocus = false }.clickable { elsewhereNote = null }.padding(vertical = 4.dp))
+            }
             // Boş raf da sayılır (alttaki "Rafı boş say"): rafta sistemde görünen ürün varsa gönderilince 0'a çekilir.
             Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
                 Caption(if (arrange) "Bu rafta" else "Bu rafta sayılan")
@@ -323,6 +420,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                         Column(Modifier.weight(1f)) {
                             Text(l.product.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             MonoText(l.product.code, size = 12, weight = FontWeight.Medium, color = C.Muted)
+                            if (!arrange) totalText(shelf!!, l.product, l.qty)?.let { Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = C.WarnText) }
                             if (arrange) onShelf[l.product.id]?.let { Text("Rafta vardı ${fmt(it)}", fontSize = 12.sp, color = C.Muted) }
                         }
                         QtyStepper(l.qty, { vm.repo.setCount(sessionId, shelf!!, l.product, it) }, small = true)
@@ -376,11 +474,21 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
         AlertDialog(
             onDismissRequest = { others = null },
             title = { Text("$s başka terminalde de " + if (l.all { it.sent }) "sayıldı" else "sayılıyor") },
-            text = { Text(claimText(l) + "\n\nİki terminal aynı rafı gönderirse son gönderen geçerli olur, sayılar toplanmaz. Aynı rafı ikiniz saymayın.") },
+            text = { Text(claimText(l) + "\n\nİki terminal aynı rafı gönderirse en son sayanın sayısı geçerli olur, sayılar toplanmaz. Aynı rafı ikiniz saymayın.") },
             confirmButton = { TextButton(onClick = { others = null }) { Text("Yine de say") } },
             dismissButton = { TextButton(onClick = { others = null; if (shelf == s) shelf = null }) { Text("Raftan çık") } },
         )
     }
+}
+
+/** Sayım sürerken bilinmesi gereken durum: yönetici sayımı kapattı ya da bağlantı yok. İkisinde de sayılanlar cihazda durur. */
+@Composable
+private fun CountStatusNotice(session: CountSession, online: Boolean) {
+    if (session.closedByAdmin) Notice("Saydıklarınız bu terminalde duruyor. Sayımı bitirip gönderin; yönetici ekranına düşer.", Tone.Warn, title = "Yönetici bu sayımı kapattı")
+    if (!online) Notice(
+        "Okuttuklarınız bu terminalde saklanıyor, bağlantı gelince gönderilir." + if (session.shelfless) "" else " Başka rafta sayıldı uyarısı ve toplam şu an güncel değil.",
+        Tone.Info, title = "Bağlantı yok, sayıma devam edin",
+    )
 }
 
 /** Personele verilen sayımı, sayım göndermeden bitirme sorusu. */
@@ -406,6 +514,10 @@ private fun LeaveCount(vm: AppVm, session: CountSession, close: () -> Unit) {
 private fun claimText(l: List<CountClaim>): String = l.joinToString("\n") { c ->
     "${c.user.ifBlank { "?" }} (${c.device}) · ${draftWhen(c.at)} · " + if (c.sent) "gönderdi" + (c.qty?.let { ", ${fmt(it)} adet" } ?: "") else "şu an sayıyor"
 }
+
+/** "KAT-3-05 · Sefa (TRM-02) · 13:20 · 4 adet" satırı; başka sayımdaysa sayım numarasıyla. */
+private fun elsewhereText(c: ShelfClaim): String =
+    "${c.shelf} · ${c.user.ifBlank { "?" }} (${c.device}) · ${draftWhen(c.at)} · " + (c.qty?.let { "${fmt(it)} adet" } ?: "") + (if (c.sent) "" else " (sayıyor)") + if (c.countNo.isNotBlank()) " · ${c.countNo}" else ""
 
 @Composable
 fun CountDiffScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
@@ -572,6 +684,7 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
         if (session.users != null && lines.none { it.qty > 0 }) SecondaryButton("Saymadan bitir", { leave = true })
         ActionRow("Geri", { vm.back() }, if (session.sentAt == null || session.users != null) "Sayımı bitir" else "Yeniden gönder", { vm.go(Route.CountDiff(session.id)) }, primaryEnabled = lines.any { it.qty > 0 })
     }) {
+        CountStatusNotice(session, online)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Okutulan ürün ${lines.filter { it.qty > 0 }.distinctBy { it.product.id }.size}", fontSize = 13.sp, color = C.Text2)
             Text("${fmt(lines.sumOf { it.qty })} adet", fontSize = 13.sp, color = C.Text2)

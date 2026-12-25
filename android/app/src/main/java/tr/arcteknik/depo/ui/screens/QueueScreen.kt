@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import tr.arcteknik.depo.data.Op
 import tr.arcteknik.depo.data.OpStatus
+import tr.arcteknik.depo.data.OpType
 import tr.arcteknik.depo.data.Perm
 import tr.arcteknik.depo.ui.AppVm
 import tr.arcteknik.depo.ui.C
@@ -130,6 +131,7 @@ fun QueueScreen(vm: AppVm, online: Boolean, version: Int) {
             text = {
                 Text(
                     (if (op.status == OpStatus.ERROR) "Sunucu bu işlemi kabul etmedi: ${op.error}\n\n" else "") +
+                        (if (op.type == OpType.COUNT_SUBMIT) "Bu bir sayım: silerseniz saydıklarınız geri gelmez. " else "") +
                         "Silerseniz işlem sunucuya hiç gitmez; cihazdaki raf miktarı bir sonraki eşitlemede sunucudaki hale döner.",
                 )
             },

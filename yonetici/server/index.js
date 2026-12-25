@@ -21,6 +21,7 @@ const etiket = require('./etiket');
 const iceaktar = require('./iceaktar');
 const rapor = require('./rapor');
 const calisan = require('./calisan');
+const sayimSonuc = require('./sayimsonuc');
 const kapsam = require('./kapsam');
 const transfer = require('./transfer');
 const siparis = require('./siparis');
@@ -319,7 +320,7 @@ function terminalApi() {
   r.get('/locks', sar(() => ({ locks: kilit.liste() })));
   // 2.5.0+ terminal: sayımda rafı açınca / (rafsız sayımda) ürünü ilk okutunca; başka terminal aynısını sayıyorsa ya da gönderdiyse döner.
   r.post('/count/claim', sar((req) => depo.sayimIzle({
-    sessionId: req.body?.sessionId, shelf: req.body?.shelf, productId: req.body?.productId,
+    sessionId: req.body?.sessionId, shelf: req.body?.shelf, productId: req.body?.productId, depot: req.body?.depot, qty: req.body?.qty,
     user: String(req.body?.user || ''), device: String(req.body?.device || req.cihaz.name),
   })));
   // Terminalin çökme/donma raporu (Diag.kt): günlüğe yazılır, destek sunucusuna iletilir.
@@ -1166,6 +1167,17 @@ function yoneticiApi() {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent('calisan-raporu.xlsx')}`);
     res.send(Buffer.from(buf));
+  }));
+  // Bütün sayımların toplam sonucu: Vega'ya yazılan farklar ürün başına (yoktu var oldu / vardı eksik). Excel: /sayim-sonucu.xlsx
+  const sonucSuzgec = (q) => ({ bas: q.bas || '', bit: q.bit || '', depo: q.depo, kisi: q.kisi || '' });
+  r.get('/sayim-sonucu', sar((req) => sayimSonuc.hesapla(sonucSuzgec(req.query))));
+  r.get('/sayim-sonucu.xlsx', sar(async (req, res) => {
+    const f = sonucSuzgec(req.query);
+    const dp = depo.depoSuzgec(f.depo);
+    const buf = await sayimSonuc.excel(sayimSonuc.hesapla(f), { ...f, depoAd: dp === null ? '' : depo.depoAdi(dp) });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent('sayim-sonucu.xlsx')}`);
+    res.send(buf);
   }));
   r.get('/hareketler.csv', sar((req, res) => {
     const { where, args } = hareketSorgu(req.query);

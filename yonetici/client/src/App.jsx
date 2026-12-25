@@ -53,6 +53,7 @@ const EK_SAYFALAR = [
   { yol: '/bekleme', ikon: 'calendar', ad: 'Bekleme depoları', anahtar: ['ayarlar', 'mahsup'] },
   { yol: '/cihazlar', ikon: 'mobile', ad: 'Cihazlar', anahtar: ['terminal', 'qr'] },
   { yol: '/kurulum', ikon: 'database', ad: 'Kurulum sihirbazı', anahtar: ['ilk açılış', 'vega', 'bağlantı', 'firma'] },
+  { yol: '/raporlar/sayim-sonucu', ikon: 'count', ad: 'Sayım sonucu (toplam)', anahtar: ['rapor', 'fark', 'eksik', 'fazla'] },
   { yol: '/raporlar/calisan', ikon: 'folder', ad: 'Çalışan performansı', anahtar: ['rapor', 'prim'] },
   { yol: '/raporlar/hareketler', ikon: 'history', ad: 'Rafa kaldırma günlüğü ve hareketler', anahtar: ['rapor', 'hareket'] },
   { yol: '/raporlar/vega-yazimlari', ikon: 'undo', ad: "Vega'ya yazılanlar", anahtar: ['rapor', 'geri al', 'fiş'] },

@@ -253,6 +253,12 @@ class Feedback(context: Context) {
         tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
     }
 
+    /** Uyarı: okutma kabul edildi ama bakılması gereken bir şey var (hata çerçevesi yanmaz). */
+    fun warn() = play {
+        tone?.startTone(ToneGenerator.TONE_PROP_BEEP2, 250)
+        if (Build.VERSION.SDK_INT >= 26) vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 200, 100, 200), -1))
+    }
+
     fun error() {
         onFlash?.invoke(true)
         errorSound()

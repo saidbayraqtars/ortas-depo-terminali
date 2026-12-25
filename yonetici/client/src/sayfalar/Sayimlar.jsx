@@ -175,6 +175,7 @@ export default function Sayimlar({ secili = '' }) {
   return (
     <>
       <SayfaBaslik baslik="Sayımlar" alt="Vega ile karşılaştırma">
+        <Btn icon="folder" onClick={() => (window.location.hash = '/raporlar/sayim-sonucu')}>Toplam sonuç</Btn>
         <Btn kind="accent" icon="plus" kisayol="N" onClick={() => setYeni(true)}>Yeni sayım</Btn>
       </SayfaBaslik>
       <div className="bolme genis">
@@ -525,6 +526,9 @@ function UrunKararPenceresi({ ozet, u, dahil, kapat, tamam, yenidenAc }) {
   );
 }
 
+/** "Sefa (TRM-02), Batuhan (TRM-03)": sayıma başlamış, henüz göndermemiş terminaller (çevrimdışı kalmış olabilir). */
+const gondermeyenMetni = (l) => l.map((x) => `${x.user || '?'} (${x.device}${x.raflar.length ? ` · ${x.raflar.slice(0, 5).join(', ')}${x.raflar.length > 5 ? ' …' : ''}` : ''})`).join(', ');
+
 function OnayPenceresi({ ozet, dahil, kapat, tamam }) {
   const { toast, durum } = useApp();
   const genel = ozet.oturum.kind === 'GENEL';
@@ -555,6 +559,7 @@ function OnayPenceresi({ ozet, dahil, kapat, tamam }) {
   };
   return (
     <Modal genis baslik={`${ozet.oturum.no} onayla`} kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" icon="check" busy={mesgul} onClick={onayla} disabled={vegaYaz && !durum?.vega.ok}>{vegaYaz ? 'Onayla ve Vega\'ya yaz' : 'Onayla'}</Btn></>}>
+      {ozet.gondermeyen?.length > 0 && <div className="notice err"><Icon name="warning" /><p><b>Sayımını henüz göndermeyen var:</b> {gondermeyenMetni(ozet.gondermeyen)}. {rafsiz ? 'Şimdi onaylarsanız onların saydığı farka girmez ve gönderimleri, onay geri alınana kadar kabul edilmez.' : 'Şimdi onaylarsanız onların saydığı farka girmez; sonradan gelirse "geç gelen" adıyla ayrı sayım olur.'}</p></div>}
       <p style={{ margin: 0 }}>{rafsiz ? 'Rafsız sayım raf miktarlarını değiştirmez.' : 'Raf miktarları sayım gönderilirken zaten güncellendi.'} Onay sayımı kapatır{vegaYaz ? ' ve Vega stokunu düzeltir' : ''}.</p>
       <label className="check">
         <input type="checkbox" checked={vegaYaz} onChange={(e) => setVegaYaz(e.target.checked)} />
@@ -696,21 +701,23 @@ export function SayimDetay({ id, yenileListe }) {
         const islemAcik = ['OPEN', 'CLOSED'].includes(s.status);
         return (
           <>
-            <SayfaBaslik baslik={s.title} alt={<>{s.no} · {s.depoAd} · {s.kind === 'GENEL' ? 'Genel sayım' : rafsiz ? (s.urunSayisi ? `Rafsız · ${s.urunSayisi} ürün` : 'Rafsız') : s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi} ürün` : 'Raflı'}{s.kaynak && <> · <a href={`#/sayim/${s.kaynak}`}>{s.kaynakNo || 'sayım'}'den yeniden sayım</a></>}{s.scope && !s.urunSayisi ? ` (${s.scope.split(',').join(', ')})` : ''}{s.blind ? ' · kör' : ''} · {rafsiz ? `${o.toplam.terminal} terminal saydı · ${o.toplam.urun - o.toplam.sayilmadi} ürün okutuldu` : `${o.raflar.length} raf sayıldı${o.kapsam ? ` / ${o.kapsam.raf}` : ''}`}{s.note ? ` · ${s.note}` : ''}</>} geri={['/sayimlar', 'Sayımlar']}>
+            <SayfaBaslik baslik={s.title} alt={<>{s.no} · {s.depoAd} · {s.kind === 'GENEL' ? 'Genel sayım' : rafsiz ? (s.urunSayisi ? `Rafsız · ${s.urunSayisi} ürün` : 'Rafsız') : s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi} ürün` : 'Raflı'}{s.kaynak && <> · <a href={`#/sayim/${s.kaynak}`}>{s.kaynakNo || 'sayım'}'den yeniden sayım</a></>}{s.scope && !s.urunSayisi ? ` (${s.scope.split(',').join(', ')})` : ''}{s.blind ? ' · kör' : ''} · {rafsiz ? `${o.toplam.terminal} terminal saydı · ${o.toplam.urun - o.toplam.sayilmadi} ürün okutuldu` : `${o.raflar.length} raf sayıldı${o.kapsam ? ` / ${o.kapsam.raf}` : ''}`}</>} geri={['/sayimlar', 'Sayımlar']}>
               <Rozet tur={SAYIM_DURUM[s.status][1]}>{SAYIM_DURUM[s.status][0]}</Rozet>
               <Btn icon="export" onClick={() => indir(`/sayim/${id}/csv?tur=${gorunum === 'raf' ? 'raf' : 'urun'}${dahil ? '&dahil=1' : ''}`, `${s.no}.csv`).catch((e) => toast(e.message, true))}>CSV</Btn>
               <Btn icon="export" kisayol="X" disabled={!o.urunler.length} onClick={() => setExcel(true)}>Excel</Btn>
-              {s.status === 'OPEN' && <Btn icon="lock" onClick={() => durumDegis('kapat', ['Sayım kapatılsın mı?', 'Terminallerde görünmez olur; onay için hazır hale gelir. Gerekirse yeniden açılabilir.', { tamam: 'Kapat' }])}>Sayımı kapat</Btn>}
+              {s.status === 'OPEN' && <Btn icon="lock" onClick={() => durumDegis('kapat', ['Sayım kapatılsın mı?', `${o.gondermeyen?.length ? `Henüz göndermeyen var: ${gondermeyenMetni(o.gondermeyen)}. Kapatsanız da saydıkları terminalde durur ve gönderebilirler. ` : ''}Terminallerde görünmez olur; onay için hazır hale gelir. Gerekirse yeniden açılabilir.`, { tamam: 'Kapat' }])}>Sayımı kapat</Btn>}
               {s.status === 'CLOSED' && <Btn icon="refresh" onClick={() => durumDegis('ac')}>Yeniden aç</Btn>}
-              {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="danger" icon="x" onClick={() => durumDegis('iptal', ['Sayım iptal edilsin mi?', 'Raf miktarları sayım gönderilirken güncellendi; iptal bunları geri almaz, yalnız sayımı kapatır ve Vega\'ya yazılmasını engeller.', { tamam: 'İptal et', tehlike: true }])}>İptal</Btn>}
+              {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="danger" icon="x" onClick={() => durumDegis('iptal', ['Sayım iptal edilsin mi?', (o.gondermeyen?.length ? `Henüz göndermeyen var: ${gondermeyenMetni(o.gondermeyen)}. İptal ederseniz saydıkları terminalden silinir. ` : '') + 'Raf miktarları sayım gönderilirken güncellendi; iptal bunları geri almaz, yalnız sayımı kapatır ve Vega\'ya yazılmasını engeller.', { tamam: 'İptal et', tehlike: true }])}>İptal</Btn>}
               {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="primary" icon="check" kisayol="Ctrl Enter" disabled={!o.satirlar.length} title={o.satirlar.length ? '' : rafsiz ? 'Onaylamak için en az bir terminalden sayım gönderilmeli' : 'Onaylamak için terminalden en az bir raf sayılıp gönderilmeli'} onClick={() => setOnay(true)}>Onayla</Btn>}
               {s.status === 'APPROVED' && <Btn icon="undo" onClick={() => durumDegis('geri-al', ['Onay geri alınsın mı?', docs.length ? `Vega'daki ${docs.map((d) => d.belgeNo).join(', ')} fişleri silinir ve sayım "onay bekliyor"a döner.` : 'Sayım "onay bekliyor" durumuna döner.', { tamam: 'Geri al', tehlike: docs.length > 0 }])}>Onayı geri al</Btn>}
             </SayfaBaslik>
 
             <div className="uyari-yan">
+            {o.gondermeyen?.length > 0 && <div className="notice warn" style={{ marginBottom: 14 }}><Icon name="warning" /><p>Sayıma başlamış, henüz göndermemiş: <b>{gondermeyenMetni(o.gondermeyen)}</b>. Terminal çevrimdışı olabilir; sayılan terminalde durur, gönderilince buraya düşer.</p></div>}
+            {s.note && <div className="notice info" style={{ marginBottom: 14 }}><Icon name="info" /><p>Not: {s.note}</p></div>}
             {s.personel?.length > 0 && ['OPEN', 'CLOSED'].includes(s.status) && <div className="notice info" style={{ marginBottom: 14 }}><Icon name="info" /><p>Yalnız şu kişilere verildi: <b>{personelMetni(s.personel)}</b>.{s.status === 'OPEN' && ' Hepsi terminalden bitirince sayım kendiliğinden kapanır ve onay bekler.'}</p></div>}
             {s.status === 'OPEN' && rafsiz && <div className="notice info" style={{ marginBottom: 14 }}><Icon name="info" /><p>Sayım sürüyor. Terminaller raf okutmadan ürün sayıp gönderir; aynı ürünün terminallerdeki sayıları toplanır. Bir terminal yeniden gönderirse yalnız kendi önceki sayısının yerine geçer. Raf miktarları değişmez.{!o.satirlar.length && <> <b>Henüz gönderim olmadığı için Onayla kapalı.</b></>}</p></div>}
-            {s.status === 'OPEN' && !rafsiz && <div className="notice info" style={{ marginBottom: 14 }}><Icon name="info" /><p>Sayım sürüyor. Terminaller raf raf sayıp gönderdikçe aşağıdaki liste dolar. Aynı raf tekrar sayılırsa son gönderim geçerlidir.{!o.satirlar.length && <> <b>Henüz hiçbir raf sayılıp gönderilmediği için Onayla kapalı</b>; terminalden en az bir raf gönderilince açılır.</>}</p></div>}
+            {s.status === 'OPEN' && !rafsiz && <div className="notice info" style={{ marginBottom: 14 }}><Icon name="info" /><p>Sayım sürüyor. Terminaller raf raf sayıp gönderdikçe aşağıdaki liste dolar. Aynı raf tekrar sayılırsa en son sayılan geçerlidir.{!o.satirlar.length && <> <b>Henüz hiçbir raf sayılıp gönderilmediği için Onayla kapalı</b>; terminalden en az bir raf gönderilince açılır.</>}</p></div>}
             {docs.length > 0 && (
               <div className="notice ok" style={{ marginBottom: 14 }}>
                 <Icon name="check" />

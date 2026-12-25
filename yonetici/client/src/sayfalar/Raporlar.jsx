@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Btn, Durum, indir, miktar, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useVeri } from '../lib.jsx';
 
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const donem = (ad) => {
+export const donem = (ad) => {
   const b = new Date();
   const s = new Date();
   if (ad === 'hafta') s.setDate(b.getDate() - ((b.getDay() + 6) % 7));

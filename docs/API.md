@@ -62,6 +62,8 @@ sunucudaki APK cihazdakinden yeniyse terminal "Yeni sürüm" gösterir, indirme 
 - `receipts`: Vega'da mal kabulü yapılmış, rafa kaldırılması bitmemiş belgeler. `shelved` sunucuda tutulur.
 - `userCounts` (3.3.0+, `head` parçasında): yalnız belirli kullanıcılara verilmiş sayımlar. Alanları `counts` ile aynıdır, ayrıca `users`: sayımı henüz
   bitirmemiş kullanıcı adları. Terminal sayımı yalnız bu kullanıcılara gösterir. 3.3.0 öncesi terminal alanı tanımaz, sayım onda görünmez.
+- `closedCounts` (3.4.0+, `head` parçasında): son 60 günde kapatılan ya da onaylanan sayımların kimlikleri. Terminal bu sayımda
+  gönderilmemiş sayılanı varsa silmez, "yönetici kapattı, gönderin" der. İptal edilen sayım listede yoktur; terminalden silinir.
 - `counts`: yönetici programında açılmış, terminalde sayılacak oturumlar. `scope` (1.4.0+): raf önekleri
   (`["KAT-1"]`); boşsa bütün raflar. Önek bir sayı ya da harf dizisini bölmez (`KAT-1` → `KAT-1-A1-20`, `KAT-10` değil),
   sonda `*` düz önektir. Kural `yonetici/server/kapsam.js` ve terminalde `Kapsam.kt`. Listede olmayan oturum
@@ -150,6 +152,7 @@ Belge kimliği: mal kabul / rafa kaldırma için ana verideki `receipts[].id`, g
 | `POST /api/lock/ping` | `{docId, token}` | Tutan terminalin nabzı, **30 sn'de bir**: `{"ok": true}`. Kilit gittiyse `{"ok": false, "neden": "yonetici" \| "baska" \| "yok", "holder"?}`: `yonetici` yönetici kilidi açtı, `baska` süre dolup başkası aldı, `yok` kayıt yok. Süresi dolmuş ama kimsenin almadığı kilit nabızla sessizce sürer. |
 | `POST /api/lock/release` | `{docId, token}` | Belgeden çıkış, "Kabulü bitir", oturum kapanması: `{"ok": true}`. Başkasının kilidine dokunmaz. |
 | `GET /api/locks` | — | `{"locks": [{"id", "tur", "no", "user", "device", "since", "last"}]}`: şu an tutulan belgeler; terminal liste ekranlarında 🔒 göstermek için 10 sn'de bir okur. Ana veriyi (ve `surum`u) değiştirmez. |
+| `POST /api/count/claim` | `{sessionId, shelf?, productId?, qty?, depot?, user, device?}` | Sayımda çakışma bildirimi. Yalnız `shelf` (raf sayımı) ya da yalnız `productId` (rafsız): `{"baska": [{"device", "user", "at", "durum": "SAYIYOR" \| "GONDERDI", "adet"?}]}`. İkisi birlikte (3.4.0+, raf sayımı): `qty` o raftaki güncel adettir (0: okuttuğunu sildi), `depot` terminalde başlatılan sayım için gerekir; cevapta `raflar: [{"shelf", "device", "user", "at", "durum", "adet"?, "sayimNo"?}]` ürünün sayıldığı öteki raflardır. |
 
 Nabız **3 dakika** gelmezse kilit düşer. Terminal `lock` isteğine cevap alamazsa (ağ yok) belgeyi "kilitsiz" uyarısıyla açar; uç `404`
 dönerse (eski yönetici programı) uyarısız açar. Nabızda `ok: false` gelirse terminal bekleyen işi kaydeder (gelen transferde

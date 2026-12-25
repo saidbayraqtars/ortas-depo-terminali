@@ -1,6 +1,7 @@
 package tr.arcteknik.depo.data
 
 import android.content.ContentValues
+import tr.arcteknik.depo.BuildConfig
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -29,6 +30,15 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
     /** Çalışılan depo (Vega depo numarası). Repo ayardan yükler. */
     @Volatile
     var depot: Int = 0
+
+    /**
+     * Pil bitmesi ya da ani kapanmada son okutmalar da kaybolmasın: her yazma diske inmeden bitmiş sayılmaz. WAL kipinde bazı
+     * cihazların varsayılanı (NORMAL) son kayıtları bellekte bırakabilir.
+     */
+    override fun onOpen(db: SQLiteDatabase) {
+        if (!db.isReadOnly) db.rawQuery("PRAGMA synchronous=FULL", null).use { it.moveToFirst() }
+        if (BuildConfig.DEBUG) db.rawQuery("PRAGMA synchronous", null).use { if (it.moveToFirst()) android.util.Log.i("DepoDb", "synchronous=${it.getInt(0)}") }
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         createMaster(db)
@@ -602,6 +612,14 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
         db.inTx { savePart(db, key, hash) }
     }
 
+    private fun unsentCountProducts(db: SQLiteDatabase): Set<String> {
+        val out = HashSet<String>()
+        db.rawQuery(
+            "SELECT DISTINCT l.product_id FROM count_line l JOIN count_session s ON s.id=l.session_id WHERE s.status IN ('OPEN','CLOSED') AND (s.sent_at IS NULL OR l.last_at>s.sent_at)", null,
+        ).use { c -> while (c.moveToNext()) out += c.getString(0) }
+        return out
+    }
+
     /** Kova parçasında gelen alanlar (ürünler / raf stoku / raf adresleri) yereldekiyle karşılaştırılıp yazılır. Çağıran işlemin içinde. */
     private fun applyBucket(db: SQLiteDatabase, b: Int, d: BucketData) {
         val arg = arrayOf(b.toString())
@@ -634,8 +652,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
                 for (code in p.barcodes) if (ob == null || code !in ob) insBarcode.exec(code, p.id)
                 if (ob != null) for (code in ob) if (code !in p.barcodes) delBarcode.run(code, p.id)
             }
+            // Sayılıp henüz gönderilmemiş ürün, bu arada ana veriden çıksa da (pasif, hizmet kartı) silinmez: satırı gönderimden düşerdi.
+            val counting = if (old.keys.all { it in seen }) emptySet() else unsentCountProducts(db)
             for (id in old.keys) {
-                if (id in seen) continue
+                if (id in seen || id in counting) continue
                 db.delete("barcode", "product_id=?", arrayOf(id))
                 db.delete("product_stock", "product_id=?", arrayOf(id))
                 db.delete("product", "id=?", arrayOf(id))
@@ -778,7 +798,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
         val serverIds = mutableSetOf<String>()
         for (c in counts) {
             serverIds += c.getString("id")
-            val status = scalar("SELECT status FROM count_session WHERE id=?", c.getString("id")) ?: "OPEN"
+            // CLOSED: yönetici kapatmıştı, yeniden açtı.
+            val status = (scalar("SELECT status FROM count_session WHERE id=?", c.getString("id")) ?: "OPEN").let { if (it == "CLOSED") "OPEN" else it }
             // Rafsız sayımda cihazın son gönderim anı yereldir; sunucudan gelen kayıt onu silmesin.
             val sentAt = scalar("SELECT sent_at FROM count_session WHERE id=?", c.getString("id"))?.toLongOrNull()
             db.insertWithOnConflict("count_session", null, ContentValues().apply {
@@ -800,8 +821,18 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
         }
         // Sunucuda artık açık olmayan oturumlar (yöneticide kapatılan, iptal edilen, gönderilmiş) cihazdan kalkar.
         // Cihazda başlatılıp henüz gönderilmemiş serbest sayım (LOCAL-) sunucuda yoktur; o kalır.
+        // `closedCounts` (3.4.0+ sunucu): terminal çevrimdışıyken yönetici sayımı kapattıysa cihazda sayılanlar silinmez, sayım CLOSED
+        // olarak kalır ve gönderilebilir. Rafsızda gönderilmiş satırlar da kalır: sayım yeniden açılırsa sonraki gönderim öncekinin
+        // yerine geçer, ikisini de içermelidir. İptal edilen sayım bu listede yoktur, silinir.
+        val closed = head.optJSONArray("closedCounts").let { a -> (0 until (a?.length() ?: 0)).map { a!!.getString(it) }.toSet() }
+        val hasWork = query("SELECT session_id FROM count_line UNION SELECT session_id FROM count_shelf") { it.getString(0) }.toSet()
         query("SELECT id, status FROM count_session") { it.getString(0) to it.getString(1) }
             .filter { (id, status) -> id !in serverIds && (!id.startsWith("LOCAL-") || status == "SUBMITTED") }
+            .filter { (id, status) ->
+                val keep = id in closed && id in hasWork && status != "SUBMITTED"
+                if (keep) db.execSQL("UPDATE count_session SET status='CLOSED' WHERE id=?", arrayOf<Any>(id))
+                !keep
+            }
             .forEach { (id, _) ->
                 for (t in listOf("count_line", "count_shelf", "count_shelf_open", "count_shelf_snap")) db.delete(t, "session_id=?", arrayOf(id))
                 db.delete("count_session", "id=?", arrayOf(id))
@@ -1253,9 +1284,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
         }
     }
 
-    /** Çalışılan depodaki açık sayımlar (Raf Düzenle oturumları sayım değildir, listede görünmez). */
+    /**
+     * Çalışılan depodaki açık sayımlar (Raf Düzenle oturumları sayım değildir, listede görünmez) ve yöneticinin kapattığı ama bu
+     * cihazda gönderilmemiş sayılanı olan sayımlar (CLOSED).
+     */
     fun countSessions(): List<CountSession> =
-        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products, users FROM count_session WHERE status='OPEN' AND depot=? AND id NOT LIKE '$ARRANGE_PREFIX%' ORDER BY no DESC", depot.toString()) { it.countSession() }
+        query("SELECT id, no, title, blind, status, depot, scope, shelfless, sent_at, products, users FROM count_session s WHERE (status='OPEN' OR (status='CLOSED' AND (sent_at IS NULL OR EXISTS(SELECT 1 FROM count_line l WHERE l.session_id=s.id AND l.last_at>s.sent_at)))) AND depot=? AND id NOT LIKE '$ARRANGE_PREFIX%' ORDER BY no DESC", depot.toString()) { it.countSession() }
 
     /** Çalışılan depoda yarım kalmış (henüz gönderilmemiş) Raf Düzenle oturumu; yoksa null. */
     fun openArrange(): CountSession? =

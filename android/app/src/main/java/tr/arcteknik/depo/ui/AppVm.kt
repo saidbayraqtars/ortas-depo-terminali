@@ -42,6 +42,7 @@ import tr.arcteknik.depo.data.User
 import tr.arcteknik.depo.data.isArrangeId
 import tr.arcteknik.depo.diag.Diag
 import tr.arcteknik.depo.sync.CountClaim
+import tr.arcteknik.depo.sync.ShelfClaims
 import tr.arcteknik.depo.sync.LockInfo
 import tr.arcteknik.depo.sync.UserActivity
 import tr.arcteknik.depo.ui.screens.CountDiffScreen
@@ -328,6 +329,16 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             if (l.isNotEmpty()) onOthers(l)
         }
     }
+
+    /**
+     * Raflı sayımda ürünün o rafta sayılan adedini bildirir ([countClaim] ile aynı gerekçe). Sunucuya ulaşılamadıysa null döner,
+     * çağıran sonra yeniden bildirir ki öteki terminaller toplamı doğru görsün.
+     */
+    suspend fun productClaim(sessionId: String, shelf: String, productId: String, qty: Double, depot: Int): ShelfClaims? =
+        withContext(Dispatchers.IO) { runCatching { sync.backend().productClaim(sessionId, shelf, productId, qty, depot, userName) } }.getOrNull()
+
+    /** Sayım → "raf|ürün" → sunucuya bildirilen adet. Ekrandan çıkıp dönünce aradaki değişiklik de bildirilsin diye burada durur. */
+    val claimedQty = mutableMapOf<String, MutableMap<String, Double>>()
 
     /** Kilitli belge listesini sunucudan yeniler (liste ekranları 10 sn'de bir çağırır). Ulaşılamazsa eski liste kalır. */
     fun refreshLocks() {

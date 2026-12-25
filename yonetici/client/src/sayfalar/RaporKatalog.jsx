@@ -1,6 +1,7 @@
 import React from 'react';
 import { GomuluCtx, SayfaBaslik } from '../lib.jsx';
 import CalisanRaporu from './Raporlar.jsx';
+import SayimSonucu from './SayimSonucu.jsx';
 import Hareketler from './Hareketler.jsx';
 import VegaYazimlari from './VegaYazimlari.jsx';
 import { KabulOzet, kabulYerineGit, KaldirmaDurumu, KaldirilanUrunler } from './Kabul.jsx';
@@ -13,6 +14,7 @@ const BekleyenYasi = () => <KabulOzet git={(k, y) => kabulYerineGit(y)} />;
  */
 export const RAPORLAR = [
   ['Stok', [
+    ['sayim-sonucu', 'Sayım sonucu (toplam)', SayimSonucu],
     ['kaldirma-durumu', 'Rafa kaldırma durumu (ürün × depo)', KaldirmaDurumu],
     ['kaldirilan', 'Rafa kaldırılan ürünler', KaldirilanUrunler],
     ['bekleyen-yas', 'Bekleyen mal ve yaşı', BekleyenYasi],
@@ -27,7 +29,7 @@ export const RAPORLAR = [
 const DUZ = RAPORLAR.flatMap(([, l]) => l);
 
 export default function RaporKatalog({ anahtar }) {
-  const secili = DUZ.find(([k]) => k === anahtar) || DUZ[0];
+  const secili = DUZ.find(([k]) => k === anahtar) || DUZ.find(([k]) => k === 'kaldirma-durumu');
   const Rapor = secili[2];
   return (
     <>

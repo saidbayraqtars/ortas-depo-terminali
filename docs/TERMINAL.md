@@ -158,9 +158,19 @@ Bölümler karışınca aynı malın iki kez sayılmaması için terminal sorar 
   2 adet" → **Üzerine ekle** / **Vazgeç**. Arka arkaya okutmada (+1, +1…) sorulmaz.
 - **Başka terminal:** raf açılınca (raf sayımı) ya da ürün bu terminalde ilk kez okutulunca (rafsız) sunucuya bildirilir
   (`POST /api/count/claim`); aynı rafı/ürünü başka terminal saydıysa ya da şu an sayıyorsa "veli (EMU-02) · 12:01 · gönderdi, 5 adet"
-  uyarısı çıkar. Raf sayımında iki gönderimde son gönderen geçerli olur (**Yine de say** / **Raftan çık**); rafsızda sayılar toplanır
+  uyarısı çıkar. Raf sayımında iki gönderimde en son sayan geçerli olur (**Yine de say** / **Raftan çık**); rafsızda sayılar toplanır
   (**Ayrı mal, devam** / **Geri al**: ürünün bu terminaldeki sayısı silinir). Sunucuya ulaşılamazsa bu uyarı çıkmaz. "Şu an sayıyor"
   bilgisi yönetici programının belleğindedir; program yeniden başlarsa yalnız gönderilmiş sayımlar görünür.
+
+### Aynı ürün başka rafta (3.4.0+)
+
+Raf sayımında okutulan ürün başka bir rafta da sayıldıysa (başka kişi, başka terminal) terminal ses çıkarır ve not gösterir:
+"GM-39101 başka rafta da sayılıyor · KAT-3 · sefa · 10:37 · 30 adet". Okutma kesilmez; aynı ürünün iki rafta durması normaldir.
+
+- Ürün satırında raflardaki toplam yazar: "Toplam 79 (KAT-3: 30 + burada 49) · Vega 80, 1 eksik". Kişinin kendi öteki rafları da toplama girer.
+- **Kör sayımda** Vega stoku ve eksik/fazla yazmaz, yalnız toplam yazar. Eksik/fazla için sayım açılırken "Kör sayım" işareti kaldırılır.
+- Öteki kişinin sayımını göndermesi beklenmez; adet değiştikçe sunucuya bildirilir. Bağlantı yoksa 15 saniyede bir yeniden denenir.
+- Aynı depodaki öteki açık sayımlar da görülür (son 24 saat). Yönetici programı da terminal de 3.4.0 olmalıdır.
 
 ## Okuyucu ayarı
 
@@ -220,3 +230,15 @@ Ayarlar › Pil › Pil optimizasyonu › Ortaş Depo → **Optimize etme** seç
 (Ekran › Uyku süresini uzatın). Yönetici programının kurulu olduğu bilgisayar uykuya geçmemeli (program bunu engeller, yine de
 Güç seçeneklerinde "Uyku: Hiçbir zaman" olmalı).
 Ana menü › **Kuyruk** ekranı bekleyen ve reddedilen işlemleri gösterir.
+
+## Sayım sürerken bağlantı koparsa (3.4.0+)
+
+- Okutulan her ürün o anda terminale yazılır. Bağlantı, uygulama ya da terminal kapansa da sayım kaldığı yerden sürer; gönderim kuyrukta
+  bekler, bağlantı gelince kendiliğinden gider. Cevap yolda kaybolursa aynı gönderim iki kez sayılmaz.
+- **Yönetici bu arada sayımı kapattıysa** terminaldeki sayılanlar silinmez: sayım listede "Yönetici kapattı" diye durur, gönderilebilir.
+- **Onayladıysa** raf sayımı kaybolmaz: yöneticide "… · geç gelen" adlı, onay bekleyen ayrı bir sayım olur. Rafsız sayım Kuyruk'ta bekler;
+  yönetici onayı geri alınca "Yeniden dene" ile gider (toplam bütün terminallerden çıktığı için ayrı sayım yapılmaz).
+- **İptal ettiyse** terminaldeki sayılanlar silinir.
+- Geç gelen eski sayım, aynı rafın sonradan yapılmış sayımını ezmez; yöneticide sayımın notuna düşer.
+- Yönetici sayım ekranında sayıma başlayıp henüz göndermemiş terminaller görünür; kapatırken, iptal ederken ve onaylarken uyarılır. Bu bilgi
+  terminal bağlıyken gelir: raf açıldığında hiç bağlantı yoktuysa terminal listede görünmez.

@@ -37,6 +37,12 @@ data class LockInfo(val id: String, val user: String, val device: String)
  */
 data class CountClaim(val device: String, val user: String, val at: Long, val sent: Boolean, val qty: Double?)
 
+/** Raflı sayımda okutulan ürünün sayıldığı öteki raf (3.4.0+ sunucu). [qty] o rafta sayılan (gönderilmemişse şu ana kadarki) adet. [countNo] yalnız başka bir sayımdaysa dolu. */
+data class ShelfClaim(val shelf: String, val device: String, val user: String, val at: Long, val sent: Boolean, val qty: Double?, val countNo: String)
+
+/** [productClaim][Backend.productClaim] cevabı. [boot] sunucunun açılış anı; değişirse bellekteki bildirimler gitmiştir, yeniden bildirilir. */
+class ShelfClaims(val list: List<ShelfClaim>, val boot: Long)
+
 /** Terminalin konuştuğu sunucu. Sözleşme: `docs/API.md`. */
 interface Backend {
     /**
@@ -85,6 +91,9 @@ interface Backend {
      * terminallerdir. Sunucu bilmiyorsa null; ulaşılamazsa IOException.
      */
     fun countClaim(sessionId: String, shelf: String?, productId: String?, user: String): List<CountClaim>?
+
+    /** Raflı sayımda ürünün [shelf] rafında [qty] adet sayıldığını bildirir; ürünün sayıldığı öteki raflar döner. Eski sunucuda boş. */
+    fun productClaim(sessionId: String, shelf: String, productId: String, qty: Double, depot: Int, user: String): ShelfClaims
 }
 
 /**
@@ -129,6 +138,7 @@ class DemoBackend(private val context: Context, private val online: () -> Boolea
     override fun locks(): List<LockInfo>? = null
 
     override fun countClaim(sessionId: String, shelf: String?, productId: String?, user: String): List<CountClaim>? = null
+    override fun productClaim(sessionId: String, shelf: String, productId: String, qty: Double, depot: Int, user: String) = ShelfClaims(emptyList(), 0)
 }
 
 class HttpBackend(private val baseUrl: String, private val deviceKey: String, private val deviceName: String) : Backend {
@@ -257,6 +267,20 @@ class HttpBackend(private val baseUrl: String, private val deviceKey: String, pr
             return (0 until a.length()).map { a.getJSONObject(it) }.map {
                 CountClaim(it.optString("device"), it.optString("user"), it.optLong("at"), it.optString("durum") == "GONDERDI", if (it.has("adet")) it.optDouble("adet") else null)
             }
+        }
+    }
+
+    override fun productClaim(sessionId: String, shelf: String, productId: String, qty: Double, depot: Int, user: String): ShelfClaims {
+        val body = JSONObject().put("sessionId", sessionId).put("user", user).put("device", deviceName).put("shelf", shelf).put("productId", productId).put("qty", qty).put("depot", depot)
+        client.newCall(request("/api/count/claim").post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()).execute().use { r ->
+            if (r.code == 404) return ShelfClaims(emptyList(), 0)
+            if (!r.isSuccessful) throw IOException(errorText(r.code, r.body?.string()))
+            val o = JSONObject(r.body!!.string())
+            val a = o.optJSONArray("raflar") ?: return ShelfClaims(emptyList(), 0)
+            val list = (0 until a.length()).map { a.getJSONObject(it) }.map {
+                ShelfClaim(it.getString("shelf"), it.optString("device"), it.optString("user"), it.optLong("at"), it.optString("durum") == "GONDERDI", if (it.has("adet")) it.optDouble("adet") else null, it.optString("sayimNo"))
+            }
+            return ShelfClaims(list, o.optLong("acilis"))
         }
     }
 

@@ -70,6 +70,9 @@ data class CountSession(
      */
     val users: Set<String>? = null,
 ) {
+    /** Yönetici sayımı kapattı ama bu cihazda gönderilmemiş sayılan var: gönderilebilir, silinmez. */
+    val closedByAdmin: Boolean get() = status == "CLOSED"
+
     /** Sayım bu kullanıcının listesinde görünür mü. */
     fun visibleTo(username: String): Boolean = users == null || username.trim().lowercase() in users
 
