@@ -522,6 +522,26 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     val userName: String get() = user?.username ?: ""
 
+    /** Sayım kuyruğa yazılıyor: onay penceresi açık kalır, ikinci kez basılamaz. */
+    var submitting by mutableStateOf(false)
+        private set
+
+    /**
+     * Sayımı (ya da Raf Düzenle'yi) arka planda kuyruğa koyar; yüzlerce raflık sayımda hesap saniyeler sürer, ana iş parçacığında
+     * yapılınca ekran donuyordu (ANY-02, 2026-12-28). Yazma tek işlemdir: yarıda kalırsa sayım cihazda olduğu gibi durur.
+     */
+    fun submitCount(session: CountSession, text: String, finish: Boolean = false, onDone: () -> Unit) {
+        if (submitting) return
+        submitting = true
+        val by = userName
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { repo.submitCount(session, by, finish) } }
+            submitting = false
+            r.onSuccess { saved(text); onDone() }
+                .onFailure { error("Gönderilemedi, sayım cihazda duruyor: ${it.message ?: it.javaClass.simpleName}") }
+        }
+    }
+
     /** Etiket sunucu bilgisayarındaki yazıcıdan çıkar; bağlantı yoksa kuyruğa alınmaz (sonradan basılması kafa karıştırır). */
     fun printLabel(type: String, id: String, copies: Int) {
         if (!can(Perm.LABEL)) return error("Etiket basma yetkiniz yok")

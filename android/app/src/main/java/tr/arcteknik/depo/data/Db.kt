@@ -1204,13 +1204,15 @@ class Db(context: Context) : SQLiteOpenHelper(context, "depo.db", null, 15) {
     fun shelfContents(shelf: String, d: Int = depot): List<Location> {
         val s = shelf.uppercase()
         if (!shelfAllowed(s)) return emptyList()
-        val homed = query("SELECT product_id FROM home WHERE depot=? AND shelf=?", d.toString(), s) { it.getString(0) }.toSet()
+        // INDEXED BY şart: SQLite burada birincil anahtarın dizinini (depot, product_id, shelf) seçip deponun bütün zimmetini tarıyordu;
+        // raf başına ~80 ms, 130 raflık sayım gönderilirken ekran 10 sn donuyordu (ANY-02, 2026-12-28).
+        val homed = query("SELECT product_id FROM home INDEXED BY ix_home_shelf WHERE depot=? AND shelf=?", d.toString(), s) { it.getString(0) }.toSet()
         val here = query("SELECT ${productCols(d)}, l.shelf, l.qty FROM location l JOIN product p ON p.id=l.product_id WHERE l.depot=? AND l.shelf=? AND l.qty>0 ORDER BY p.name", d.toString(), s) {
             val p = it.product()
             Location(p, it.getString(7), it.getDouble(8), p.id in homed)
         }
         val present = here.map { it.product.id }.toSet()
-        val expected = query("SELECT ${productCols(d)} FROM home h JOIN product p ON p.id=h.product_id WHERE h.depot=? AND h.shelf=? ORDER BY p.name", d.toString(), s) { it.product() }
+        val expected = query("SELECT ${productCols(d)} FROM home h INDEXED BY ix_home_shelf JOIN product p ON p.id=h.product_id WHERE h.depot=? AND h.shelf=? ORDER BY p.name", d.toString(), s) { it.product() }
             .filter { it.id !in present }
             .map { Location(it, s, 0.0, true) }
         return here + expected

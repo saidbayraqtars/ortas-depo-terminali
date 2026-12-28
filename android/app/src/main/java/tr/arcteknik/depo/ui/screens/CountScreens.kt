@@ -22,8 +22,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import tr.arcteknik.depo.data.CountDiff
 import tr.arcteknik.depo.data.CountLine
 import tr.arcteknik.depo.data.Kapsam
 import tr.arcteknik.depo.data.Repo.Companion.fmt
@@ -44,7 +47,9 @@ import tr.arcteknik.depo.data.Product
 import tr.arcteknik.depo.data.CountSession
 import tr.arcteknik.depo.data.SHELFLESS
 import tr.arcteknik.depo.data.isArrangeId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import tr.arcteknik.depo.sync.CountClaim
 import tr.arcteknik.depo.sync.ShelfClaim
 import tr.arcteknik.depo.ui.draftWhen
@@ -112,6 +117,9 @@ fun CountListScreen(vm: AppVm, online: Boolean, version: Int) {
         if (sessions.isEmpty()) Hint("Açık sayım yok.")
     }
 }
+
+/** Okutulanlar listesinde ilk çizilen satır (son okutulan üstte); binlerce satır birden çizilince ekran donuyordu, kalanı "Daha fazla göster"de. */
+private const val LIST_FIRST = 100
 
 /**
  * Raf okut → ürünleri okut (her okutma +1) → sonraki raf. Raf Düzenle (rafta duran malı rafa tanımlama) aynı ekranı
@@ -345,7 +353,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
             Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
                 Caption("Düzenlenenler (${allLines.size})")
                 if (allLines.isEmpty()) Hint("Henüz ürün okutulmadı.", Modifier.padding(bottom = 10.dp))
-                LimitedList(allLines, { it.shelf + "|" + it.product.id }, limit = Int.MAX_VALUE) { l ->
+                LimitedList(allLines, { it.shelf + "|" + it.product.id }, limit = LIST_FIRST) { l ->
                     Divider()
                     Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MonoText(l.shelf, size = 13, color = C.Accent)
@@ -534,30 +542,44 @@ fun CountDiffScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String)
         return
     }
     var keep by remember { mutableStateOf(vm.repo.prefs.arrangeKeepOthers) }
-    val diffs = remember(version, keep) { vm.repo.countDiffs(sessionId) }
-    val changed = diffs.filter { it.diff != 0.0 }
+    // Fark ve kalan raflar arka planda hesaplanır (yüzlerce rafta saniyeler sürer); ilk hesap bitene dek null: "hazırlanıyor".
+    // Anahtar (keep) değişince eski sonuç gösterilmez.
+    val loaded by key(keep) {
+        produceState<Pair<List<CountDiff>, List<WorkItem>>?>(null, version, sessionId) {
+            if (value != null) delay(300)
+            value = withContext(Dispatchers.IO) {
+                // Ürün bazlı sayım: rafı kalan ürün varsa gönderirken açıkça söylenir (yönetici farkı kesin sayamaz).
+                val s = db.countSession(sessionId)
+                val left = if (arrange || s == null || s.products.isEmpty()) emptyList()
+                else workItems(vm, s, db.countLines(sessionId).map { it.product.id }.toSet(), db.countedShelves(sessionId).toSet()).filter { it.missing.isNotEmpty() }
+                vm.repo.countDiffs(sessionId) to left
+            }
+        }
+    }
+    val diffs = loaded?.first.orEmpty()
+    val missing = loaded?.second.orEmpty()
+    val changed = remember(diffs) { diffs.filter { it.diff != 0.0 } }
     // Boş sayılan raflar: farkı yoksa listede görünmez ama gönderilir (yöneticide sayıldı olarak işaretlenir).
     val shelves = remember(version) { db.countedShelves(sessionId) }
-    val emptyShelves = shelves.filter { s -> diffs.none { it.shelf == s } }
+    val emptyShelves = remember(shelves, diffs) { diffs.mapTo(HashSet()) { it.shelf }.let { full -> shelves.filter { it !in full } } }
     // Raf Düzenle onayı: rafa yazılacak (yeni ya da değişen miktar) ve raftan çıkacak (rafta görünüp okutulmayan) ürün sayısı.
     val written = diffs.count { it.counted > 0 && it.diff != 0.0 }
     val removed = diffs.count { it.counted <= 0 && it.system > 0 }
     var confirm by remember { mutableStateOf(false) }
     // Terminalde başlatılan kör sayım: sistem adedi, fark ve kaç kalemin farklı olduğu yazmaz; satırlar da farka göre dizilmez.
     val blind = session?.localBlind == true
-    val rows = if (blind) diffs.sortedWith(compareBy({ it.shelf }, { it.product.name })) else diffs
-    // Ürün bazlı sayım: rafı kalan ürün varsa gönderirken açıkça söylenir (yönetici farkı kesin sayamaz).
-    val missing = remember(version) {
-        if (arrange || session == null || session.products.isEmpty()) emptyList()
-        else workItems(vm, session, db.countLines(sessionId).map { it.product.id }.toSet(), shelves.toSet()).filter { it.missing.isNotEmpty() }
-    }
+    val rows = remember(diffs, blind) { if (blind) diffs.sortedWith(compareBy({ it.shelf }, { it.product.name })) else diffs }
 
     Screen(if (arrange) "Düzenleme özeti" else "Sayım sonucu", sub = session?.let { "${it.no}" + if (arrange) "" else " · ${it.title}" }, online = online, onBack = { vm.back() }, footer = {
         MessageBar(vm.message?.first, vm.message?.second == true)
         if (blind) SecondaryButton("Sayıma dön", { vm.back() })
         else if (changed.isNotEmpty()) SecondaryButton(if (arrange) "Düzenlemeye dön" else "Sayıma dön, farklı kalemleri tekrar say", { vm.back() })
-        PrimaryButton(if (arrange) "Düzenlemeyi kaydet" else "Sayımı gönder", { confirm = true }, enabled = session != null && shelves.isNotEmpty())
+        PrimaryButton(if (arrange) "Düzenlemeyi kaydet" else "Sayımı gönder", { confirm = true }, enabled = loaded != null && session != null && shelves.isNotEmpty())
     }) {
+        if (loaded == null) {
+            Notice("${shelves.size} raf hazırlanıyor…", Tone.Info)
+            return@Screen
+        }
         if (missing.isNotEmpty()) Notice("DİKKAT: ${missing.size} ürünün sayılmayan rafı var. Bu rafları da sayın; rafta yoksa rafı boş sayın.\n" + missingText(missing), Tone.Err)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Stat("Kalem", diffs.size, Modifier.weight(1f))
@@ -618,27 +640,28 @@ fun CountDiffScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String)
 
     if (confirm && session != null) {
         AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(if (arrange) "${shelves.size} raf düzenlensin mi?" else if (missing.isNotEmpty()) "Sayılmayan raf var!" else "Sayım gönderilsin mi?") },
+            onDismissRequest = { if (!vm.submitting) confirm = false },
+            title = { Text(if (vm.submitting) (if (arrange) "Kaydediliyor…" else "Gönderiliyor…") else if (arrange) "${shelves.size} raf düzenlensin mi?" else if (missing.isNotEmpty()) "Sayılmayan raf var!" else "Sayım gönderilsin mi?") },
             text = {
                 Text(
-                    if (arrange && keep) "$written ürün rafa yazılacak" + (if (removed > 0) ", $removed ürün raftan çıkacak (0 yazılan ya da boş bildirilen raf)" else "") + ". Okutulmayan ürünler raftan çıkmaz. Kaydettikten sonra bu düzenlemede değişiklik yapılamaz."
+                    if (vm.submitting) "Lütfen bekleyin."
+                    else if (arrange && keep) "$written ürün rafa yazılacak" + (if (removed > 0) ", $removed ürün raftan çıkacak (0 yazılan ya da boş bildirilen raf)" else "") + ". Okutulmayan ürünler raftan çıkmaz. Kaydettikten sonra bu düzenlemede değişiklik yapılamaz."
                     else if (arrange) "$written ürün rafa yazılacak, $removed ürün raftan çıkacak. Kaydettikten sonra bu düzenlemede değişiklik yapılamaz."
                     else (if (missing.isNotEmpty()) "Şu raflar sayılmadı:\n${missingText(missing)}\nYine de gönderilsin mi?\n\n" else "") + "${shelves.size} raf, ${diffs.size} kalem" + (if (blind) "" else ", ${changed.size} farklı") + ". Gönderdikten sonra bu sayımda değişiklik yapılamaz." +
                         (if (session.users != null) " Sayım listenizden kalkar; verildiği herkes bitirince kapanır." else ""),
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirm = false
-                    vm.repo.submitCount(session, vm.userName)
-                    vm.saved(if (arrange) "Raf düzenleme kuyruğa alındı" else "Sayım gönderilmek üzere kuyruğa alındı")
-                    vm.stack.removeAll { it is Route.Count || it is Route.CountDiff }
-                    // Raf Düzenle'de iş bitince ana menüye dönülmez: yeni (boş) düzenleme açılır, sıradaki raf okutulur. Geri tuşu menüye götürür.
-                    if (arrange) vm.go(Route.Count(vm.repo.startArrange().id))
+                TextButton(enabled = !vm.submitting, onClick = {
+                    vm.submitCount(session, if (arrange) "Raf düzenleme kuyruğa alındı" else "Sayım gönderilmek üzere kuyruğa alındı") {
+                        confirm = false
+                        vm.stack.removeAll { it is Route.Count || it is Route.CountDiff }
+                        // Raf Düzenle'de iş bitince ana menüye dönülmez: yeni (boş) düzenleme açılır, sıradaki raf okutulur. Geri tuşu menüye götürür.
+                        if (arrange) vm.go(Route.Count(vm.repo.startArrange().id))
+                    }
                 }) { Text(if (arrange) "Kaydet" else if (session.users != null) "Gönder ve bitir" else "Gönder") }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Vazgeç") } },
+            dismissButton = { TextButton(enabled = !vm.submitting, onClick = { confirm = false }) { Text("Vazgeç") } },
         )
     }
 }
@@ -712,7 +735,7 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
         Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
             Caption("Bu terminalde sayılan")
             if (lines.isEmpty()) Hint("Henüz ürün okutulmadı.", Modifier.padding(bottom = 10.dp))
-            LimitedList(lines, { it.product.id }, limit = Int.MAX_VALUE) { l ->
+            LimitedList(lines, { it.product.id }, limit = LIST_FIRST) { l ->
                 Divider()
                 Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
@@ -838,8 +861,8 @@ private fun ShelflessSubmit(vm: AppVm, online: Boolean, version: Int, session: C
     }
     if (confirm) {
         AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(if (end) "Gönderilip bitirilsin mi?" else "Sayım gönderilsin mi?") },
+            onDismissRequest = { if (!vm.submitting) confirm = false },
+            title = { Text(if (vm.submitting) "Gönderiliyor…" else if (end) "Gönderilip bitirilsin mi?" else "Sayım gönderilsin mi?") },
             text = {
                 Text(
                     "${lines.size} ürün, ${fmt(lines.sumOf { it.qty })} adet." +
@@ -848,14 +871,14 @@ private fun ShelflessSubmit(vm: AppVm, online: Boolean, version: Int, session: C
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirm = false
-                    vm.repo.submitCount(session, vm.userName, finish = end)
-                    vm.saved("Sayım gönderilmek üzere kuyruğa alındı")
-                    vm.stack.removeAll { it is Route.Count || it is Route.CountDiff }
+                TextButton(enabled = !vm.submitting, onClick = {
+                    vm.submitCount(session, "Sayım gönderilmek üzere kuyruğa alındı", finish = end) {
+                        confirm = false
+                        vm.stack.removeAll { it is Route.Count || it is Route.CountDiff }
+                    }
                 }) { Text(if (end) "Gönder ve bitir" else "Gönder") }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Vazgeç") } },
+            dismissButton = { TextButton(enabled = !vm.submitting, onClick = { confirm = false }) { Text("Vazgeç") } },
         )
     }
 }
