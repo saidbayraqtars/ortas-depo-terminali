@@ -1090,7 +1090,7 @@ function yoneticiApi() {
 
   // Birleştir (İsmail, 2026-12-25): parça parça yapılan sayımlar seçilir, ürün başına tek fark; stok oradan tek fişle düzeltilir.
   const idListe = (x) => String(x || '').split(',').map((v) => v.trim()).filter(Boolean);
-  r.get('/sayim-birlestir', sar((req) => sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1' })));
+  r.get('/sayim-birlestir', sar((req) => sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1', parcali: true })));
   r.get('/sayim-birlestir/gecmis', sar(() => sayimBirlestir.gecmis()));
   r.get('/sayim-birlestir.xlsx', sar(async (req, res) => {
     const buf = await sayimBirlestir.excel(await sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1' }));

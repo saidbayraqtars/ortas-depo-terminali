@@ -162,6 +162,14 @@ function sonSevk(depoNo, pid) {
   )?.t || null;
 }
 
+/** Depodaki bütün ürünler için sonSevk, tek sorguda (çok sayımın birlikte değerlendirilmesi): Map(ürün → an). */
+function sonSevkler(depoNo) {
+  return new Map(db.all(
+    'SELECT l.product_id AS pid, MAX(l.sevk_at) AS t FROM siparis_satir l JOIN siparis s ON s.id = l.siparis_id WHERE s.depo=? AND l.sevk_at IS NOT NULL GROUP BY l.product_id',
+    Number(depoNo),
+  ).map((r) => [String(r.pid), r.t]));
+}
+
 /** Satırlara göre durumu yeniden hesaplar (islendi / iptal dokunulmaz). */
 function durumHesapla(id, t = now()) {
   const s = db.get('SELECT durum FROM siparis WHERE id=?', id);
@@ -509,7 +517,7 @@ function fisVerisi(id) {
   return { ...d, satirlar };
 }
 
-module.exports = { sevkBekleyen, sonSevk,
+module.exports = { sevkBekleyen, sonSevk, sonSevkler,
   ayar, acikMi, esitle, yenile, terminalGorunumu, uygula, liste, detay, eksikKarar, yenidenAc, toplamaGeriAl, uyariCoz, rafUyarilari, fisVerisi,
   durum: () => durum,
   _durumHesapla: durumHesapla,

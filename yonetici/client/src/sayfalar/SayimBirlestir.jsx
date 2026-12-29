@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { api, Ara, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
+import { api, Ara, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useGecikmeli, useOnay, useVeri } from '../lib.jsx';
 import { YenidenSayPenceresi } from './Sayimlar.jsx';
 
 const EN_COK = 500;
 const isaret = (x) => miktar(x, true);
 const turu = (s) => (s.kind === 'RAFSIZ' ? 'RAFSIZ' : 'RAF');
+/** Uzun listenin ilk birkaçı: yüz sayım seçilince ekran numarayla dolmasın. */
+const kisalt = (l, birim, enCok = 6) => (l.length > enCok ? `${l.slice(0, enCok).join(', ')} ve ${l.length - enCok} ${birim} daha` : l.join(', '));
 
 /** Solda birleştirilebilecek sayımlar: depo ve türe göre kümeli. Yalnız aynı kümedekiler birlikte seçilir. */
 function SayimSecici({ liste, secili, degis }) {
@@ -141,7 +143,7 @@ function Gecmis({ yenile }) {
             {liste.map((b) => (
               <tr key={b.id}>
                 <td className="mono">{b.no}</td>
-                <td className="small">{b.sayimlar.map((s, i) => <React.Fragment key={s.id}>{i > 0 && ', '}<a href={`#/sayim/${s.id}`}>{s.no}</a></React.Fragment>)}<div className="muted">{b.depoAd}</div></td>
+                <td className="small">{b.sayimlar.slice(0, 6).map((s, i) => <React.Fragment key={s.id}>{i > 0 && ', '}<a href={`#/sayim/${s.id}`}>{s.no}</a></React.Fragment>)}{b.sayimlar.length > 6 && <span title={b.sayimlar.map((s) => s.no).join(', ')}> ve {b.sayimlar.length - 6} sayım daha</span>}<div className="muted">{b.depoAd}</div></td>
                 <td className="num">{b.urun}</td>
                 <td className="num pos">{b.artan ? isaret(b.artan) : '—'}</td>
                 <td className="num neg">{b.eksilen ? isaret(-b.eksilen) : '—'}</td>
@@ -162,7 +164,8 @@ function Sonuc({ ids, yenileListe }) {
   const { toast } = useApp();
   const [dahil, setDahil] = useState(false);
   const qs = `sayimlar=${ids.map(encodeURIComponent).join(',')}${dahil ? '&dahil=1' : ''}`;
-  const { veri: o, hata, yukleniyor, yukle } = useVeri(`/sayim-birlestir?${qs}`, [qs]);
+  // Terminaller çalışırken kendiliğinden yenilenir; sayım çoğaldıkça hesap uzar, yenileme de seyrekleşir (100 sayımda 20 sn).
+  const { veri: o, hata, yukleniyor, yukle } = useVeri(`/sayim-birlestir?${qs}`, [qs], { enAz: Math.max(4000, ids.length * 200) });
   const [suzgec, setSuzgec] = useState('fark');
   const [q, setQ] = useState('');
   const [hepsi, setHepsi] = useState(false);
@@ -200,12 +203,12 @@ function Sonuc({ ids, yenileListe }) {
     <Durum yukleniyor={yukleniyor && !o} hata={!o && hata}>
       {o && (
         <>
-          <SayfaBaslik baslik={`${o.sayimlar.length} sayım birlikte`} alt={`${o.depoAd} · ${o.rafsiz ? 'Rafsız' : 'Raflı'} · ${o.sayimlar.map((s) => s.no).join(', ')}`}>
+          <SayfaBaslik baslik={`${o.sayimlar.length} sayım birlikte`} alt={`${o.depoAd} · ${o.rafsiz ? 'Rafsız' : 'Raflı'} · ${kisalt(o.sayimlar.map((s) => s.no), 'sayım')}`}>
             <Btn icon="export" kisayol="X" disabled={!o.urunler.length} onClick={() => indir(`/sayim-birlestir.xlsx?${qs}`, 'birlesik-sayim.xlsx').catch((e) => toast(e.message, true))}>Excel</Btn>
           </SayfaBaslik>
           {hata && <div className="notice err"><Icon name="alert" /><p>{hata}</p></div>}
-          {gondermeyen.length > 0 && <div className="notice warn"><Icon name="warning" /><p>Sayıma başlamış, henüz göndermemiş: <b>{gondermeyen.join(', ')}</b>. Gelmeden stoğu düzeltmeyin.</p></div>}
-          {suren.length > 0 && <div className="notice info"><Icon name="info" /><p>Hâlâ sayılıyor: {suren.map((s) => s.no).join(', ')}. Yeni sayılan geldikçe liste değişir.</p></div>}
+          {gondermeyen.length > 0 && <div className="notice warn"><Icon name="warning" /><p>Sayıma başlamış, henüz göndermemiş: <b>{kisalt(gondermeyen, 'kişi', 12)}</b>. Gelmeden stoğu düzeltmeyin.</p></div>}
+          {suren.length > 0 && <div className="notice info"><Icon name="info" /><p>Hâlâ sayılıyor: {kisalt(suren.map((s) => s.no), 'sayım')}. Yeni sayılan geldikçe liste değişir.</p></div>}
           {o.okunamadi && <div className="notice warn"><Icon name="wifiOff" /><p>Sayımların arasındaki Vega hareketleri okunamadı ({o.okunamadi}); ürünler "Elle bak" olarak gösteriliyor.</p></div>}
           <div className="grid g3 birlestir-toplam">
             <div className="card stat"><div className="k">Yoktu, var oldu</div><div className="v">{isaret(t.artanAdet)}</div><div className="s">{t.artanUrun} ürün</div></div>
@@ -279,6 +282,9 @@ export default function SayimBirlestir({ secili = '' }) {
   // Onaylanan, iptal edilen ya da depo süzgecinin dışında kalan sayım seçimden düşer.
   const gecerli = ids.filter((id) => liste.some((s) => s.id === id));
   useEffect(() => { if (veri && gecerli.length !== ids.length) degis(gecerli); }, [veri, gecerli.length, ids.length]);
+  // Kutular art arda işaretlenirken her tıklamada hesap başlamaz; seçim durunca bir kez hesaplanır.
+  const secim = useGecikmeli(gecerli.join(), 400);
+  const hesaplanan = gecerli.length > 1 ? secim.split(',').filter(Boolean) : [];
   return (
     <>
       <SayfaBaslik baslik="Sayımları birleştir" alt="Parça parça yapılan sayımların tek sonucu" geri={['/sayimlar', 'Sayımlar']} />
@@ -289,11 +295,11 @@ export default function SayimBirlestir({ secili = '' }) {
           </Durum>
         </div>
         <div className="card panel">
-          {gecerli.length > 1 ? (
+          {hesaplanan.length > 1 ? (
             <GomuluCtx.Provider value="panel">
-              <Sonuc key={gecerli.slice().sort().join() + sayac} ids={gecerli} yenileListe={yukle} />
+              <Sonuc key={hesaplanan.slice().sort().join() + sayac} ids={hesaplanan} yenileListe={yukle} />
             </GomuluCtx.Provider>
-          ) : <div className="bos-panel">Soldan en az iki sayım seçin. Aynı deponun raflı sayımları kendi arasında, rafsız sayımları kendi arasında birleşir.</div>}
+          ) : gecerli.length > 1 ? <Durum yukleniyor /> : <div className="bos-panel">Soldan en az iki sayım seçin. Aynı deponun raflı sayımları kendi arasında, rafsız sayımları kendi arasında birleşir.</div>}
         </div>
       </div>
       <Gecmis yenile={() => setSayac((x) => x + 1)} />

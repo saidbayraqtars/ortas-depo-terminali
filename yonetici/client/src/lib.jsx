@@ -178,6 +178,16 @@ export function useDepo() {
   return { depo, setDepo, depolar, ad, cok: depolar.length > 1, varsayilan: durum?.varsayilanDepo, qs: depo ? `&depo=${depo}` : '' };
 }
 
+/** Değer `ms` boyunca değişmeyince döner: yazarken ya da art arda işaretlerken her adımda istek gitmesin. */
+export function useGecikmeli(deger, ms = 300) {
+  const [d, setD] = useState(deger);
+  useEffect(() => {
+    const t = setTimeout(() => setD(deger), ms);
+    return () => clearTimeout(t);
+  }, [deger, ms]);
+  return d;
+}
+
 /**
  * Sunucu verisi; sunucuda değişiklik olunca (surum) kendiliğinden yeniden yüklenir.
  *

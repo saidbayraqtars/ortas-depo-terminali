@@ -1,16 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Alan, api, Ara, Btn, Durum, GomuluCtx, HAREKET, Icon, indir, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Ara, Btn, Durum, GomuluCtx, HAREKET, Icon, indir, miktar, Modal, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useGecikmeli, useOnay, useVeri } from '../lib.jsx';
 import EtiketPenceresi from './Etiket.jsx';
 import { PersonelSecici } from '../personel.jsx';
-
-function useGecikmeli(deger, ms = 300) {
-  const [d, setD] = useState(deger);
-  useEffect(() => {
-    const t = setTimeout(() => setD(deger), ms);
-    return () => clearTimeout(t);
-  }, [deger, ms]);
-  return d;
-}
 
 const FILTRE = [
   ['hepsi', 'Stoklu / rafta'],

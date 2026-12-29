@@ -162,11 +162,12 @@ function hesapla({ bas = '', bit = '', depo: depoNo = '', kisi = '' } = {}) {
     const belge = coz(b.belge);
     const urunleri = new Map((coz(b.urunler) || []).map((u) => [String(u.id), u]));
     const noList = (coz(b.sayimlar) || []).map((id) => db.get('SELECT no FROM count_session WHERE id=?', id)?.no).filter(Boolean);
+    const birlesenler = noList.length > 5 ? `${noList.slice(0, 4).join(' + ')} + ${noList.length - 4} sayım` : noList.join(' + ');
     const buYazilan = (belge?.lines || []).map((l) => {
       const u = urunleri.get(String(l.stokno));
       const fis = (belge.docs || []).find((d) => Boolean(d.giris) === l.fark > 0);
       return {
-        sayimId: b.id, sayimNo: b.no, baslik: noList.join(' + '), birlesim: true, depo: b.depo, productId: String(l.stokno),
+        sayimId: b.id, sayimNo: b.no, baslik: birlesenler, birlesim: true, depo: b.depo, productId: String(l.stokno),
         sayilan: yuvarla(u?.sayilan), sayanlar: u?.kisiler || [], yol: 'BIRLESIK', zaman: b.at,
         once: l.once, sonra: l.hedef, fark: yuvarla(l.fark), belgeNo: fis ? fis.belgeNo : '',
       };
@@ -174,7 +175,7 @@ function hesapla({ bas = '', bit = '', depo: depoNo = '', kisi = '' } = {}) {
     if (!buYazilan.length) continue;
     yazilan.push(...buYazilan);
     sayimlar.push({
-      id: b.id, no: b.no, baslik: `Birleşik: ${noList.join(' + ')}`, birlesim: true, depoAd: depo.depoAdi(b.depo), durum: 'BIRLESIK', zaman: b.at,
+      id: b.id, no: b.no, baslik: `Birleşik: ${birlesenler}`, birlesim: true, depoAd: depo.depoAdi(b.depo), durum: 'BIRLESIK', zaman: b.at,
       sayanlar: [...new Set(buYazilan.flatMap((x) => x.sayanlar))].sort((x, z) => x.localeCompare(z, 'tr')),
       urun: urunleri.size,
       yazilan: buYazilan.length,

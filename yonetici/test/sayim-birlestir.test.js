@@ -416,6 +416,65 @@ test('uygun olmayan seçim reddedilir', async () => {
   assert.strictEqual((await birlestir.hesapla([r1, r2])).urunler.length, 0);
 });
 
+// Sayı sınırı (20) kalktı (Ortaş, 2026-12-29): bir günde onlarca parça sayım açılıyor.
+test('sayım sayısına sınır yok: 45 sayım tek sonuçta, tek fişle düzeltilir', async () => {
+  stok[1]['129'] = 100; stok[1]['130'] = 7;
+  const ids = Array.from({ length: 45 }, () => oturum());
+  ids.forEach((id, i) => { rafta('129', `R-${i}`, 2); say(id, i % 2 ? 'sefa' : 'batuhan', `R-${i}`, [['129', 2]]); });
+  await oku();
+  const u = await urun(ids, '129');
+  assert.deepStrictEqual([u.yerler.length, u.sayilan, u.fark, u.sayilmayanRaflar, u.kisiler], [45, 90, -10, [], ['batuhan', 'sefa']]);
+  // Ekran hesabı parçalara bölünür; sonuç tek parça okunanla aynıdır.
+  for (const dahil of [false, true]) {
+    assert.deepStrictEqual(await birlestir.hesapla(ids, { dahil, parcali: true }), await birlestir.hesapla(ids, { dahil }));
+  }
+  const once = yazimlar.length;
+  await duzelt(ids, ['129']);
+  assert.strictEqual(yazimlar.length, once + 1);
+  assert.strictEqual(stok[1]['129'], 90);
+  assert.ok((await urun(ids, '129')).duzeltildi);
+});
+
+test('"sayılmayan ürünleri ekle": hiç sayılmamış ürün bir kez gelir, başka sayımın ürünü "yeniden sayılıyor" görünmez', async () => {
+  stok[1]['131'] = 4; stok[1]['132'] = 5; rafta('131', 'KAT-1', 4);
+  const [a, b] = [oturum(), oturum()];
+  // Elle açılmış, 131'i sayacak ürün bazlı sayım: kaynağı yok, a ve b'nin yeniden sayımı değildir.
+  const ayri = oturum(); db.run('INSERT INTO count_product(session_id, product_id) VALUES(?,?)', ayri, '131');
+  say(a, 'sefa', 'KAT-3', [['132', 2]]); say(b, 'batuhan', 'KAT-2', [['132', 3]]); await oku();
+  const l = (await birlestir.hesapla([a, b], { dahil: true })).urunler.filter((u) => u.productId === '131');
+  assert.strictEqual(l.length, 1);
+  assert.deepStrictEqual([l[0].sayilmadi, l[0].yenidenSayim, l[0].sayilmayanRaflar.map((r) => [kisa(r.shelf), r.qty])], [true, null, [['KAT-1', 4]]]);
+  // Yalnız birinde karar verilmiş sayılmayan ürün kapanmış sayılmaz; ikisinde de varsa sayılır.
+  const karar = (sid) => db.run("INSERT INTO count_karar(session_id, product_id, karar, sayilan, fark, note, at, kullanici) VALUES(?,'131','DUZELTME',0,0,'',?,'y')", sid, Date.now());
+  karar(a);
+  assert.strictEqual((await urun([a, b], '131', { dahil: true })).duzeltildi, false);
+  karar(b);
+  assert.strictEqual((await urun([a, b], '131', { dahil: true })).duzeltildi, true);
+});
+
+test('Vega hareketi ürün ürün saklanır: yeni sayım gelince yalnız değişen ürün sorulur', async () => {
+  const [a, b, c] = [oturum(), oturum(), oturum()];
+  const an = T0 + 3600 * 1000;
+  for (const p of ['133', '134']) { stok[1][p] = 10; rafta(p, 'KAT-3', 5); rafta(p, 'KAT-2', 5); }
+  say(a, 'sefa', 'KAT-3', [['133', 5], ['134', 5]], { an }); hareket(1, '133', -1, 21);
+  say(b, 'batuhan', 'KAT-2', [['133', 5], ['134', 5]], { an: an + 60000 }); await oku();
+  const sorulan = [];
+  const asil = vega.sayimHareketleri;
+  vega.sayimHareketleri = (cfg, x) => { sorulan.push(x.stoknolar.map(String).sort()); return asil(cfg, x); };
+  try {
+    assert.match((await urun([a, b, c], '133')).nedenler.join(), /−1 hareket/);
+    assert.strictEqual((await urun([a, b, c], '134')).kesin, true);
+    assert.deepStrictEqual(sorulan, [['133', '134']], 'ikinci hesap Vega\'ya sormadı');
+    rafta('134', 'KAT-1', 1); hareket(1, '134', -2, 21);
+    say(c, 'hamza', 'KAT-1', [['134', 1]], { an: an + 120000 });
+    vega.sayimHareketleri = asil; await oku(); vega.sayimHareketleri = (cfg, x) => { sorulan.push(x.stoknolar.map(String).sort()); return asil(cfg, x); };
+    assert.match((await urun([a, b, c], '134')).nedenler.join(), /−2 hareket/);
+    assert.deepStrictEqual(sorulan.slice(1), [['134']]);
+  } finally {
+    vega.sayimHareketleri = asil;
+  }
+});
+
 test('Excel: toplam ve ürün sayfası', async () => {
   const [a, b] = [oturum(), oturum()];
   stok[1]['128'] = 80; rafta('128', 'KAT-3', 30); rafta('128', 'KAT-2', 50);
