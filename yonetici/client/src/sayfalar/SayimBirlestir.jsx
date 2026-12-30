@@ -67,6 +67,7 @@ function DurumHucresi({ x }) {
   return (
     <>
       {!x.vegadaVar && <div><Rozet tur="b-err">Vega kartı yok</Rozet></div>}
+      {x.aciklama.map((a) => <div key={a} className="small">{a}</div>)}
       {x.nedenler.length > 0 && <div><Rozet tur="b-warn">Elle bak</Rozet><div className="small muted">{x.nedenler.join('. ')}</div></div>}
       {x.bekliyor && <div title="Sayım gönderildikten sonraki ilk Vega okumasında fark sabitlenir."><Rozet tur="b-mute">Vega bekleniyor</Rozet></div>}
       {x.yenidenSayim && <div><a href={`#/sayim/${x.yenidenSayim.id}`} onClick={(e) => e.stopPropagation()}><Rozet tur="b-info">Yeniden sayım · {x.yenidenSayim.no}</Rozet></a></div>}
@@ -80,6 +81,7 @@ function DuzeltPenceresi({ o, urunler, dahil, kapat, tamam }) {
   const artan = urunler.filter((x) => x.fark > 0);
   const eksilen = urunler.filter((x) => x.fark < 0);
   const bakilacak = urunler.filter((x) => !x.kesin);
+  const rafaKaldirilacak = urunler.filter((x) => x.rafaKaldirilacak > 0 && x.fark < 0);
   const adet = (l) => miktar(l.reduce((t, x) => t + Math.abs(x.fark), 0));
   const vegaOk = Boolean(durum?.vega.ok);
   const yaz = async () => {
@@ -104,7 +106,8 @@ function DuzeltPenceresi({ o, urunler, dahil, kapat, tamam }) {
         {urunler.slice(0, 50).map((x) => <div key={x.productId}><span className="mono">{x.code}</span> <span className="muted">{x.name}</span> <b className={x.fark > 0 ? 'pos' : 'neg'}>{isaret(x.fark)}</b></div>)}
         {urunler.length > 50 && <div className="muted">+{urunler.length - 50} ürün daha</div>}
       </div>
-      {bakilacak.length > 0 && <div className="notice warn"><Icon name="warning" /><p><b>{bakilacak.length} ürünün farkı kesin değil</b> (sayılmayan raf, elle bakılacak ya da Vega bekleyen): {bakilacak.slice(0, 6).map((x) => x.code).join(', ')}{bakilacak.length > 6 ? ' …' : ''}</p></div>}
+      {bakilacak.length > 0 && <div className="notice warn"><Icon name="warning" /><p><b>{bakilacak.length} ürünün farkı kesin değil</b> (sayılmayan raf, rafa kaldırılacak mal, elle bakılacak ya da Vega bekleyen): {bakilacak.slice(0, 6).map((x) => x.code).join(', ')}{bakilacak.length > 6 ? ' …' : ''}</p></div>}
+      {rafaKaldirilacak.length > 0 && <div className="notice err"><Icon name="warning" /><p><b>{rafaKaldirilacak.length} üründe rafa kaldırılmayı bekleyen mal var</b>: {rafaKaldirilacak.slice(0, 6).map((x) => `${x.code} (${miktar(x.rafaKaldirilacak)})`).join(', ')}{rafaKaldirilacak.length > 6 ? ' …' : ''}. Mal depodaysa önce rafa kaldırın; şimdi yazarsanız Vega stokundan düşer.</p></div>}
       {!vegaOk && <div className="notice err"><Icon name="wifiOff" /><p>Vega'ya şu an ulaşılamıyor.</p></div>}
       <p className="muted small" style={{ margin: 0 }}>Hepsi birlikte yazılır; aşağıdaki "Yapılan düzeltmeler" listesinden birlikte geri alınır.</p>
     </Modal>
@@ -175,9 +178,10 @@ function Sonuc({ ids, yenileListe }) {
   const gruplar = useMemo(() => {
     const l = o?.urunler || [];
     return {
-      fark: l.filter((x) => x.farkli),
+      fark: l.filter((x) => x.farkli || x.eksik > 0),
       artan: l.filter((x) => x.farkli && x.fark > 0),
       eksilen: l.filter((x) => x.farkli && x.fark < 0),
+      eksik: l.filter((x) => x.eksik > 0),
       bak: l.filter((x) => !x.duzeltildi && !x.kesin),
       duzeltildi: l.filter((x) => x.duzeltildi),
       hepsi: l,
@@ -220,6 +224,7 @@ function Sonuc({ ids, yenileListe }) {
               ['fark', `Farklı · ${gruplar.fark.length}`],
               ['artan', `Yoktu, var oldu · ${gruplar.artan.length}`],
               ['eksilen', `Vardı, eksik · ${gruplar.eksilen.length}`],
+              ...(gruplar.eksik.length ? [['eksik', `Sayımda eksik · ${gruplar.eksik.length}`]] : []),
               ...(gruplar.bak.length ? [['bak', `Bakılacak · ${gruplar.bak.length}`]] : []),
               ...(gruplar.duzeltildi.length ? [['duzeltildi', `Düzeltildi · ${gruplar.duzeltildi.length}`]] : []),
               ['hepsi', `Hepsi · ${o.urunler.length}`],
@@ -238,7 +243,7 @@ function Sonuc({ ids, yenileListe }) {
           {gorunen.length === 0 ? <div className="empty">{o.urunler.length ? 'Bu süzgece uyan ürün yok.' : 'Bu sayımlara henüz sayım gelmedi.'}</div> : (
             <div className="tbl-wrap tbl-scroll sayim-tablo birlestir-tablo">
               <table className="tbl">
-                <thead><tr><th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} disabled={!secilebilir.length} onChange={hepsiniCevir} title="Görünen, farkı kesin olan ürünlerin hepsini işaretle" /></th><th>Ürün</th><th>Nerede, kim saydı</th><th className="num">Sayılan</th>{!o.rafsiz && <th className="num">Olması gereken</th>}<th className="num">Vega</th><th className="num">Fark</th><th>Durum</th></tr></thead>
+                <thead><tr><th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} disabled={!secilebilir.length} onChange={hepsiniCevir} title="Görünen, farkı kesin olan ürünlerin hepsini işaretle" /></th><th>Ürün</th><th>Nerede, kim saydı</th><th className="num">Sayılan</th>{!o.rafsiz && <th className="num" title="Sayımda bulunmayan: sayılmayan raftaki kayıt, rafa kaldırılacak mal ve hiçbir rafta kaydı olmayan">Eksik</th>}<th className="num">Vega</th><th className="num" title="Sayılan ile Vega stokunun farkı; stoğu düzeltince Vega'ya bu yazılır">Fark (Vega)</th><th>Açıklama</th></tr></thead>
                 <tbody>
                   {goster.map((x) => (
                     <tr key={x.productId} className={`click${x.sayilmayanRaflar.length ? ' eksik' : ''}`} onClick={() => (window.location.hash = `/urun/${x.productId}`)}>
@@ -246,9 +251,9 @@ function Sonuc({ ids, yenileListe }) {
                       <td><div className="name">{x.name}</div><div className="code">{x.code}</div></td>
                       <td><Yerler x={x} /></td>
                       <td className="num"><b>{miktar(x.sayilan)}</b></td>
-                      {!o.rafsiz && <td className="num" title={[x.bekleyenSayilan ? `rafa kaldırılacak ${miktar(x.bekleyenSayilan)}` : '', x.sevkBekleyen ? `sevk bekleyen ${miktar(x.sevkBekleyen)}` : ''].filter(Boolean).join(' · ')}>{miktar(x.hedef)}</td>}
+                      {!o.rafsiz && <td className={`num ${x.eksik > 0 ? 'neg' : 'muted'}`}><b>{x.eksik > 0 ? miktar(x.eksik) : '—'}</b></td>}
                       <td className="num">{miktar(x.vegaStock)}</td>
-                      <td className={`num ${x.fark > 0 ? 'pos' : x.fark < 0 ? 'neg' : 'muted'}`} title={x.donmus && Math.abs(x.hedef - x.vegaStock - x.fark) > 1e-6 ? 'Sayım anındaki fark; sayımdan sonraki satış karışmaz.' : ''}><b>{isaret(x.fark)}</b>{x.sayilmayanRaflar.length > 0 && <div><Rozet tur="b-err">Kesin değil</Rozet></div>}</td>
+                      <td className={`num ${x.fark > 0 ? 'pos' : x.fark < 0 ? 'neg' : 'muted'}`} title={x.donmus && Math.abs(x.hedef - x.vegaStock - x.fark) > 1e-6 ? 'Sayım anındaki fark; sayımdan sonraki satış karışmaz.' : ''}><b>{isaret(x.fark)}</b>{!x.duzeltildi && (x.sayilmayanRaflar.length > 0 || x.rafaKaldirilacak > 0) && <div><Rozet tur="b-err">Kesin değil</Rozet></div>}</td>
                       <td onClick={(e) => e.stopPropagation()}>{x.farkli && <Btn size="sm" onClick={() => setPencere([x])}>Stoğu düzelt</Btn>}<DurumHucresi x={x} /></td>
                     </tr>
                   ))}
@@ -258,7 +263,7 @@ function Sonuc({ ids, yenileListe }) {
           )}
           {gorunen.length > goster.length && <div style={{ padding: 12 }}><Btn size="sm" onClick={() => setHepsi(true)}>+{gorunen.length - goster.length} ürün daha</Btn></div>}
           <div className="muted small" style={{ padding: '10px 18px 16px' }}>
-            {o.rafsiz ? 'Aynı ürünün sayımlardaki adetleri toplanır, Vega bir kez düşülür.' : 'Fark deponun bütün raflarına göredir. Aynı rafı iki sayım saydıysa son sayılan geçerlidir.'} Burada düzeltilen ürün, sayımlar sonra tek tek onaylanınca Vega'ya ikinci kez yazılmaz.
+            {o.rafsiz ? 'Aynı ürünün sayımlardaki adetleri toplanır, Vega bir kez düşülür.' : 'Fark, sayılan ile Vega stokunun farkıdır. Sayılmayan raftaki ve rafa kaldırılmamış mal var sayılmaz, "Eksik" sütununda nedeniyle görünür. Aynı rafı iki sayım saydıysa son sayılan geçerlidir.'} Burada düzeltilen ürün, sayımlar sonra tek tek onaylanınca Vega'ya ikinci kez yazılmaz.
           </div>
           {yeniden && <YenidenSayPenceresi birlesik={o} urunler={yeniden} kapat={() => setYeniden(null)} tamam={() => { setYeniden(null); setSec(new Set()); yukle({ sessiz: true }); yenileListe(); }} />}
           {pencere && <DuzeltPenceresi o={o} urunler={pencere} dahil={dahil} kapat={(yeniden) => { setPencere(null); if (yeniden) yukle({ sessiz: true }); }} tamam={() => { setPencere(null); setSec(new Set()); yukle({ sessiz: true }); yenileListe(); }} />}

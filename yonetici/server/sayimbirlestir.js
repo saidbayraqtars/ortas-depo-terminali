@@ -134,6 +134,57 @@ function yenidenSay({ sayimlar, urunler, ...ayar } = {}) {
 }
 
 /**
+ * Rafa kaldırma hareketleri (geri almalar eksi) ürün başına: Map(pid → [{ shelf, delta, ts }]). `alt` (ms): en eski sayım anı.
+ * Sayımdan sonra rafa kaldırılan mal eksik sayılmaz.
+ */
+function rafaKaldirmalar(depoNo, alt) {
+  const m = new Map();
+  if (!Number.isFinite(alt)) return m;
+  for (const r of db.all("SELECT product_id AS pid, shelf, delta, fiili_ts AS ts FROM movement WHERE depo=? AND kind IN ('PUTAWAY','PUTAWAY_GERI') AND fiili_ts > ?", depoNo, alt)) {
+    if (!m.has(r.pid)) m.set(r.pid, []);
+    m.get(r.pid).push(r);
+  }
+  return m;
+}
+
+/**
+ * Raflı üründe sayımda bulunmayan mal (İsmail, 2026-12-30: "2 sayıldıysa 3 eksik göstersin, hangi rafta olduğunu açıklamasında
+ * belirtsin; rafa kaldırılmayan var sayılamaz"). `ham` (depo.sayimFarki) sayılmayan rafın kaydını ve rafa bekleyeni var sayar; ikisi
+ * burada farktan düşülür:
+ *   fark  = sayılan − Vega (Vega'ya yazılacak olan)
+ *   eksik = sayılmayan raflardaki kayıt + rafa kaldırılacak + hiçbir rafta kaydı olmayan
+ * Eksik, farktan büyük olabilir: sayılmayan raftaki kayıt eskiyse mal Vega'da zaten yoktur, o adet Vega'dan düşülmez.
+ */
+function eksikHesapla({ ham, bekleyen, sayilmayan, kaldirma, son, donma }) {
+  const kalkan = (sonra, uygun = () => true) => topla(kaldirma.filter((k) => k.ts > sonra && uygun(k)), (k) => k.delta);
+  const sayilmayanda = new Set(sayilmayan.map((r) => r.shelf));
+  const raflar = sayilmayan.map((r) => ({ shelf: r.shelf, qty: yuvarla(Math.max(0, r.qty - Math.max(0, kalkan(son, (k) => k.shelf === r.shelf)))) }));
+  const rafa = yuvarla(Math.max(0, bekleyen - Math.max(0, kalkan(donma))));
+  const kayitsiz = yuvarla(Math.max(0, -ham));
+  const varsayilan = yuvarla(topla(raflar, (r) => r.qty) + rafa);
+  return { dusulen: varsayilan, eksik: yuvarla(varsayilan + kayitsiz), raflar: raflar.filter((r) => r.qty > EPS), rafa, kayitsiz, sonradan: yuvarla(Math.max(0, kalkan(son, (k) => !sayilmayanda.has(k.shelf)))) };
+}
+
+/** Eksiğin ve farkın nedeni, satır satır. Sayılan ile Vega farklıysa boş kalmaz. */
+function aciklama(x, e, bekleyenKayit) {
+  const l = [];
+  for (const r of e.raflar) l.push(`${r.qty} eksik: ${r.shelf} rafında görünüyor, o raf sayılmadı`);
+  for (const r of x.sayilmayanRaflar) if (!e.raflar.some((y) => y.shelf === r.shelf)) l.push(`${r.shelf} rafı sayılmadı`);
+  if (e.rafa > EPS) l.push(`${e.rafa} eksik: ${e.rafa} adet ürün rafa kaldırılmalı${bekleyenKayit - e.rafa > EPS ? ` (kayıtta ${bekleyenKayit} bekliyor, Vega stokuna uymuyor)` : ''}`);
+  if (e.kayitsiz > EPS) l.push(`${e.kayitsiz} eksik: hiçbir rafta kaydı yok`);
+  // Sayılan ile Vega'nın farkı buradaki farkla tutmuyorsa arada olan söylenir.
+  let kalan = yuvarla(x.fark - (x.sayilan - x.vegaStock));
+  const sonradan = Math.min(e.sonradan, Math.max(0, kalan));
+  if (sonradan > EPS) l.push(`${sonradan} adet sayımdan sonra rafa kaldırıldı`);
+  kalan = yuvarla(kalan - sonradan);
+  const sevk = Math.min(x.sevkBekleyen, Math.max(0, kalan));
+  if (sevk > EPS) l.push(`${sevk} adet siparişe toplandı, sevk bekliyor`);
+  kalan = yuvarla(kalan - sevk);
+  if (Math.abs(kalan) > EPS) l.push(`Sayımdan sonraki ${kalan > 0 ? '+' : '−'}${Math.abs(kalan)} hareket farka katılmadı`);
+  return l;
+}
+
+/**
  * `parcali`: ekran için. Hesap dilimlere bölünür, arada terminallerin istekleri işlenir; o sırada gelen sayım sonuca yarım girebilir, ekran
  * değişiklikte zaten yenilenir. Stok yazan ve Excel tek parça okur. `yalniz`: yalnız bu ürünler (stoğu düzeltirken seçilenler).
  */
@@ -193,6 +244,9 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
 
   const liste = [];
   const araIstek = [];
+  let enEskiSon = Infinity;
+  if (!rafsiz) for (const hepsi of urunler.values()) for (const p of hepsi) if (p.u.anlar?.son) enEskiSon = Math.min(enEskiSon, p.u.anlar.son);
+  const kaldirmalar = rafsiz ? new Map() : rafaKaldirmalar(depoNo, enEskiSon);
   for (const [pid, hepsi] of urunler) {
     if (dilim.dolu()) await dilim.ver();
     const sayan = hepsi.filter((p) => !p.u.sayilmadi);
@@ -234,10 +288,21 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
     );
     const hepsiDonuk = acik.length > 0 && acik.every((p) => p.u.donmus);
     const kaynak = hepsiDonuk ? acik.filter((p) => p.u.anlar.donma >= esik).sort((a, b) => b.u.anlar.son - a.u.anlar.son)[0] : null;
-    const hedef = rafsiz ? sayilan : u0.hedef;
-    const ham = kaynak ? yuvarla(kaynak.u.farkHam + (rafsiz ? sayilan - kaynak.u.sayilan : 0)) : yuvarla(hedef - u0.vegaStock);
+    const hedefHam = rafsiz ? sayilan : u0.hedef;
+    const ham = kaynak ? yuvarla(kaynak.u.farkHam + (rafsiz ? sayilan - kaynak.u.sayilan : 0)) : yuvarla(hedefHam - u0.vegaStock);
     const sayilmayan = new Map();
     for (const p of hepsi) for (const r of p.u.sayilmayanRaflar) if (!sayilanRaflar.has(r.shelf)) sayilmayan.set(r.shelf, r);
+    // Hiç okutulmamış ürün (elle eklenen "sayılmayan stoklu ürünler") sayılmamıştır, eksik değildir: kaydı olduğu gibi kalır.
+    const e = rafsiz || !sayan.length || duzeltildi ? null : eksikHesapla({
+      ham,
+      bekleyen: (kaynak ? kaynak.u : u0).bekleyenHam,
+      sayilmayan: [...sayilmayan.values()],
+      kaldirma: kaldirmalar.get(pid) || [],
+      son: Math.max(0, ...parcalar.map((p) => p.u.anlar?.son || 0)) || Infinity,
+      donma: kaynak ? kaynak.u.anlar.donma : Infinity,
+    });
+    const dusulen = e ? e.dusulen : 0;
+    const hedef = yuvarla(hedefHam - dusulen);
     // Seçili yeniden sayımda ürün henüz sayılmadıysa beklenir: gelmeden stok düzeltilirse sayım boşa giderdi.
     const yeniden = parcalar.map((p) => p.u.yenidenSayim).filter((y) => y && !(secili.has(y.id) && sayan.some((p) => p.s.id === y.id)));
     const x = {
@@ -252,10 +317,11 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
       sayilmadi: !sayan.length,
       sayilan,
       hedef,
-      bekleyenSayilan: rafsiz ? 0 : u0.bekleyenSayilan,
+      eksik: e ? e.eksik : 0,
+      rafaKaldirilacak: e ? e.rafa : 0,
       sevkBekleyen: rafsiz ? 0 : u0.sevkBekleyen,
       vegaStock: u0.vegaStock,
-      fark: duzeltildi ? 0 : ham,
+      fark: duzeltildi ? 0 : yuvarla(ham - dusulen),
       donmus: Boolean(kaynak),
       bekliyor: !duzeltildi && !kaynak && acik.some((p) => p.u.dondurma === 'BEKLIYOR'),
       duzeltildi,
@@ -265,8 +331,9 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
       yenidenSayim: yeniden[yeniden.length - 1] || null,
       nedenler: [],
     };
+    x.aciklama = e ? aciklama(x, e, u0.bekleyen) : x.sayilmayanRaflar.map((r) => `${r.shelf} rafı sayılmadı (${r.qty})`);
     if (!duzeltildi) {
-      if (acik.some((p) => p.u.bekleyenSupheli)) x.nedenler.push('Rafa bekleyen kaydın yalnız bir kısmı Vega stokuna uyuyor');
+      if (!x.rafaKaldirilacak && acik.some((p) => p.u.bekleyenSupheli)) x.nedenler.push('Rafa bekleyen kaydın yalnız bir kısmı Vega stokuna uyuyor');
       const okumasiz = acik.some((p) => p.u.kontrol && p.u.belirsiz === null);
       if (okumasiz) x.nedenler.push('Sayım saatine ait Vega okuması yok');
       if (acik.some((p) => p.u.kontrol && !p.u.bekleyenSupheli && p.u.belirsiz !== null)) x.nedenler.push('Sayım sırasında Vega hareketi var, sayılmadan önce mi sonra mı olduğu bilinmiyor');
@@ -297,9 +364,10 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
     x.kontrol = x.nedenler.length > 0;
     x.farkli = x.vegadaVar && !x.duzeltildi && Math.abs(x.fark) > EPS;
     // Varsayılan seçilen: bakılacak bir şeyi olmayan farklar.
-    x.kesin = !x.kontrol && !x.bekliyor && !x.sayilmayanRaflar.length && !x.yenidenSayim;
+    x.kesin = !x.kontrol && !x.bekliyor && !x.sayilmayanRaflar.length && !x.rafaKaldirilacak && !x.yenidenSayim;
   }
-  liste.sort((a, b) => Math.abs(b.fark) - Math.abs(a.fark) || trSira.compare(a.name, b.name) || trSirala(a.code, b.code));
+  const buyukluk = (x) => Math.max(Math.abs(x.fark), x.eksik);
+  liste.sort((a, b) => buyukluk(b) - buyukluk(a) || trSira.compare(a.name, b.name) || trSirala(a.code, b.code));
   const artan = liste.filter((x) => x.farkli && x.fark > 0);
   const eksilen = liste.filter((x) => x.farkli && x.fark < 0);
   return {
@@ -327,7 +395,9 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
       eksilenUrun: eksilen.length,
       eksilenAdet: topla(eksilen, (x) => -x.fark),
       net: yuvarla(topla(artan, (x) => x.fark) + topla(eksilen, (x) => x.fark)),
-      farksiz: liste.filter((x) => !x.farkli && !x.duzeltildi).length,
+      eksikUrun: liste.filter((x) => x.eksik > EPS).length,
+      eksikAdet: topla(liste, (x) => x.eksik),
+      farksiz: liste.filter((x) => !x.farkli && !x.duzeltildi && x.eksik <= EPS).length,
       duzeltildi: liste.filter((x) => x.duzeltildi).length,
       bakilacak: liste.filter((x) => !x.duzeltildi && !x.kesin).length,
     },
@@ -469,7 +539,7 @@ function gecmis() {
 /** Ürünün durumu tek satır metin (Excel). */
 const durumMetni = (x) => [
   x.duzeltildi ? `Vega düzeltildi${x.birlesim ? ` (${x.birlesim.no})` : ''}` : '',
-  x.sayilmayanRaflar.length ? `Sayılmayan raf: ${x.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', ')}` : '',
+  ...x.aciklama,
   x.bekliyor ? 'Vega bekleniyor' : '',
   x.yenidenSayim ? `${x.yenidenSayim.no} ile yeniden sayılıyor` : '',
   ...x.nedenler,
@@ -486,6 +556,7 @@ async function excel(o) {
   oz.addRow(['Yoktu, var oldu', o.toplam.artanUrun, o.toplam.artanAdet]);
   oz.addRow(['Vardı, eksik', o.toplam.eksilenUrun, -o.toplam.eksilenAdet]);
   oz.addRow(['Net fark', '', o.toplam.net]).font = { bold: true };
+  if (!o.rafsiz) oz.addRow(['Sayımda bulunmayan (sayılmayan raf ve rafa kaldırılacak dahil)', o.toplam.eksikUrun, o.toplam.eksikAdet]);
   oz.addRow(['Fark yok', o.toplam.farksiz]);
   if (o.toplam.duzeltildi) oz.addRow(['Vega düzeltildi', o.toplam.duzeltildi]);
   oz.addRow([]);
@@ -494,14 +565,14 @@ async function excel(o) {
   oz.columns.forEach((c, i) => { c.width = [38, 12, 30][i] || 14; });
 
   const ws = wb.addWorksheet('Ürünler');
-  const baslik = ws.addRow(['Stok Kodu', 'Ürün Adı', 'Birim', o.rafsiz ? 'Sayan terminaller' : 'Sayılan raflar', 'Sayan', 'Sayılan', ...(o.rafsiz ? [] : ['Olması gereken']), 'Vega', 'Fark', 'Durum', 'Sayım']);
+  const baslik = ws.addRow(['Stok Kodu', 'Ürün Adı', 'Birim', o.rafsiz ? 'Sayan terminaller' : 'Sayılan raflar', 'Sayan', 'Sayılan', ...(o.rafsiz ? [] : ['Eksik']), 'Vega', 'Fark (Vega)', 'Açıklama', 'Sayım']);
   baslik.font = { bold: true };
   baslik.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } };
   for (const x of o.urunler) {
     ws.addRow([x.code, x.name, x.unit, x.yerler.filter((y) => !y.eski).map((y) => `${y.yer}: ${y.adet}`).join(', '), x.kisiler.join(', '), x.sayilan,
-      ...(o.rafsiz ? [] : [x.hedef]), x.vegaStock, x.fark, durumMetni(x), x.sayimNolar.join(', ')]);
+      ...(o.rafsiz ? [] : [x.eksik]), x.vegaStock, x.fark, durumMetni(x), x.sayimNolar.join(', ')]);
   }
-  const en = [24, 40, 10, 34, 22, 12, ...(o.rafsiz ? [] : [15]), 12, 12, 44, 22];
+  const en = [24, 40, 10, 34, 22, 12, ...(o.rafsiz ? [] : [12]), 12, 12, 70, 22];
   ws.columns.forEach((c, i) => { c.width = en[i] || 14; });
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: en.length } };

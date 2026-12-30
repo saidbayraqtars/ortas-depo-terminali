@@ -19,11 +19,12 @@ db.open(path.join(dir, 'depo.db'), { varsayilanDepo: 1 });
 
 // Sahte Vega: hareketler IND sırasıyla tutulur (gerçek TBLDEPOENVANTER gibi), fiş kesilince ve geri alınınca stok değişir.
 const T0 = Date.now() - 5 * 3600 * 1000;
-const PID = Array.from({ length: 40 }, (_, i) => String(101 + i));
+const PID = Array.from({ length: 50 }, (_, i) => String(101 + i));
 const stok = { 1: {}, 108: {} };
 let ind = 500;
 let hareketler = [];
 let okumaHatasi = false;
+let belgeler = [];
 const hareket = (d, pid, miktar, tip) => { hareketler.push({ depo: d, stokno: pid, ind: ++ind, tip, miktar }); stok[d][pid] = (stok[d][pid] || 0) + miktar; };
 const filigran = (at) => db.run('INSERT OR REPLACE INTO vega_filigran(at, ind) VALUES(?,?)', at, ind);
 const bekle = (ms = 3) => new Promise((r) => setTimeout(r, ms));
@@ -35,7 +36,7 @@ const oku = async () => {
     surum: 2, at, filigran: ind, filigranAt: at,
     depolar: [{ ind: 1, ad: 'MERKEZ' }, { ind: 108, ad: 'TOYBELEN' }],
     products: PID.map((id) => ({ id, code: `K-${id}`, name: `Ürün ${id}`, unit: 'Adet' })),
-    stock: JSON.parse(JSON.stringify(stok)), moved: [], barcodes: {}, receipts: [],
+    stock: JSON.parse(JSON.stringify(stok)), moved: [], barcodes: {}, receipts: belgeler,
   });
   await depo.sayimDondur();
   await bekle();
@@ -483,5 +484,65 @@ test('Excel: toplam ve ürün sayfası', async () => {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(await birlestir.excel(await birlestir.hesapla([a, b])));
   assert.deepStrictEqual(wb.worksheets.map((w) => w.name), ['Toplam', 'Ürünler']);
-  assert.deepStrictEqual(wb.getWorksheet('Ürünler').getRow(2).values.slice(1, 10), ['K-128', 'Ürün 128', 'Adet', `${raf0('KAT-2')}: 49, ${raf0('KAT-3')}: 30`, 'batuhan, sefa', 79, 79, 80, -1]);
+  assert.deepStrictEqual(wb.getWorksheet('Ürünler').getRow(2).values.slice(1, 10), ['K-128', 'Ürün 128', 'Adet', `${raf0('KAT-2')}: 49, ${raf0('KAT-3')}: 30`, 'batuhan, sefa', 79, 1, 80, -1]);
+  assert.strictEqual(wb.getWorksheet('Ürünler').getRow(2).getCell(10).value, '1 eksik: hiçbir rafta kaydı yok');
+});
+
+// İsmail 2026-12-30: "2 sayıldıysa 3 eksik göstersin, hangi raflarda olduğunu açıklamasında belirtsin"; rafa kaldırılmayan var sayılamaz.
+const kabulEt = (pid, q) => { belgeler = [...belgeler, { id: `F-${pid}`, no: `F-${pid}`, depo: 1, ts: T0 - 3600e3, type: '20', supplier: 'X', lines: [{ id: `F-${pid}-1`, productId: pid, accepted: q }] }]; };
+const rafaKaldir = (pid, rafAd, q) => {
+  const r = depo.islemler('T-x', 'x', [{ id: `b-${++n}`, type: 'PUTAWAY', createdAt: Date.now(), payload: { user: 'x', device: 'T-x', depot: 1, productId: pid, shelf: raf0(rafAd), qty: q } }], { sentAt: Date.now() });
+  assert.ok(r[0].ok, r[0].error);
+};
+
+test('sayılmayan raftaki kayıt var sayılmaz: 2 sayıldı, 3 eksik ve rafı yazılır; Vega farkı sayılana göredir', async () => {
+  const [a, b] = [oturum(), oturum()];
+  stok[1]['140'] = 2; rafta('140', 'KAT-9', 3);
+  say(a, 'sefa', 'KAT-1', [['140', 2]]); say(b, 'batuhan', 'KAT-2', []); await oku();
+  let u = await urun([a, b], '140');
+  assert.deepStrictEqual([u.sayilan, u.eksik, u.vegaStock, u.fark, u.kesin], [2, 3, 2, 0, false]);
+  assert.deepStrictEqual(u.aciklama, [`3 eksik: ${raf0('KAT-9')} rafında görünüyor, o raf sayılmadı`]);
+  // Raf boş sayılınca eksik kapanır.
+  const c = oturum();
+  say(c, 'sefa', 'KAT-9', []); await oku();
+  u = await urun([a, b, c], '140');
+  assert.deepStrictEqual([u.eksik, u.fark, u.kesin, u.aciklama], [0, 0, true, []]);
+});
+
+test('rafa kaldırılmayan mal eksik görünür, nedeni yazılır, kendiliğinden seçilmez; bilerek düzeltilirse görünen fark yazılır', async () => {
+  const [a, b] = [oturum(), oturum()];
+  stok[1]['141'] = 27; stok[1]['142'] = 9; stok[1]['143'] = 5;
+  kabulEt('141', 25); kabulEt('142', 20); kabulEt('143', 2);
+  say(a, 'sefa', 'KAT-1', [['141', 2], ['142', 1], ['143', 2]]); say(b, 'batuhan', 'KAT-2', []); await oku();
+  const o = await birlestir.hesapla([a, b]);
+  const al = (pid) => { const u = o.urunler.find((x) => x.productId === pid); return [u.eksik, u.fark, u.kesin, u.aciklama]; };
+  assert.deepStrictEqual(al('141'), [25, -25, false, ['25 eksik: 25 adet ürün rafa kaldırılmalı']]);
+  assert.deepStrictEqual(al('142'), [8, -8, false, ['8 eksik: 8 adet ürün rafa kaldırılmalı (kayıtta 20 bekliyor, Vega stokuna uymuyor)']]);
+  assert.deepStrictEqual(al('143'), [3, -3, false, ['2 eksik: 2 adet ürün rafa kaldırılmalı', '1 eksik: hiçbir rafta kaydı yok']]);
+  assert.deepStrictEqual([o.toplam.eksikUrun, o.toplam.eksikAdet], [3, 36]);
+  await duzelt([a, b], ['143']);
+  assert.deepStrictEqual(yazimlar[yazimlar.length - 1].lines.map((l) => [l.stokno, l.fark]), [[143, -3]]);
+  assert.strictEqual(stok[1]['143'], 2);
+});
+
+test('sayımdan sonra rafa kaldırılan mal eksikten düşer; kalan eksik görünür', async () => {
+  const [a, b] = [oturum(), oturum()];
+  stok[1]['144'] = 27; kabulEt('144', 25);
+  say(a, 'sefa', 'KAT-1', [['144', 2]]); say(b, 'batuhan', 'KAT-2', []); await oku();
+  rafaKaldir('144', 'KAT-1', 10); await oku();
+  let u = await urun([a, b], '144');
+  assert.deepStrictEqual([u.eksik, u.fark, u.kesin], [15, -15, false]);
+  assert.deepStrictEqual(u.aciklama, ['15 eksik: 15 adet ürün rafa kaldırılmalı', '10 adet sayımdan sonra rafa kaldırıldı']);
+  rafaKaldir('144', 'KAT-7', 15); await oku(); // sayılmamış rafa konsa da mal görüldü, eksik değildir
+  u = await urun([a, b], '144');
+  assert.deepStrictEqual([u.eksik, u.fark], [0, 0]);
+});
+
+test('sayımdan sonraki satış farka karışmaz ve açıklamada yazar', async () => {
+  const [a, b] = [oturum(), oturum()];
+  stok[1]['145'] = 10; const t = Date.now() - 60000;
+  say(a, 'sefa', 'KAT-1', [['145', 10]], { an: t }); say(b, 'batuhan', 'KAT-2', [], { an: t });
+  hareket(1, '145', -2, 21); await oku();
+  const u = await urun([a, b], '145');
+  assert.deepStrictEqual([u.vegaStock, u.eksik, u.fark, u.aciklama], [8, 0, 0, ['Sayımdan sonraki −2 hareket farka katılmadı']]);
 });

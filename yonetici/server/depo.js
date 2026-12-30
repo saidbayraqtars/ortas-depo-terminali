@@ -3729,7 +3729,7 @@ function sayimOzet(id, { dahilSayilmayan = false, ortak = null } = {}) {
       const eskiHesap = surecte && !rafsiz && detay && detay.bekleyenSayilan === undefined && Number.isFinite(detay.raf) && Number.isFinite(detay.vega);
       donukFark = eskiHesap
         ? sayimFarki({ raf: detay.raf, bekleyen: detay.bekleyen || 0, vega: detay.vega, duzeltme: d.duzeltme || 0 })
-        : { fark: yuvarla(d.fark), supheli: Boolean(detay?.supheli) };
+        : { fark: yuvarla(d.fark), supheli: Boolean(detay?.supheli), sayilan: yuvarla(detay?.bekleyenSayilan || 0) };
     }
     const bekleyenSupheli = donmus ? donukFark.supheli : simdi.supheli;
     const belirsiz = donmus ? (d.belirsiz === null ? null : yuvarla(d.belirsiz)) : null;
@@ -3774,6 +3774,8 @@ function sayimOzet(id, { dahilSayilmayan = false, ortak = null } = {}) {
       fark: duzeltildi ? 0 : donmus ? donukFark.fark : farkSimdi,
       // Birleştirme ekranı için: düzeltilmiş olsa da hesaplanan fark ve dayandığı anlar.
       farkHam: donmus ? donukFark.fark : farkSimdi,
+      // Bu farkın içinde "depoda, daha rafa konmadı" diye var sayılan miktar (Birleştir ekranı bunu eksik gösterir).
+      bekleyenHam: donmus ? donukFark.sayilan : simdi.sayilan,
       anlar: d ? { ilk: d.ilk_ts, son: d.son_ts, gonderim: d.gonderim_at, donma: donmus ? detay?.qAt || d.dondu_at || 0 : 0 } : null,
       duzeltildi,
       kabul: krGecerli && kr.karar === 'KABUL',
