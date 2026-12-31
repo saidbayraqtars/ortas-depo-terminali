@@ -28,7 +28,7 @@ export const RAPORLAR = [
 
 const DUZ = RAPORLAR.flatMap(([, l]) => l);
 
-export default function RaporKatalog({ anahtar }) {
+export default function RaporKatalog({ anahtar, secim = '' }) {
   const secili = DUZ.find(([k]) => k === anahtar) || DUZ.find(([k]) => k === 'kaldirma-durumu');
   const Rapor = secili[2];
   return (
@@ -47,7 +47,7 @@ export default function RaporKatalog({ anahtar }) {
         </nav>
         <div>
           <GomuluCtx.Provider value>
-            <Rapor />
+            <Rapor secim={secim} />
           </GomuluCtx.Provider>
         </div>
       </div>

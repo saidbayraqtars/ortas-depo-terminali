@@ -114,6 +114,8 @@ function DuzeltPenceresi({ o, urunler, dahil, kapat, tamam }) {
   );
 }
 
+const sonucYolu = (ids) => `/raporlar/sayim-sonucu/${ids.map(encodeURIComponent).join(',')}`;
+
 function Gecmis({ yenile }) {
   const { toast, durum } = useApp();
   const { depo } = useDepo();
@@ -141,7 +143,7 @@ function Gecmis({ yenile }) {
       <div className="toolbar"><b>Yapılan düzeltmeler</b></div>
       <div className="tbl-wrap">
         <table className="tbl">
-          <thead><tr><th>No</th><th>Sayımlar</th><th className="num">Ürün</th><th className="num">Var oldu</th><th className="num">Eksik</th><th>Vega fişi</th><th>Zaman</th><th /></tr></thead>
+          <thead><tr><th>No</th><th>Sayımlar</th><th className="num">Düzeltilen ürün</th><th className="num">Var oldu</th><th className="num">Eksik</th><th>Vega fişi</th><th>Zaman</th><th /></tr></thead>
           <tbody>
             {liste.map((b) => (
               <tr key={b.id}>
@@ -152,7 +154,7 @@ function Gecmis({ yenile }) {
                 <td className="num neg">{b.eksilen ? isaret(-b.eksilen) : '—'}</td>
                 <td className="mono small">{b.belgeler.join(', ') || '—'}</td>
                 <td className="muted">{tarihSaat(b.at)}</td>
-                <td>{b.geriAt ? <span title={tarihSaat(b.geriAt)}><Rozet tur="b-mute">Geri alındı</Rozet></span> : <Btn size="sm" icon="undo" busy={mesgul === b.id} disabled={Boolean(mesgul) || !durum?.vega.ok} onClick={() => geri(b)}>Geri al</Btn>}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{!b.geriAt && <><Btn size="sm" icon="folder" onClick={() => (window.location.hash = sonucYolu(b.sayimlar.map((s) => s.id)))}>Rapor</Btn>{' '}</>}{b.geriAt ? <span title={tarihSaat(b.geriAt)}><Rozet tur="b-mute">Geri alındı</Rozet></span> : <Btn size="sm" icon="undo" busy={mesgul === b.id} disabled={Boolean(mesgul) || !durum?.vega.ok} onClick={() => geri(b)}>Geri al</Btn>}</td>
               </tr>
             ))}
           </tbody>
@@ -209,6 +211,7 @@ function Sonuc({ ids, yenileListe }) {
       {o && (
         <>
           <SayfaBaslik baslik={`${o.sayimlar.length} sayım birlikte`} alt={`${o.depoAd} · ${o.rafsiz ? 'Rafsız' : 'Raflı'} · ${kisalt(o.sayimlar.map((s) => s.no), 'sayım')}`}>
+            <Btn icon="folder" title="Bu sayımlarda sayılan her ürün: Vega'da kaçtı, kaç oldu, ne yapıldı" onClick={() => (window.location.hash = sonucYolu(ids))}>Sonuç raporu</Btn>
             <Btn icon="export" kisayol="X" disabled={!o.urunler.length} onClick={() => indir(`/sayim-birlestir.xlsx?${qs}`, 'birlesik-sayim.xlsx').catch((e) => toast(e.message, true))}>Excel</Btn>
           </SayfaBaslik>
           {hata && <div className="notice err"><Icon name="alert" /><p>{hata}</p></div>}
@@ -305,7 +308,7 @@ export default function SayimBirlestir({ secili = '' }) {
             <GomuluCtx.Provider value="panel">
               <Sonuc key={hesaplanan.slice().sort().join() + sayac} ids={hesaplanan} yenileListe={yukle} />
             </GomuluCtx.Provider>
-          ) : gecerli.length > 1 ? <Durum yukleniyor /> : <div className="bos-panel">Soldan en az iki sayım seçin. Aynı deponun raflı sayımları kendi arasında, rafsız sayımları kendi arasında birleşir.</div>}
+          ) : gecerli.length > 1 ? <Durum yukleniyor /> : <div className="bos-panel">Burada yalnız süren ve onay bekleyen sayımlar durur. Bitmiş sayımların sonucu için: <a href="#/raporlar/sayim-sonucu">Sayım sonucu raporu</a>. Birleştirmek için soldan en az iki sayım seçin. Aynı deponun raflı sayımları kendi arasında, rafsız sayımları kendi arasında birleşir.</div>}
         </div>
       </div>
       <Gecmis yenile={() => setSayac((x) => x + 1)} />

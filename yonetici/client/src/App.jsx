@@ -91,7 +91,7 @@ function Sayfa({ yol }) {
     case 'siparis':
       return <Siparisler secili={kok === 'siparis' ? p : ''} />;
     case 'raporlar':
-      return <RaporKatalog anahtar={p} />;
+      return <RaporKatalog anahtar={p} secim={decodeURIComponent(b || '')} />;
     case 'hareketler':
       return <RaporKatalog anahtar="hareketler" />;
     case 'vega-yazimlari':

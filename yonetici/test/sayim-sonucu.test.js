@@ -52,12 +52,13 @@ const gonder = (sid, kim, cihaz, satirlar, d = 108) => {
 };
 const kodlar = (l) => l.map((u) => [u.urunKod, u.depo, u.fark]);
 
-test('hiç karar yokken rapor boştur, açık sayım listelenmez', () => {
+test('hiç karar yokken fark listeleri boştur; sayılanlar ve süren sayım görünür', () => {
   oturum('A');
   gonder('A', 'sefa', 'TRM-1', [['101', 7], ['102', 3]]);
   gonder('A', 'batuhan', 'TRM-2', [['103', 6], ['104', 5]]);
   const r = sonuc.hesapla();
-  assert.deepStrictEqual([r.toplam.artanUrun, r.toplam.eksilenUrun, r.sayimlar.length], [0, 0, 0]);
+  assert.deepStrictEqual([r.toplam.artanUrun, r.toplam.eksilenUrun, r.sayimlar.length], [0, 0, 1]);
+  assert.deepStrictEqual([r.toplam.sayilanUrun, r.toplam.farksizUrun, r.toplam.yazilmadiUrun], [4, 1, 3]);
 });
 
 test('stoğu düzelt: artan "var oldu", azalan "eksik" listesine düşer; önce/sonra ve sayan görünür', async () => {

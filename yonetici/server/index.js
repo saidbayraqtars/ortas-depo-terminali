@@ -1207,8 +1207,15 @@ function yoneticiApi() {
     res.send(Buffer.from(buf));
   }));
   // Bütün sayımların toplam sonucu: Vega'ya yazılan farklar ürün başına (yoktu var oldu / vardı eksik). Excel: /sayim-sonucu.xlsx
-  const sonucSuzgec = (q) => ({ bas: q.bas || '', bit: q.bit || '', depo: q.depo, kisi: q.kisi || '' });
-  r.get('/sayim-sonucu', sar((req) => sayimSonuc.hesapla(sonucSuzgec(req.query))));
+  const sonucSuzgec = (q) => ({ bas: q.bas || '', bit: q.bit || '', depo: q.depo, kisi: q.kisi || '', sayimlar: String(q.sayimlar || '').split(',').filter(Boolean) });
+  // Bütün sayım satırları okunur; hiçbir şey değişmediyse açık ekranların yenilemesi hesabı tekrarlamaz.
+  let sonucBellek = null;
+  r.get('/sayim-sonucu', sar((req) => {
+    const f = sonucSuzgec(req.query);
+    const k = `${depo.surum()}|${JSON.stringify(f)}`;
+    if (sonucBellek?.k !== k) sonucBellek = { k, v: sayimSonuc.hesapla(f) };
+    return sonucBellek.v;
+  }));
   r.get('/sayim-sonucu.xlsx', sar(async (req, res) => {
     const f = sonucSuzgec(req.query);
     const dp = depo.depoSuzgec(f.depo);
