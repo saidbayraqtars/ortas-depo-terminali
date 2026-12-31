@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, belirtecYaz, Btn, Ctx, HataSiniri, Icon, oturumDinle, useHash } from './lib.jsx';
 import { KisayolListesi, Palet, useKisayollar } from './kisayol.jsx';
 import Ozet from './sayfalar/Ozet.jsx';
+import { DevirUyarisi } from './sayfalar/VegaDurum.jsx';
 import Kabul, { KabulDetay } from './sayfalar/Kabul.jsx';
 import Urunler from './sayfalar/Urunler.jsx';
 import Raflar, { RafDetay } from './sayfalar/Raflar.jsx';
@@ -381,6 +382,7 @@ export default function App() {
         </nav>
         <main className="main">
           <div className="page">
+            <DevirUyarisi />
             <HataSiniri anahtar={yol}>
               <Sayfa yol={yol} />
             </HataSiniri>

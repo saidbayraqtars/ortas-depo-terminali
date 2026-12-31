@@ -190,13 +190,14 @@ function Sonuc({ ids, yenileListe }) {
   // Farkı olmayan ürün de yeniden saydırılabilir (sayılmayan rafı kalan, elle bakılacak); stoğu yalnız farklı olanın düzeltilir.
   const secilir = (x) => x.vegadaVar && !x.duzeltildi;
   const secili = useMemo(() => gruplar.hepsi.filter((x) => secilir(x) && sec.has(x.productId)), [gruplar, sec]);
-  const duzeltilecek = secili.filter((x) => x.farkli);
+  // Toplu düzeltmeye yalnız farkı kesin olan girer; kesin olmayan, satırındaki düğmeden bilerek düzeltilir.
+  const duzeltilecek = secili.filter((x) => x.farkli && x.kesin);
   const gorunen = useMemo(() => {
     const a = q.trim().toLocaleLowerCase('tr');
     return a ? gruplar[suzgec].filter((x) => `${x.code} ${x.name}`.toLocaleLowerCase('tr').includes(a)) : gruplar[suzgec];
   }, [gruplar, suzgec, q]);
   const goster = hepsi ? gorunen : gorunen.slice(0, EN_COK);
-  const secilebilir = gorunen.filter((x) => x.farkli && x.kesin);
+  const secilebilir = gorunen.filter(secilir);
   const hepsiSecili = secilebilir.length > 0 && secilebilir.every((x) => sec.has(x.productId));
   const cevir = (pid) => setSec((s) => { const n = new Set(s); n.has(pid) ? n.delete(pid) : n.add(pid); return n; });
   const hepsiniCevir = () => setSec((s) => { const n = new Set(s); secilebilir.forEach((x) => (hepsiSecili ? n.delete(x.productId) : n.add(x.productId))); return n; });
@@ -237,13 +238,13 @@ function Sonuc({ ids, yenileListe }) {
           </div>
           <div className="toolbar birlestir-eylem">
             {secili.length > 0
-              ? <><b className="small">{secili.length} ürün seçili</b><Btn size="sm" onClick={() => setSec(new Set())}>Seçimi kaldır</Btn><Btn size="sm" icon="refresh" onClick={() => setYeniden(secili)}>Seçilenleri yeniden say</Btn><Btn size="sm" kind="primary" icon="database" disabled={!duzeltilecek.length} onClick={() => setPencere(duzeltilecek)}>Seçilenlerin stoğunu düzelt{duzeltilecek.length < secili.length ? ` · ${duzeltilecek.length}` : ''}</Btn></>
-              : <span className="muted small">Stoğu düzeltmek ya da yeniden saydırmak için ürünleri işaretleyin. Baştaki kutu yalnız farkı kesin olanları seçer.</span>}
+              ? <><b className="small">{secili.length} ürün seçili</b><Btn size="sm" onClick={() => setSec(new Set())}>Seçimi kaldır</Btn><Btn size="sm" icon="refresh" onClick={() => setYeniden(secili)}>Seçilenleri yeniden say</Btn><Btn size="sm" kind="primary" icon="database" disabled={!duzeltilecek.length} onClick={() => setPencere(duzeltilecek)}>Seçilenlerin stoğunu düzelt{duzeltilecek.length < secili.length ? ` · ${duzeltilecek.length}` : ''}</Btn>{duzeltilecek.length < secili.length && <span className="muted small">{secili.length - duzeltilecek.length} ürünün farkı yok ya da kesin değil; stoğu toplu düzeltilmez, yeniden saydırılabilir.</span>}</>
+              : <span className="muted small">Stoğu düzeltmek ya da yeniden saydırmak için ürünleri işaretleyin. Baştaki kutu listedekilerin hepsini seçer.</span>}
           </div>
           {gorunen.length === 0 ? <div className="empty">{o.urunler.length ? 'Bu süzgece uyan ürün yok.' : 'Bu sayımlara henüz sayım gelmedi.'}</div> : (
             <div className="tbl-wrap tbl-scroll sayim-tablo birlestir-tablo">
               <table className="tbl">
-                <thead><tr><th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} disabled={!secilebilir.length} onChange={hepsiniCevir} title="Görünen, farkı kesin olan ürünlerin hepsini işaretle" /></th><th>Ürün</th><th>Nerede, kim saydı</th><th className="num">Sayılan</th>{!o.rafsiz && <th className="num" title="Sayımda bulunmayan: sayılmayan raftaki kayıt, rafa kaldırılacak mal ve hiçbir rafta kaydı olmayan">Eksik</th>}<th className="num">Vega</th><th className="num" title="Sayılan ile Vega stokunun farkı; stoğu düzeltince Vega'ya bu yazılır">Fark (Vega)</th><th>Açıklama</th></tr></thead>
+                <thead><tr><th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} disabled={!secilebilir.length} onChange={hepsiniCevir} title="Listedeki ürünlerin hepsini işaretle" /></th><th>Ürün</th><th>Nerede, kim saydı</th><th className="num">Sayılan</th>{!o.rafsiz && <th className="num" title="Sayımda bulunmayan: sayılmayan raftaki kayıt, rafa kaldırılacak mal ve hiçbir rafta kaydı olmayan">Eksik</th>}<th className="num">Vega</th><th className="num" title="Sayılan ile Vega stokunun farkı; stoğu düzeltince Vega'ya bu yazılır">Fark (Vega)</th><th>Açıklama</th></tr></thead>
                 <tbody>
                   {goster.map((x) => (
                     <tr key={x.productId} className={`click${x.sayilmayanRaflar.length ? ' eksik' : ''}`} onClick={() => (window.location.hash = `/urun/${x.productId}`)}>

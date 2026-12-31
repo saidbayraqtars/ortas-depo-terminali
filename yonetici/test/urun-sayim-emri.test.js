@@ -65,14 +65,17 @@ test('bütün depolarda: stoku olan bir depo sayılmadıysa eksik', () => {
   assert.strictEqual(durum('101', { depo: null }), 'eksik');
 });
 
-test('iş emri: raflı sayım rafı olmayanı atlar, rafsız hepsini alır; üründe "İş emrinde" görünür', () => {
+test('iş emri: raflı sayımda rafı olmayan ürün yanında açılan rafsız sayıma girer, hiçbiri atlanmaz; üründe "İş emrinde" görünür', () => {
   const r = depo.urunSayimiAc(1, { urunler: ['102', '103'] });
-  assert.deepStrictEqual([r.urun, r.atlanan], [1, ['AN-0040']]);
+  assert.deepStrictEqual([r.urun, r.raf, r.rafsiz.urun], [1, 1, 1]);
+  assert.strictEqual(db.get('SELECT kind FROM count_session WHERE id=?', r.rafsiz.id).kind, 'RAFSIZ');
+  assert.deepStrictEqual(db.all('SELECT product_id FROM count_product WHERE session_id=?', r.rafsiz.id).map((x) => x.product_id), ['103']);
   assert.strictEqual(db.get('SELECT kind, scope FROM count_session WHERE id=?', r.id).scope, 'A-01');
   const z = depo.urunSayimiAc(1, { urunler: ['103'], rafsiz: true });
   assert.strictEqual(db.get('SELECT kind FROM count_session WHERE id=?', z.id).kind, 'RAFSIZ');
   assert.strictEqual(liste().liste.find((u) => u.id === '103').isEmri, true);
-  assert.throws(() => depo.urunSayimiAc(1, { urunler: ['103'] }), /rafı yok/);
+  const y = depo.urunSayimiAc(1, { urunler: ['103'] });
+  assert.deepStrictEqual([db.get('SELECT kind FROM count_session WHERE id=?', y.id).kind, y.urun, y.rafsiz], ['RAFSIZ', 1, null]);
   assert.throws(() => depo.urunSayimiAc(1, { urunler: [] }), /seçilmedi/);
 });
 

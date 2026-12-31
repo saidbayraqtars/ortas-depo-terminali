@@ -25,6 +25,9 @@ function SayimRozeti({ s }) {
 
 const ZIMMET = { VEGA: ['Vega kartı', 'b-info'], IMPORT: ['Excel', 'b-mute'], ADMIN: ['Elle', 'b-mute'], TERMINAL: ['Terminal', 'b-info'] };
 
+/** Bir iş emrine en çok bu kadar ürün girer (sunucudaki SAYIM_URUN_SINIR). */
+const EMIR_SINIR = 20000;
+
 /**
  * Ürünler: solda arama sonucu liste (terminalde mi rozetiyle), sağda seçilen ürünün ayrıntısı. Seçim adreste durur
  * (#/urun/<kart no>); ↑ ↓ ile listede gezilir. Terminale gitmeyen ürünün sağ bölmesinde hangi koşulun tutmadığı yazar.
@@ -40,21 +43,57 @@ export default function Urunler({ secili = '' }) {
   const yol = `/urunler?${sorgu}`;
   const { veri, hata, yukleniyor, yukle } = useVeri(yol, [yol], { enAz: 20000 });
   const { toast } = useApp();
-  const [isaretli, setIsaretli] = useState(() => new Set());
+  // Kimlik → ürün: süzgeç ya da arama değişince ekrandan çıkan işaretli ürün de iş emrine girer.
+  const [isaretli, setIsaretli] = useState(() => new Map());
   const [etiket, setEtiket] = useState(false);
-  const isaretle = (id) => setIsaretli((s) => {
-    const n = new Set(s);
-    if (n.has(id)) n.delete(id);
-    else n.add(id);
+  const isaretle = (u) => setIsaretli((s) => {
+    const n = new Map(s);
+    if (n.has(u.id)) n.delete(u.id);
+    else n.set(u.id, u);
     return n;
   });
+  // Raf ve sayım bilgisi depoya göredir; depo değişince işaretler kalkar.
+  useEffect(() => setIsaretli(new Map()), [depo]);
   const [tani, setTani] = useState(false);
   const gorunen = veri?.liste || [];
   const aktifId = secili || (gorunen[0] ? String(gorunen[0].id) : '');
-  // İş emri: işaretli ürün varsa onların, yoksa listedekilerin sayılmamışları (liste ilk 300'ü getirir). Sayım tek depoya açılır.
+  // İş emri: işaretli ürün varsa onların hepsi, yoksa süzgece uyanların sayılmamışları. Zaten iş emrinde olan ikinci kez verilmez.
+  // Sayım tek depoya açılır.
   const emirDepo = depo || (!cok && depolar[0] ? String(depolar[0].ind) : '');
-  const isaretliGorunen = gorunen.filter((u) => isaretli.has(u.id));
-  const hedef = (isaretliGorunen.length ? isaretliGorunen : gorunen).filter((u) => u.sayim?.durum !== 'sayildi' && !u.isEmri);
+  const sayilmamis = (l) => l.filter((u) => u.sayim?.durum !== 'sayildi' && !u.isEmri);
+  const hedef = isaretli.size ? [...isaretli.values()].filter((u) => !u.isEmri) : sayilmamis(gorunen);
+  // Ekran ilk 300 ürünü gösterir; iş emri süzgece uyanların hepsinden kurulur.
+  const devami = !isaretli.size && veri && veri.toplam > veri.liste.length;
+  const [hazirlaniyor, setHazirlaniyor] = useState(false);
+  // "Tümünü seç" süzgece uyan bütün ürünleri işaretler, yalnız ekrandaki ilk 300'ü değil.
+  const hepsiSecili = Boolean(veri?.toplam) && isaretli.size >= veri.toplam && gorunen.every((u) => isaretli.has(u.id));
+  const [seciliyor, setSeciliyor] = useState(false);
+  const tumunuSec = async () => {
+    if (hepsiSecili) return setIsaretli(new Map());
+    setSeciliyor(true);
+    try {
+      const l = veri.toplam > veri.liste.length ? (await api(`${yol}&limit=${EMIR_SINIR}`)).liste : gorunen;
+      setIsaretli((s) => new Map([...s, ...l.map((u) => [u.id, u])]));
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      setSeciliyor(false);
+    }
+  };
+  const emirAc = async () => {
+    if (!devami) return setEmir({ urunler: hedef, depo: emirDepo, secili: isaretli.size > 0, emirde: isaretli.size - (isaretli.size ? hedef.length : 0) });
+    setHazirlaniyor(true);
+    try {
+      const v = await api(`${yol}&limit=${EMIR_SINIR}`);
+      const l = sayilmamis(v.liste);
+      if (!l.length) toast('Bu süzgeçte sayılmamış ürün yok', true);
+      else setEmir({ urunler: l, depo: emirDepo, secili: false, emirde: 0, kesik: v.toplam > v.liste.length });
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      setHazirlaniyor(false);
+    }
+  };
   return (
     <>
       <SayfaBaslik baslik="Ürünler" alt={`Ad, kod ya da barkod${depo ? ` · ${ad(depo)} deposu` : ''}`}>
@@ -82,8 +121,8 @@ export default function Urunler({ secili = '' }) {
         )}
         <div className="grow" />
         {!emirDepo && <span className="muted small">İş emri için depo seçin</span>}
-        <Btn kind="primary" icon="count" disabled={!emirDepo || !hedef.length} onClick={() => setEmir({ urunler: hedef, depo: emirDepo })}>
-          {isaretliGorunen.length ? 'Seçili sayılmamışlara' : 'Sayılmamışlara'} sayım iş emri ver{hedef.length ? ` (${hedef.length})` : ''}
+        <Btn kind="primary" icon="count" busy={hazirlaniyor} disabled={!emirDepo || !(hedef.length || devami)} onClick={emirAc}>
+          {isaretli.size ? 'Seçilenlere' : 'Sayılmamışlara'} sayım iş emri ver{devami ? (filtre.startsWith('sayilmamis') ? ` (${miktar(veri.toplam)})` : '') : hedef.length ? ` (${miktar(hedef.length)})` : ''}
         </Btn>
       </div>
       <div className="bolme" style={{ marginTop: 14 }}>
@@ -95,13 +134,21 @@ export default function Urunler({ secili = '' }) {
             <div className="grow" />
             {veri && <span className="muted small">{miktar(veri.toplam)} ürün{veri.toplam > veri.liste.length ? ` (ilk ${veri.liste.length})` : ''}</span>}
           </div>
+          {veri?.toplam > 0 && (
+            <div className="row" style={{ padding: '8px 16px', borderBottom: '1px solid var(--line-soft)' }}>
+              <label className="check"><input type="checkbox" checked={hepsiSecili} disabled={seciliyor} onChange={tumunuSec} /><b>{seciliyor ? 'Seçiliyor…' : `Tümünü seç (${miktar(veri.toplam)})`}</b></label>
+              <div className="grow" />
+              {isaretli.size > 0 && <span className="muted small">{miktar(isaretli.size)} seçili</span>}
+              {isaretli.size > 0 && <Btn size="sm" onClick={() => setIsaretli(new Map())}>Temizle</Btn>}
+            </div>
+          )}
           <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={veri && veri.liste.length === 0 && 'Eşleşen ürün yok.'}>
             <div className="bolme-kaydir">
               {gorunen.map((u) => (
                 <a key={u.id} href={`#/urun/${encodeURIComponent(u.id)}`} className={`liste-oge ${u.sayim?.durum === 'sayildi' ? 'sayildi' : ''} ${String(u.id) === aktifId ? 'on' : ''}`}>
                   <div className="u">
                     <span className="row" style={{ gap: 8, minWidth: 0 }}>
-                      <input type="checkbox" checked={isaretli.has(u.id)} onClick={(e) => e.stopPropagation()} onChange={() => isaretle(u.id)} aria-label="Etiket ya da sayım için seç" />
+                      <input type="checkbox" checked={isaretli.has(u.id)} onClick={(e) => e.stopPropagation()} onChange={() => isaretle(u)} aria-label="Etiket ya da sayım için seç" />
                       <b className="kirp">{u.name}</b>
                     </span>
                     {u.terminalde ? <span className="durum-nokta ok">Terminalde</span> : <span className="durum-nokta yok">Terminalde yok</span>}
@@ -135,37 +182,38 @@ export default function Urunler({ secili = '' }) {
           )}
         </div>
       </div>
-      {etiket && <EtiketPenceresi tur="urun" urunler={[...isaretli]} kapat={() => setEtiket(false)} />}
+      {etiket && <EtiketPenceresi tur="urun" urunler={[...isaretli.keys()]} kapat={() => setEtiket(false)} />}
       {tani && <StokTani kapat={() => setTani(false)} />}
       {emir && (
         <SayimEmriPenceresi
           urunler={emir.urunler}
           depo={emir.depo}
           depoAd={ad(emir.depo)}
-          toplam={isaretliGorunen.length || !filtre.startsWith('sayilmamis') ? 0 : veri?.toplam || 0}
+          secili={emir.secili}
+          emirde={emir.emirde}
+          kesik={emir.kesik}
           kapat={() => setEmir(null)}
-          tamam={() => { setEmir(null); setIsaretli(new Set()); yukle(); }}
+          tamam={() => { setEmir(null); setIsaretli(new Map()); yukle(); }}
         />
       )}
     </>
   );
 }
 
-/** Sayılmamış ürünleri deponun terminallerine sayım iş emri olarak verir. */
-function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
+/** Seçilen (ya da sayılmamış) ürünleri deponun terminallerine sayım iş emri olarak verir. `emirde`: zaten iş emrinde olan işaretli ürün sayısı. */
+function SayimEmriPenceresi({ urunler, depo, depoAd, secili, emirde, kesik, kapat, tamam }) {
   const { toast } = useApp();
   const rafli = urunler.filter((u) => u.rafSayisi > 0).length;
   const [rafsiz, setRafsiz] = useState(rafli === 0);
-  const [baslik, setBaslik] = useState(`${depoAd} sayılmamış ürünler`);
+  const [baslik, setBaslik] = useState(`${depoAd} ${secili ? 'ürün sayımı' : 'sayılmamış ürünler'}`);
   const [kor, setKor] = useState(true);
   const [personel, setPersonel] = useState([]);
   const [mesgul, setMesgul] = useState(false);
-  const girecek = rafsiz ? urunler.length : rafli;
   const ver = async () => {
     setMesgul(true);
     try {
       const r = await api('/sayim-emri', { method: 'POST', body: { depo, urunler: urunler.map((u) => u.id), rafsiz, title: baslik, blind: kor, personel } });
-      toast(`${r.no} terminale verildi: ${r.urun} ürün${r.atlanan.length ? `, ${r.atlanan.length} ürünün rafı yok` : ''}`);
+      toast(`${r.no} terminale verildi: ${r.urun} ürün${r.rafsiz ? `; rafı olmayan ${r.rafsiz.urun} ürün ${r.rafsiz.no} rafsız sayımında` : ''}`);
       tamam();
     } catch (e) {
       toast(e.message, true);
@@ -173,13 +221,14 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
     }
   };
   return (
-    <Modal baslik={`Sayım iş emri · ${depoAd}`} kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" busy={mesgul} disabled={!girecek} onClick={ver}>Terminale ver ({girecek})</Btn></>}>
+    <Modal baslik={`Sayım iş emri · ${depoAd}`} kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" busy={mesgul} onClick={ver}>Terminale ver ({urunler.length})</Btn></>}>
       <div className="notice info">
         <Icon name="info" />
-        <p><b>{urunler.length} sayılmamış ürün</b> yalnız <b>{depoAd}</b> deposuna verilir.{toplam > urunler.length ? ` Bu, listede görünen ilk ${urunler.length} üründür; toplam ${miktar(toplam)}. Kalanı sonraki iş emrine girer.` : ''}</p>
+        <p><b>{urunler.length} {secili ? '' : 'sayılmamış '}ürün</b> yalnız <b>{depoAd}</b> deposuna verilir.{emirde > 0 ? ` İşaretlediğiniz ${emirde} ürün zaten iş emrinde, ikinci kez verilmez.` : ''}{kesik ? ` Bir iş emrine en çok ${miktar(EMIR_SINIR)} ürün girer; kalanı sonraki iş emrine girer.` : ''}</p>
       </div>
       <div style={{ maxHeight: 160, overflowY: 'auto' }}>
-        {urunler.map((u) => <div key={u.id} style={{ padding: '3px 0' }}><span className="mono small">{u.code}</span> {u.name}{u.rafSayisi ? '' : <span className="muted small"> · rafı yok</span>}</div>)}
+        {urunler.slice(0, 300).map((u) => <div key={u.id} style={{ padding: '3px 0' }}><span className="mono small">{u.code}</span> {u.name}{u.rafSayisi ? '' : <span className="muted small"> · rafı yok</span>}</div>)}
+        {urunler.length > 300 && <div className="muted small">+{urunler.length - 300} ürün daha</div>}
       </div>
       <Alan etiket="Sayım türü">
         <select className="inp" value={rafsiz ? 'rafsiz' : 'rafli'} onChange={(e) => setRafsiz(e.target.value === 'rafsiz')}>
@@ -187,7 +236,7 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
           <option value="rafsiz">Rafsız: yalnız ürün okutulur ({urunler.length} ürün)</option>
         </select>
       </Alan>
-      {!rafsiz && rafli < urunler.length && <div className="notice warn"><Icon name="warning" /><p>{urunler.length - rafli} ürünün rafı yok; raflı sayıma girmez.</p></div>}
+      {!rafsiz && rafli < urunler.length && <div className="notice info"><Icon name="info" /><p>{urunler.length - rafli} ürünün rafı yok; atlanmaz, aynı anda açılan ayrı bir rafsız sayımla terminale gider.</p></div>}
       <Alan etiket="Başlık"><input className="inp" value={baslik} onChange={(e) => setBaslik(e.target.value)} /></Alan>
       <PersonelSecici depo={depo} secili={personel} degis={setPersonel} />
       <label className="check"><input type="checkbox" checked={kor} onChange={(e) => setKor(e.target.checked)} /><span><b>Kör sayım</b></span></label>

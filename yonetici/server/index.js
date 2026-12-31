@@ -636,10 +636,19 @@ function yoneticiApi() {
   r.post('/vega/donemler', sar(async (req) => veriKaynagi.donemler(vegaAyari(req.body), Number(req.body.firma))));
   r.post('/vega/depolar', sar(async (req) => veriKaynagi.depolar(vegaAyari(req.body), Number(req.body.firma))));
   r.post('/vega/yenile', sar(async () => depo.vegaYenile('elle')));
+  // Yıl devri bitti: açılış fişi olmayan ürün artık eski yılın bakiyesiyle okunmaz (donem.js). `tamam: false` geri açar.
+  r.post('/vega/devir-tamam', sar(async (req) => {
+    const yil = Number(depo.vegaDurum.devir?.yil);
+    if (!yil || !depo.vegaDurum.devir.onceki) throw Object.assign(new Error('Sürmekte olan yıl devri yok'), { status: 409 });
+    const tamam = req.body?.tamam !== false;
+    config.update({ vega: { devirTamam: tamam ? yil : null } });
+    log.bilgi(`Yıl devri ${tamam ? 'tamam işaretlendi' : 'yeniden açıldı'}: ${yil}`);
+    return depo.vegaYenile('ayar');
+  }));
   r.get('/vega/fis-varsayilan', sar(async () => veriKaynagi.fisVarsayilanlari(config.load())));
 
   // Ürünler
-  r.get('/urunler', sar((req) => depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', aktif: req.query.aktif === '1', depo: depo.depoSuzgec(req.query.depo), limit: Math.min(2000, Number(req.query.limit) || 300) })));
+  r.get('/urunler', sar((req) => depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', aktif: req.query.aktif === '1', depo: depo.depoSuzgec(req.query.depo), limit: Math.min(20000, Number(req.query.limit) || 300) })));
   r.get('/urunler.csv', sar((req, res) => {
     const { liste } = depo.urunListesi({ q: req.query.q, filtre: req.query.filtre || 'hepsi', aktif: req.query.aktif === '1', depo: depo.depoSuzgec(req.query.depo), limit: 1e9 });
     const sayim = (u) => (!u.sayim ? 'Sayılmadı' : u.sayim.durum === 'eksik' ? 'Eksik sayıldı' : 'Sayıldı');
@@ -958,6 +967,8 @@ function yoneticiApi() {
   }));
   // Ürün sayımı önizlemesi: yapıştırılan stok kodlarının raflarını bulur.
   r.get('/sayim-urun', sar((req) => depo.urunRaflari(depo.depoCoz(req.query.depo), req.query.kodlar)));
+  // Uzun liste adrese sığmaz (birkaç yüz kod); aynı sorgu gövdeyle.
+  r.post('/sayim-urun', sar((req) => depo.urunRaflari(depo.depoCoz(req.body?.depo), req.body?.kodlar)));
   r.post('/sayimlar', sar((req) => {
     const b = req.body || {};
     // RAFSIZ: raf okutulmadan ürün sayılır, toplam Vega stokuyla karşılaştırılır (raf stoku değişmez).
@@ -966,14 +977,16 @@ function yoneticiApi() {
     // Genel sayım bütün depoyu sayar; kapsam yalnız raf sayımında. Ürün sayımında kapsam, ürünlerin bulunduğu raflardır
     // (tam raf kodları; önek sınırı uygulanmaz).
     let onekler;
-    // `yalnizUrun`: ürün bazlı sayım; yalnız yapıştırılan ürünler sayılır, raftaki öteki ürünlere dokunulmaz. Kapalıysa eski davranış
-    // (ürünlerin bulunduğu raflar tümüyle sayılır).
-    let urunKimlikleri = [];
+    // `yalnizUrun`: ürün bazlı sayım; yalnız yapıştırılan ürünler sayılır, raftaki öteki ürünlere dokunulmaz. Rafı olmayanlar da girer
+    // (yanında açılan rafsız sayım). Kapalıysa eski davranış (ürünlerin bulunduğu raflar tümüyle sayılır).
+    if (kind === 'RAF' && b.urunler && b.yalnizUrun) {
+      const u = depo.urunRaflari(d, b.urunler);
+      return depo.urunSayimiAc(d, { urunler: [...u.bulunan.map((x) => x.id), ...u.rafsizUrun], title: b.title || 'Ürün sayımı', blind: b.blind, note: b.note, personel: b.personel });
+    }
     if (kind === 'RAF' && b.urunler) {
       const u = depo.urunRaflari(d, b.urunler);
       if (!u.raflar.length) throw Object.assign(new Error('Bu ürünlerin depoda rafı yok; sayılacak raf bulunamadı'), { status: 400 });
       onekler = u.raflar.map((x) => x.toLocaleUpperCase('tr-TR'));
-      if (b.yalnizUrun) urunKimlikleri = u.bulunan.map((x) => x.id);
     } else {
       onekler = kind === 'RAF' ? kapsam.coz(b.scope) : [];
       if (onekler.length && !depo.kapsamRaflari(d, onekler).length) {
@@ -998,10 +1011,9 @@ function yoneticiApi() {
       d,
       onekler.join(','),
     );
-    for (const pid of urunKimlikleri) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
     depo.sayimPersonelYaz(id, personel);
     depo.degisti();
-    log.bilgi(`Sayım açıldı: ${no}${urunKimlikleri.length ? ` (yalnız ${urunKimlikleri.length} ürün)` : ''}`);
+    log.bilgi(`Sayım açıldı: ${no}`);
     return { id, no };
   }));
   // Yeniden sayım: sayımdan seçilen ürünler yeni bir ürün bazlı sayım olarak terminale verilir (kaynak sayıma dokunulmaz).

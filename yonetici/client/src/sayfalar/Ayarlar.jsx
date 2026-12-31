@@ -162,7 +162,7 @@ function VegaAyari({ a, kaydet }) {
             {(firmalar || (v.firma ? [{ ind: v.firma, ad: `F${String(v.firma).padStart(4, '0')}` }] : [])).map((f) => <option key={f.ind} value={f.ind}>F{String(f.ind).padStart(4, '0')} · {f.ad}</option>)}
           </select>
         </Alan>
-        <Alan etiket="Dönem" ipucu="Otomatik: yıl değişince yeni dönemi kendisi seçer">
+        <Alan etiket="Dönem" ipucu="Otomatik kalsın: yıl değişince yeni döneme geçer, devri girilmeyen ürünü eski yılın bakiyesiyle okur">
           <select className="inp" value={v.donem || ''} onChange={(e) => setV((x) => ({ ...x, donem: e.target.value ? Number(e.target.value) : null }))}>
             <option value="">Otomatik (bu yıl)</option>
             {donemler.map((x) => <option key={x.ind} value={x.ind}>D{String(x.ind).padStart(4, '0')} · {x.yil}</option>)}

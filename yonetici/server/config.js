@@ -23,6 +23,7 @@ const DEFAULTS = {
     password: '',
     firma: null, // 101 gibi (TBLFIRMA.IND)
     donem: null, // null = yıla göre kendisi seçer
+    devirTamam: null, // yıl devri bitti sayılan yıl (2027): açılışı olmayan ürün eski yılın bakiyesiyle okunmaz (donem.js)
     depo: null, // varsayılan depo (F{firma}TBLDEPOLAR.IND): terminal ilk açılışta ve depo bilgisi gelmeyen işlemde
     depolar: [], // kullanılan depolar; boş = firmanın bütün depoları
     // Yalnız sayım yapılan depolar (Ortaş: 110 ZİNCİRDEPO; İsmail isteği, 2026-11-23). Kullanılan depolar arasında durur:

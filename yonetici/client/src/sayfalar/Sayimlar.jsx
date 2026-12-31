@@ -39,13 +39,13 @@ function UrunSecici({ depo, kodlar, degis, onizleme }) {
       </div>
       <KodKutusu depo={depo} kodlar={kodlar} degis={degis} etiket="Sayılacak ürünler (stok kodu)" />
       {onizleme && (
-        <div className={`notice ${onizleme.raflar.length ? 'info' : 'warn'}`}>
+        <div className={`notice ${onizleme.bulunamayan.length ? 'warn' : 'info'}`}>
           <Icon name="info" />
           <div>
             <p style={{ margin: 0 }}>
-              <b>{onizleme.bulunan.length} ürün</b>, <b>{onizleme.raflar.length} raf</b> sayılacak.
+              <b>{onizleme.bulunan.length + onizleme.rafsiz.length} ürün</b> sayılacak{onizleme.raflar.length > 0 && <>, <b>{onizleme.raflar.length} raf</b></>}.
               {onizleme.bulunamayan.length > 0 && <> Bulunamadı: <span className="mono">{onizleme.bulunamayan.join(', ')}</span>.</>}
-              {onizleme.rafsiz.length > 0 && <> Bu depoda rafı yok: <span className="mono">{onizleme.rafsiz.join(', ')}</span>.</>}
+              {onizleme.rafsiz.length > 0 && <> Bu depoda rafı olmayan {onizleme.rafsiz.length} ürün ayrı bir rafsız sayımda terminale gider: <span className="mono">{onizleme.rafsiz.slice(0, 20).join(', ')}{onizleme.rafsiz.length > 20 ? ' …' : ''}</span>.</>}
             </p>
             {onizleme.raflar.length > 0 && <div className="chip-list" style={{ marginTop: 6 }}>{onizleme.raflar.slice(0, 12).map((r) => <span key={r} className="chip">{r}</span>)}{onizleme.raflar.length > 12 && <span className="muted small">+{onizleme.raflar.length - 12}</span>}</div>}
           </div>
@@ -75,7 +75,7 @@ function YeniSayim({ kapat, tamam }) {
     if (!urunlu || !kodlar.trim()) return setUrunOn(null);
     let iptal = false;
     const t = setTimeout(() => {
-      api(`/sayim-urun?depo=${encodeURIComponent(depo)}&kodlar=${encodeURIComponent(kodlar)}`).then((d) => !iptal && setUrunOn(d)).catch(() => {});
+      api('/sayim-urun', { method: 'POST', body: { depo, kodlar } }).then((d) => !iptal && setUrunOn(d)).catch(() => {});
     }, 300);
     return () => { iptal = true; clearTimeout(t); };
   }, [urunlu, kodlar, depo]);
@@ -93,14 +93,14 @@ function YeniSayim({ kapat, tamam }) {
   const ac = async () => {
     try {
       const r = await api('/sayimlar', { method: 'POST', body: { title: title || varsayilanBaslik, kind, blind, note, depo, scope: kind === 'RAF' && !urunlu ? kapsam : '', urunler: urunlu ? kodlar : undefined, yalnizUrun: urunlu ? true : undefined, personel } });
-      toast(`${r.no} açıldı; ${personel.length ? 'seçilen kişilerin terminalinde' : 'terminallerde'} bir dakika içinde görünür`);
+      toast(`${r.no} açıldı${r.rafsiz ? `; rafı olmayan ${r.rafsiz.urun} ürün ${r.rafsiz.no} rafsız sayımında` : ''}; ${personel.length ? 'seçilen kişilerin terminalinde' : 'terminallerde'} bir dakika içinde görünür`);
       tamam(r.id);
     } catch (e) {
       toast(e.message, true);
     }
   };
   return (
-    <Modal baslik="Yeni sayım" kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" onClick={ac} disabled={urunlu ? !urunOn?.raflar.length : kapsamli && (!onizleme || Boolean(onizleme.hata) || onizleme.adet === 0)}>Sayımı aç</Btn></>}>
+    <Modal baslik="Yeni sayım" kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" onClick={ac} disabled={urunlu ? !(urunOn?.bulunan.length || urunOn?.rafsiz.length) : kapsamli && (!onizleme || Boolean(onizleme.hata) || onizleme.adet === 0)}>Sayımı aç</Btn></>}>
       {cok && (
         <Alan etiket="Depo" ipucu="Terminalde yalnız bu depoyu seçen cihazlar sayar">
           <select className="inp" value={depo} onChange={(e) => setDepo(e.target.value)}>
@@ -246,6 +246,9 @@ function UrunDurumKarti({ d, acik, yenidenSay }) {
     ['EKSİK · rafı kaldı', d.filter((x) => x.sayildi && x.kalanRaf > 0), 'eksik'],
     ['SAYILDI', d.filter((x) => x.sayildi && !x.kalanRaf), 'tamam'],
   ];
+  // Zaten açık bir yeniden sayımda duran ürün bir daha verilmez: aynı ürün iki işte birden görünürdü.
+  const kalan = bolumler[0][1].filter((x) => !x.yeniden);
+  const verilen = bolumler[0][1].filter((x) => x.yeniden);
   const tamam = bolumler[2][1].length;
   const yuzde = d.length ? Math.floor((tamam / d.length) * 100) : 0;
   return (
@@ -256,7 +259,8 @@ function UrunDurumKarti({ d, acik, yenidenSay }) {
         <div className="grow" />
         {/* Sayım açıkken kalan ürünler terminalde zaten duruyor: ikinci sayım açılırsa aynı ürün iki işte birden görünür. */}
         {acik && bolumler[0][1].length > 0 && <span className="muted">Kalanları ayrı sayım yapmak için önce sayımı kapatın</span>}
-        {!acik && yenidenSay && bolumler[0][1].length > 0 && <Btn size="sm" kind="primary" icon="refresh" onClick={() => yenidenSay(bolumler[0][1])} title="Hiç okutulmayan ürünleri yeni bir sayım olarak terminale ver">Sayılmayanları yeniden say ({bolumler[0][1].length})</Btn>}
+        {!acik && verilen.length > 0 && <span className="muted">{verilen.length} ürün zaten sayılıyor: {[...new Set(verilen.map((x) => x.yeniden))].join(', ')}</span>}
+        {!acik && yenidenSay && kalan.length > 0 && <Btn size="sm" kind="primary" icon="refresh" onClick={() => yenidenSay(kalan)} title="Hiç okutulmayan ürünleri yeni bir sayım olarak terminale ver">Sayılmayanları yeniden say ({kalan.length})</Btn>}
       </div>
       <div className="progress" style={{ marginBottom: 6 }}><i style={{ width: `${yuzde}%` }} /></div>
       {bolumler.map(([ad, liste, tur]) => liste.length > 0 && <UrunBolumu key={tur} ad={ad} liste={liste} tur={tur} />)}
@@ -364,8 +368,8 @@ export function YenidenSayPenceresi({ ozet, birlesik, urunler, kapat, tamam }) {
     setMesgul(true);
     try {
       const r = await api(birlesik ? '/sayim-birlestir/yeniden-say' : `/sayim/${s.id}/yeniden-say`, { method: 'POST', body: { sayimlar: birlesik?.sayimlar.map((x) => x.id), urunler: urunler.map((u) => u.productId), title: title.trim() || undefined, blind, note, personel } });
-      const atlanan = r.atlanan?.length ? ` Rafı olmadığı için atlandı: ${r.atlanan.join(', ')}.` : '';
-      toast(`${r.no} açıldı (${s.depoAd}): ${r.urun} ürün${rafsiz ? '' : `, ${r.raf} raf`}; terminallerde bir dakika içinde görünür.${atlanan}`, Boolean(atlanan));
+      const ek = r.rafsiz ? ` Rafı olmayan ${r.rafsiz.urun} ürün ${r.rafsiz.no} rafsız sayımında.` : '';
+      toast(`${r.no} açıldı (${s.depoAd}): ${r.urun} ürün${r.raf ? `, ${r.raf} raf` : ''}; terminallerde bir dakika içinde görünür.${ek}`);
       tamam(r.id);
     } catch (e) {
       toast(e.message, true);
@@ -381,7 +385,7 @@ export function YenidenSayPenceresi({ ozet, birlesik, urunler, kapat, tamam }) {
           {urunler.length} ürün{birlesik ? ' tek' : <>, <b>{s.no}</b> sayımından ayrılıp</>} yeni bir sayım olarak terminallere verilir.{' '}
           {rafsiz
             ? 'Terminalde raf okutulmadan yalnız bu ürünler okutulur; başka ürün sayıma girmez. Terminal 3.1.0 gerekir.'
-            : 'Terminal, ürünlerin sayıldığı rafları sayar; yalnız bu ürünleri okutmaya izin verir, raftaki başka ürünlere dokunulmaz.'}{' '}
+            : 'Terminal, ürünlerin sayıldığı rafları sayar; yalnız bu ürünleri okutmaya izin verir, raftaki başka ürünlere dokunulmaz. Rafı hiç bilinmeyen ürün varsa atlanmaz, yanında açılan rafsız sayıma girer.'}{' '}
           {birlesik
             ? 'Seçili sayımlar olduğu gibi kalır. Yeni sayım gelince soldan onu da işaretleyin: bu ürünlerde yeni sayılan geçerli olur.'
             : `${s.no} olduğu gibi kalır; bu ürünlerin farkı onayında varsayılan seçilmez.`} Yeni sayım <b>{s.depoAd}</b> deposunda açılır, başka depoya düşmez.

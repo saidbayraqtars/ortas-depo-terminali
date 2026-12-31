@@ -5,6 +5,7 @@
 // kaydından alındı (Galya F0102D0002 Z0000048/Z0000022, Vega Kılavuzu §23.7).
 const sql = require('mssql');
 const crypto = require('crypto');
+const donem = require('./donem');
 const config = require('./config');
 
 let pool = null;
@@ -112,14 +113,87 @@ async function depolar(v, firma) {
   return r.recordset.map((d) => ({ ind: d.IND, ad: String(d.DEPOADI || d.DEPOKODU || d.IND).trim() }));
 }
 
-/** Ayardaki dönem boşsa bu yılın dönemi, o da yoksa en son dönem. */
-async function donemCoz(v) {
-  if (v.donem) return v.donem;
+// Saat testte değiştirilir (yıl devri denemesi).
+let saat = () => new Date();
+
+// Dönem listesi her işte sorulmaz (dönem başına bir sorgu); yeni yıl açılınca en geç bir dakikada görülür.
+let donemBellek = null;
+const DONEM_OMUR_MS = 60 * 1000;
+const doluDonem = new Set();
+
+/** Kullanılacak dönem ve yıl devrinin durumu; kurallar donem.js'te. */
+async function donemPlani(v) {
+  const simdi = saat();
+  const yil = simdi.getFullYear();
+  const anahtar = [v.server, v.database, v.firma, v.donem || '', v.devirTamam || '', yil].join('|');
+  if (donemBellek && donemBellek.anahtar === anahtar && Date.now() - donemBellek.at < DONEM_OMUR_MS) return donemBellek.plan;
   const liste = await donemler(v, v.firma);
-  const yil = new Date().getFullYear();
-  const d = liste.find((x) => x.yil === yil) || liste[0];
-  if (!d) throw new Error(`${fk(v.firma)} firmasında dönem bulunamadı`);
-  return d.ind;
+  const p = await baglan(v);
+  // Yalnız açılmış, içine henüz kayıt girilmemiş dönem kullanılmaz.
+  const dolu = async (d) => {
+    const t = `${fk(v.firma)}${dk(d.ind)}TBLDEPOENVANTER`;
+    const k = `${v.server}|${v.database}|${t}`;
+    if (doluDonem.has(k)) return true;
+    if (!(await tabloVar(p, t))) return false;
+    const r = await p.request().query(`SELECT TOP 1 1 AS V FROM [${t}]`);
+    if (r.recordset.length) doluDonem.add(k);
+    return r.recordset.length > 0;
+  };
+  const s = await donem.sec(liste, { yil, elle: v.donem, dolu });
+  if (!s) throw new Error(`${fk(v.firma)} firmasında dönem bulunamadı`);
+  const plan = { ...s, liste, birlesik: Boolean(s.onceki) && Number(v.devirTamam) !== s.aktif.yil };
+  // Ocaktan sonra devir yapılmışsa bitmiş sayılır: hâlâ açılışı olmayan ürün bilerek devredilmemiştir, Vega ne diyorsa odur.
+  if (plan.birlesik && !donem.devirAyi(s.aktif.yil, simdi)) {
+    const { depolar: d } = await birlesikStok(p, plan, fk(v.firma), (await kullanilanDepolar(v)).map((x) => x.ind));
+    let eski = 0, acilis = 0;
+    for (const x of d.values()) { eski += x.eski; acilis += x.acilis; }
+    if (acilis * 2 >= eski) plan.birlesik = false;
+  }
+  donemBellek = { anahtar, at: Date.now(), plan };
+  return plan;
+}
+
+const yilBasi = (yil) => new Date(yil, 0, 1);
+/** Yeni yılın açılış (devir) satırı: yılbaşından eski tarihli stok giriş/çıkış fişi. Eski tarihli alış faturası (20) gerçek maldır, açılış değildir. */
+const ACILIS = (a = '') => `(ISNULL(${a}BELGETIPI,0) IN (32,33) AND ${a}TARIH < @yb)`;
+
+/** Eski bakiye + yeni yıl, depo ve ürün bazında (donem.birlestir). `ust`: yeni yılda okunacak son IND; `stoknolar`: yalnız bu ürünler. */
+async function birlesikStok(p, plan, F, depolar, { ust = null, stoknolar = null, req = null } = {}) {
+  const depoIn = [].concat(depolar).map(Number).filter(Number.isInteger).join(',') || '0';
+  const urun = stoknolar ? ` AND STOKNO IN (${stoknolar.join(',')})` : '';
+  const kilit = req ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
+  const yeniReq = (req ? req() : p.request()).input('yb', sql.DateTime, yilBasi(plan.aktif.yil));
+  if (ust !== null) yeniReq.input('f', sql.Int, ust);
+  const yeni = await yeniReq.query(`
+    SELECT DEPO, STOKNO, SUM(ENVANTER) AS KALAN, SUM(CASE WHEN ${ACILIS()} THEN 1 ELSE 0 END) AS ACILIS,
+           SUM(CASE WHEN ISNULL(BELGETIPI,0) IN (32,33) AND TARIH >= @yb AND TARIH < DATEADD(day, 1, @yb) THEN ENVANTER ELSE 0 END) AS OCAK1
+    FROM [${F}${dk(plan.aktif.ind)}TBLDEPOENVANTER]${kilit}
+    WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67${urun}${ust !== null ? ' AND IND <= @f' : ''} GROUP BY DEPO, STOKNO`);
+  const eski = await (req ? req() : p.request()).query(`
+    SELECT DEPO, STOKNO, SUM(ENVANTER) AS KALAN FROM [${F}${dk(plan.onceki.ind)}TBLDEPOENVANTER]
+    WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67${urun} GROUP BY DEPO, STOKNO HAVING ABS(SUM(ENVANTER)) > 0.00001`);
+  return donem.birlestir(
+    eski.recordset.map((x) => ({ depo: Number(x.DEPO), stokno: Number(x.STOKNO), kalan: x.KALAN })),
+    yeni.recordset.map((x) => ({ depo: Number(x.DEPO), stokno: Number(x.STOKNO), kalan: x.KALAN, acilis: x.ACILIS, ocak1: x.OCAK1 })),
+  );
+}
+
+/** Dönem elle eski yılda bırakılmışken Vega yeni yıla geçtiyse eski yıla fiş yazılmaz: yeni yılın stoğunu değiştirmez, kaybolur. */
+function yazmaDenetimi(plan) {
+  if (!plan.kilitli) return;
+  throw Object.assign(new Error(`Program ${plan.aktif.yil} dönemine kilitli, Vega ${plan.sonraki.yil} dönemine geçmiş. Ayarlar › Vega › Dönem alanında "Otomatik" seçin; fiş ondan sonra yazılır`), { status: 409, bekle: true });
+}
+
+/**
+ * Eski yılda kesilmiş fiş geri alınırken: fişteki ürünün devri yapıldıysa açılış stoğu o fişi içerir, eski fişi silmek stoğu düzeltmez.
+ */
+async function eskiFisDenetimi(p, plan, F, FD, { ind, tip, belgeNo }) {
+  if (FD === F + dk(plan.aktif.ind) || !(plan.aktif.yil > donem.ESKI_YIL)) return;
+  const r = await p.request().input('ind', sql.Int, ind).input('tip', sql.Int, tip).input('yb', sql.DateTime, yilBasi(plan.aktif.yil)).query(`
+    SELECT TOP 1 1 AS V FROM [${FD}TBLDEPOENVANTER] E
+    JOIN [${F}${dk(plan.aktif.ind)}TBLDEPOENVANTER] Y ON Y.STOKNO = E.STOKNO AND Y.DEPO = E.DEPO AND ${ACILIS('Y.')}
+    WHERE E.BELGEIND=@ind AND E.BELGETIPI=@tip`);
+  if (r.recordset.length) throw Object.assign(new Error(`${belgeNo || 'Fiş'} eski yılın fişi ve stok ${plan.aktif.yil} yılına devredildi; geri alınırsa stok değişmez. Düzeltmeyi yeni bir sayımla yapın`), { status: 409 });
 }
 
 function hazirMi(v) {
@@ -129,10 +203,9 @@ function hazirMi(v) {
 async function baglam(v) {
   if (!hazirMi(v)) throw new Error('Vega bağlantısı ayarlanmadı (Ayarlar › Vega)');
   const p = await baglan(v);
-  const donem = await donemCoz(v);
+  const plan = await donemPlani(v);
   const F = fk(v.firma);
-  const FD = F + dk(donem);
-  return { p, donem, F, FD };
+  return { p, plan, yil: plan.aktif.yil, F, FD: F + dk(plan.aktif.ind) };
 }
 
 // Ortaş pasif kartı adına yazarak işaretler, yazım serbest: "(PASİF OLMUŞTUR)…", "… PASİF OLMUŞTUR", "(PASİF)(…)…",
@@ -241,7 +314,7 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
       sureler[ad] = Date.now() - t0;
     }
   };
-  const { p, donem, F, FD } = await olc('bağlantı', () => baglam(v));
+  const { p, plan, yil, F, FD } = await olc('bağlantı', () => baglam(v));
   const depoListe = await kullanilanDepolar(v);
   const depoIn = depoListe.map((d) => Number(d.ind)).filter(Number.isInteger).join(',') || '0';
   const kk = await kartKosulu(p, cfg, F);
@@ -282,16 +355,19 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
   // oldu" sorusunu IND aralığıyla sorar (envanter TARIH'inde saat yok). Kimlik sütunu sıralı artar.
   const filigran = Number((await olc('filigran', () => p.request().query(`SELECT ISNULL(MAX(IND),0) AS M FROM [${FD}TBLDEPOENVANTER]`))).recordset[0].M) || 0;
   const filigranAt = Date.now();
-  const stok = await olc('stok', () => p.request().input('f', sql.Int, filigran).query(`
+  const birlesik = plan.birlesik ? await olc('stok', () => birlesikStok(p, plan, F, depoListe.map((d) => d.ind), { ust: filigran })) : null;
+  const stok = birlesik ? { recordset: birlesik.satirlar.map((x) => ({ DEPO: x.depo, STOKNO: x.stokno, KALAN: x.kalan })) } : await olc('stok', () => p.request().input('f', sql.Int, filigran).query(`
     SELECT DEPO, STOKNO, SUM(ENVANTER) AS KALAN FROM [${FD}TBLDEPOENVANTER]
     WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67 AND IND <= @f GROUP BY DEPO, STOKNO HAVING ABS(SUM(ENVANTER)) > 0.00001`));
 
+  // Yılbaşından önceki belgeler eski dönemin tablolarındadır: rafa bekleyen mal yıl değişince kaybolmasın.
+  const donemOku = (bas) => donem.okunacak(plan, plan.liste, bas).map((d) => ({ ...d, FD: F + dk(d.ind) }));
   const gun = Math.max(1, Number(cfg.urun.gun) || 365);
   const hareketAnahtar = `${FD}|${depoIn}|${gun}`;
   if (tam || !hareketOnbellek || hareketOnbellek.anahtar !== hareketAnahtar || Date.now() - hareketOnbellek.at > HAREKET_OMUR_MS) {
-    const hareket = await olc('hareket', () => p.request().input('gun', sql.Int, gun).query(`
-      SELECT DISTINCT STOKNO FROM [${FD}TBLSTOKHAREKETLERI]
-      WHERE DEPO IN (${depoIn}) AND TARIH >= DATEADD(day, -@gun, CAST(GETDATE() AS date))`));
+    const hareket = await olc('hareket', () => p.request().input('gun', sql.Int, gun).query(donemOku(new Date(saat() - gun * 86400000)).map((d) => `
+      SELECT STOKNO FROM [${d.FD}TBLSTOKHAREKETLERI]
+      WHERE DEPO IN (${depoIn}) AND TARIH >= DATEADD(day, -@gun, CAST(GETDATE() AS date))`).join(' UNION ')));
     hareketOnbellek = { anahtar: hareketAnahtar, at: Date.now(), liste: hareket.recordset.map((h) => String(h.STOKNO)).sort() };
   }
 
@@ -308,59 +384,68 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
   // Belge numarası ve cari belgenin başlığından: Vega'da belge numarası/carisi değişince hareket satırlarındaki
   // EVRAKNO kopyası güncellenmiyor (Ortaş D0020: alış faturasında 1, stok girişte 2 belge farklı). Başlığı olmayan
   // türde (ya da başlık tablosu yoksa) hareketteki değerler kullanılır.
-  const basliklar = [];
-  for (const x of izahat) {
-    const t = BASLIK[x] ? FD + BASLIK[x] : null;
-    if (!t || !(await tabloVar(p, t))) continue;
-    const k = await kolonlar(p, t);
-    if (k.has('BELGENO')) basliklar.push({ x, t, a: `B${x}`, firma: k.has('FIRMANO'), iptal: k.has('IPTAL') });
-  }
-  const bNo = basliklar.map((b) => `NULLIF(LTRIM(RTRIM(${b.a}.BELGENO)),''), `).join('');
-  const bFirma = basliklar.filter((b) => b.firma).map((b) => `${b.a}.FIRMANO, `).join('');
-  // Belge depo bazlı: bir belgenin satırları hangi depoya girdiyse o depoda rafa kaldırılır.
-  const kabul = izahat.length
-    ? await olc('kabul', () => p.request().input('bas', sql.DateTime, new Date(`${config.kabulBaslangic(cfg)}T00:00:00`)).query(`
-      WITH G AS (
-        SELECT H.IZAHAT, H.BELGENO, H.DEPO, MAX(H.EVRAKNO) AS EVRAKNO, H.STOKNO, SUM(H.GIREN) AS GIREN,
-               MIN(H.TARIH) AS TARIH, MAX(H.FIRMANO) AS FIRMANO
-        FROM [${FD}TBLSTOKHAREKETLERI] H
-        WHERE H.IZAHAT IN (${izahat.map((x) => `'${x}'`).join(',')}) AND H.DEPO IN (${depoIn}) AND H.TARIH >= @bas
-          AND ISNULL(H.GIREN,0) > 0 AND ISNULL(H.IADE,0) = 0
-        GROUP BY H.IZAHAT, H.BELGENO, H.DEPO, H.STOKNO)
-      SELECT G.IZAHAT, G.BELGENO, G.DEPO, COALESCE(${bNo}G.EVRAKNO) AS EVRAKNO, G.STOKNO, G.GIREN, G.TARIH, ${cariAd} AS CARI
-      FROM G
-      ${basliklar.map((b) => `LEFT JOIN [${b.t}] ${b.a} ON G.IZAHAT = '${b.x}' AND ${b.a}.IND = G.BELGENO`).join('\n      ')}
-      LEFT JOIN [${F}TBLCARI] C ON C.IND = COALESCE(${bFirma}G.FIRMANO)
-      ${basliklar.some((b) => b.iptal) ? `WHERE ${basliklar.filter((b) => b.iptal).map((b) => `ISNULL(${b.a}.IPTAL,0) = 0`).join(' AND ')}` : ''}`))
-    : { recordset: [] };
-
-  // Depolar arası mal girişi stok hareketine değil depo hareket fişine (TBLDEPOHARBASLIK) ve depo envanterine yazılır.
-  // 37 = depolar arası transfer (DEPO → HAREKETDEPOSU, anında); 128 = gönderim (DEPO → yoldaki TRANSFER deposu);
-  // 129 = gönderimin kabulü (yoldaki depo → DEPO, HAREKETDEPOSU gönderen). Rafa kaldırılacak giriş: 37 ve 129'un artı satırları.
+  const kabul = { recordset: [] };
+  const kabulBas = new Date(`${config.kabulBaslangic(cfg)}T00:00:00`);
   const transferTip = (cfg.kabul.izahat || []).map(String).filter((x) => /^D\d+$/.test(x)).map((x) => Number(x.slice(1)));
-  const tDH = `${FD}TBLDEPOHARBASLIK`;
-  if (transferTip.length && (await tabloVar(p, tDH))) {
-    const tumDepo = new Map((await depolar(v, v.firma)).map((d) => [Number(d.ind), d.ad]));
-    const t = await olc('depoTransfer', () => p.request().input('bas', sql.DateTime, new Date(`${config.kabulBaslangic(cfg)}T00:00:00`)).query(`
-      SELECT E.BELGETIPI, E.BELGEIND, E.DEPO, E.STOKNO, SUM(E.ENVANTER) AS GIREN, MIN(B.TARIH) AS TARIH,
-             MAX(B.BELGENO) AS EVRAKNO, MAX(CASE WHEN B.BELGETIPI = 129 THEN B.HAREKETDEPOSU ELSE B.DEPO END) AS KAYNAK
-      FROM [${FD}TBLDEPOENVANTER] E
-      JOIN [${tDH}] B ON B.IND = E.BELGEIND AND B.BELGETIPI = E.BELGETIPI
-      WHERE E.BELGETIPI IN (${transferTip.join(',')}) AND E.ENVANTER > 0 AND E.DEPO IN (${depoIn}) AND B.TARIH >= @bas
-        AND ISNULL(B.IPTAL,0) = 0
-      GROUP BY E.BELGETIPI, E.BELGEIND, E.DEPO, E.STOKNO`));
-    for (const r of t.recordset) {
-      kabul.recordset.push({
-        IZAHAT: `D${r.BELGETIPI}`,
-        BELGENO: r.BELGEIND,
-        DEPO: r.DEPO,
-        EVRAKNO: r.EVRAKNO,
-        STOKNO: r.STOKNO,
-        GIREN: r.GIREN,
-        TARIH: r.TARIH,
-        CARI: `${tumDepo.get(Number(r.KAYNAK)) || r.KAYNAK} deposundan`,
-        KAYNAKDEPO: Number(r.KAYNAK),
-      });
+  for (const d of donemOku(kabulBas)) {
+    const FD = d.FD;
+    // Yeni yılın açılış (devir) fişi mal kabul değildir; "Stok giriş fişi" seçili olsa da alınmaz.
+    const acilisYok = d.yil > donem.ESKI_YIL ? "AND NOT (H.IZAHAT = '32' AND H.TARIH < @yb)" : '';
+    const basliklar = [];
+    for (const x of izahat) {
+      const t = BASLIK[x] ? FD + BASLIK[x] : null;
+      if (!t || !(await tabloVar(p, t))) continue;
+      const k = await kolonlar(p, t);
+      if (k.has('BELGENO')) basliklar.push({ x, t, a: `B${x}`, firma: k.has('FIRMANO'), iptal: k.has('IPTAL') });
+    }
+    const bNo = basliklar.map((b) => `NULLIF(LTRIM(RTRIM(${b.a}.BELGENO)),''), `).join('');
+    const bFirma = basliklar.filter((b) => b.firma).map((b) => `${b.a}.FIRMANO, `).join('');
+    // Belge depo bazlı: bir belgenin satırları hangi depoya girdiyse o depoda rafa kaldırılır.
+    const alis = izahat.length
+      ? await olc('kabul', () => p.request().input('bas', sql.DateTime, kabulBas).input('yb', sql.DateTime, yilBasi(d.yil || 2000)).query(`
+        WITH G AS (
+          SELECT H.IZAHAT, H.BELGENO, H.DEPO, MAX(H.EVRAKNO) AS EVRAKNO, H.STOKNO, SUM(H.GIREN) AS GIREN,
+                 MIN(H.TARIH) AS TARIH, MAX(H.FIRMANO) AS FIRMANO
+          FROM [${FD}TBLSTOKHAREKETLERI] H
+          WHERE H.IZAHAT IN (${izahat.map((x) => `'${x}'`).join(',')}) AND H.DEPO IN (${depoIn}) AND H.TARIH >= @bas
+            AND ISNULL(H.GIREN,0) > 0 AND ISNULL(H.IADE,0) = 0 ${acilisYok}
+          GROUP BY H.IZAHAT, H.BELGENO, H.DEPO, H.STOKNO)
+        SELECT G.IZAHAT, G.BELGENO, G.DEPO, COALESCE(${bNo}G.EVRAKNO) AS EVRAKNO, G.STOKNO, G.GIREN, G.TARIH, ${cariAd} AS CARI
+        FROM G
+        ${basliklar.map((b) => `LEFT JOIN [${b.t}] ${b.a} ON G.IZAHAT = '${b.x}' AND ${b.a}.IND = G.BELGENO`).join('\n      ')}
+        LEFT JOIN [${F}TBLCARI] C ON C.IND = COALESCE(${bFirma}G.FIRMANO)
+        ${basliklar.some((b) => b.iptal) ? `WHERE ${basliklar.filter((b) => b.iptal).map((b) => `ISNULL(${b.a}.IPTAL,0) = 0`).join(' AND ')}` : ''}`))
+      : { recordset: [] };
+    for (const r of alis.recordset) kabul.recordset.push({ ...r, BELGENO: donem.siraNo(d.yil, r.BELGENO), HAMNO: r.BELGENO });
+
+    // Depolar arası mal girişi stok hareketine değil depo hareket fişine (TBLDEPOHARBASLIK) ve depo envanterine yazılır.
+    // 37 = depolar arası transfer (DEPO → HAREKETDEPOSU, anında); 128 = gönderim (DEPO → yoldaki TRANSFER deposu);
+    // 129 = gönderimin kabulü (yoldaki depo → DEPO, HAREKETDEPOSU gönderen). Rafa kaldırılacak giriş: 37 ve 129'un artı satırları.
+    const tDH = `${FD}TBLDEPOHARBASLIK`;
+    if (transferTip.length && (await tabloVar(p, tDH))) {
+      const tumDepo = new Map((await depolar(v, v.firma)).map((d) => [Number(d.ind), d.ad]));
+      const t = await olc('depoTransfer', () => p.request().input('bas', sql.DateTime, kabulBas).query(`
+        SELECT E.BELGETIPI, E.BELGEIND, E.DEPO, E.STOKNO, SUM(E.ENVANTER) AS GIREN, MIN(B.TARIH) AS TARIH,
+               MAX(B.BELGENO) AS EVRAKNO, MAX(CASE WHEN B.BELGETIPI = 129 THEN B.HAREKETDEPOSU ELSE B.DEPO END) AS KAYNAK
+        FROM [${FD}TBLDEPOENVANTER] E
+        JOIN [${tDH}] B ON B.IND = E.BELGEIND AND B.BELGETIPI = E.BELGETIPI
+        WHERE E.BELGETIPI IN (${transferTip.join(',')}) AND E.ENVANTER > 0 AND E.DEPO IN (${depoIn}) AND B.TARIH >= @bas
+          AND ISNULL(B.IPTAL,0) = 0
+        GROUP BY E.BELGETIPI, E.BELGEIND, E.DEPO, E.STOKNO`));
+      for (const r of t.recordset) {
+        kabul.recordset.push({
+          IZAHAT: `D${r.BELGETIPI}`,
+          BELGENO: donem.siraNo(d.yil, r.BELGEIND),
+          HAMNO: r.BELGEIND,
+          DEPO: r.DEPO,
+          EVRAKNO: r.EVRAKNO,
+          STOKNO: r.STOKNO,
+          GIREN: r.GIREN,
+          TARIH: r.TARIH,
+          CARI: `${tumDepo.get(Number(r.KAYNAK)) || r.KAYNAK} deposundan`,
+          KAYNAKDEPO: Number(r.KAYNAK),
+        });
+      }
     }
   }
 
@@ -384,7 +469,7 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
         id,
         izahat: String(h.IZAHAT),
         tur: IZAHAT_AD[h.IZAHAT] || `Belge ${h.IZAHAT}`,
-        docNo: String(h.EVRAKNO || h.BELGENO).trim(),
+        docNo: String(h.EVRAKNO || h.HAMNO).trim(),
         supplier: String(h.CARI || '').trim(),
         date: tarihStr(h.TARIH),
         ts: h.TARIH instanceof Date ? h.TARIH.getTime() : 0,
@@ -422,11 +507,14 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
   return {
     surum: 2,
     at: Date.now(),
-    filigran,
+    // Yıllar arasında sıralı (donem.siraNo): canlı sayım yılbaşını da aşabilir.
+    filigran: donem.siraNo(yil, filigran),
     filigranAt,
     sureler,
+    devir: devirDurumu(plan, birlesik, depoAd),
     firma: v.firma,
-    donem,
+    donem: plan.aktif.ind,
+    yil,
     depolar: depoListe.map((d) => ({ ind: Number(d.ind), ad: d.ad })),
     products: urunler,
     rafAlan,
@@ -436,6 +524,22 @@ async function goruntu(cfg, onceki = null, { tam = false } = {}) {
     receipts: belgeListe,
     // Kartların parmak izi (bir sonraki okumada karşılaştırılır); alınamadıysa null.
     iz,
+  };
+}
+
+/** Yönetim ekranı için yıl devrinin durumu. `eski`: eski yıldan devredilecek ürün (depo + ürün), `acilis`: devri girilmiş olan. */
+function devirDurumu(plan, birlesik, depoAd) {
+  const depolar = birlesik ? [...birlesik.depolar].map(([d, x]) => ({ depo: d, ad: depoAd.get(d) || String(d), ...x })).sort((a, b) => b.eski - a.eski) : [];
+  return {
+    yil: plan.aktif.yil,
+    onceki: plan.onceki?.yil || null,
+    takvim: saat().getFullYear(),
+    birlesik: plan.birlesik,
+    kilitli: plan.kilitli,
+    sonraki: plan.sonraki?.yil || null,
+    eski: depolar.reduce((t, x) => t + x.eski, 0),
+    acilis: depolar.reduce((t, x) => t + x.acilis, 0),
+    depolar,
   };
 }
 
@@ -458,7 +562,8 @@ const BASLIK = { 20: 'TBLALFATBASLIK', 26: 'TBLALIRSBASLIK', 32: 'TBLSTKGIRBASLI
  * Girişler (artı) tek tek, çıkışlar depo ve tür başına toplanmış gelir; neden terminale gitmediğine depo.js karar verir.
  */
 async function stokTani(cfg, ara) {
-  const { p, F, FD } = await baglam(cfg.vega);
+  const { p, plan, F } = await baglam(cfg.vega);
+  const donemListe = [plan.aktif, ...(plan.onceki ? [plan.onceki] : [])].map((d) => ({ ...d, FD: F + dk(d.ind) }));
   const q = String(ara || '').trim();
   if (!q) throw new Error('Stok kodu, kart no ya da barkod yazın');
   const stokKol = await kolonlar(p, `${F}TBLSTOKLAR`);
@@ -480,38 +585,63 @@ async function stokTani(cfg, ara) {
     if ([3, 7, 9].includes(Number(k.STOKTIPI))) suzgec.push(`Stok tipi ${k.STOKTIPI} (hizmet/masraf kartı)`);
     const id = Number(k.IND);
     const req = () => p.request().input('id', sql.Int, id);
-    const stok = await req().query(`
-      SELECT DEPO, SUM(ENVANTER) AS KALAN FROM [${FD}TBLDEPOENVANTER]
-      WHERE STOKNO=@id AND ISNULL(BELGETIPI,0)<>67 GROUP BY DEPO`);
-    // Envanterin HAREKETIND'i hareket satırına güvenilir bağlanmıyor; hareket belge+kart+depo+tür ile eşlenir.
-    const giris = await req().query(`
-      SELECT TOP 300 E.DEPO, E.BELGETIPI, E.BELGEIND, SUM(E.ENVANTER) AS MIKTAR, MIN(E.TARIH) AS TARIH,
-             MAX(CAST(ISNULL(H.IADE,0) AS int)) AS IADE, MIN(H.TARIH) AS HTARIH, MAX(H.EVRAKNO) AS EVRAKNO
-      FROM [${FD}TBLDEPOENVANTER] E
-      OUTER APPLY (SELECT TOP 1 X.IADE, X.TARIH, X.EVRAKNO FROM [${FD}TBLSTOKHAREKETLERI] X
-                   WHERE X.BELGENO = E.BELGEIND AND X.STOKNO = E.STOKNO AND X.DEPO = E.DEPO
-                     AND X.IZAHAT = CAST(E.BELGETIPI AS nvarchar(10)) AND ISNULL(X.GIREN,0) > 0) H
-      WHERE E.STOKNO=@id AND ISNULL(E.BELGETIPI,0)<>67
-      GROUP BY E.DEPO, E.BELGETIPI, E.BELGEIND HAVING SUM(E.ENVANTER) > 0.00001
-      ORDER BY MIN(E.TARIH) DESC`);
-    const cikis = await req().query(`
-      SELECT DEPO, BELGETIPI, COUNT(DISTINCT BELGEIND) AS ADET, SUM(ENVANTER) AS MIKTAR FROM [${FD}TBLDEPOENVANTER]
-      WHERE STOKNO=@id AND ISNULL(BELGETIPI,0)<>67 AND ENVANTER < 0 GROUP BY DEPO, BELGETIPI ORDER BY DEPO, BELGETIPI`);
-    // Belge numarası ve iptal başlıktan.
-    const baslik = new Map();
-    const tipler = new Map();
-    for (const g of giris.recordset) {
-      if (!tipler.has(g.BELGETIPI)) tipler.set(g.BELGETIPI, new Set());
-      tipler.get(g.BELGETIPI).add(Number(g.BELGEIND));
-    }
-    for (const [tip, indler] of tipler) {
-      const ad = DEPO_BELGE.has(tip) ? `${FD}TBLDEPOHARBASLIK` : BASLIK[tip] ? FD + BASLIK[tip] : null;
-      if (!ad || !(await tabloVar(p, ad))) continue;
-      const bk = await kolonlar(p, ad);
-      const r = await p.request().query(`
-        SELECT IND, ${bk.has('BELGENO') ? 'BELGENO' : 'NULL AS BELGENO'}, ${bk.has('IPTAL') ? 'ISNULL(IPTAL,0)' : '0'} AS IPTAL
-        FROM [${ad}] WHERE IND IN (${[...indler].join(',')})${DEPO_BELGE.has(tip) ? ` AND BELGETIPI = ${Number(tip)}` : ''}`);
-      for (const b of r.recordset) baslik.set(`${tip}-${b.IND}`, b);
+    const stok = plan.birlesik
+      ? (await birlesikStok(p, plan, F, out.depolar.map((d) => d.ind), { stoknolar: [id] })).satirlar.map((x) => ({ DEPO: x.depo, KALAN: x.kalan }))
+      : (await req().query(`
+      SELECT DEPO, SUM(ENVANTER) AS KALAN FROM [${donemListe[0].FD}TBLDEPOENVANTER]
+      WHERE STOKNO=@id AND ISNULL(BELGETIPI,0)<>67 GROUP BY DEPO`)).recordset;
+    const girisler = [];
+    const cikislar = [];
+    for (const d of donemListe) {
+      const FD = d.FD;
+      // Envanterin HAREKETIND'i hareket satırına güvenilir bağlanmıyor; hareket belge+kart+depo+tür ile eşlenir.
+      const giris = await req().query(`
+        SELECT TOP 300 E.DEPO, E.BELGETIPI, E.BELGEIND, SUM(E.ENVANTER) AS MIKTAR, MIN(E.TARIH) AS TARIH,
+               MAX(CAST(ISNULL(H.IADE,0) AS int)) AS IADE, MIN(H.TARIH) AS HTARIH, MAX(H.EVRAKNO) AS EVRAKNO
+        FROM [${FD}TBLDEPOENVANTER] E
+        OUTER APPLY (SELECT TOP 1 X.IADE, X.TARIH, X.EVRAKNO FROM [${FD}TBLSTOKHAREKETLERI] X
+                     WHERE X.BELGENO = E.BELGEIND AND X.STOKNO = E.STOKNO AND X.DEPO = E.DEPO
+                       AND X.IZAHAT = CAST(E.BELGETIPI AS nvarchar(10)) AND ISNULL(X.GIREN,0) > 0) H
+        WHERE E.STOKNO=@id AND ISNULL(E.BELGETIPI,0)<>67
+        GROUP BY E.DEPO, E.BELGETIPI, E.BELGEIND HAVING SUM(E.ENVANTER) > 0.00001
+        ORDER BY MIN(E.TARIH) DESC`);
+      const cikis = await req().query(`
+        SELECT DEPO, BELGETIPI, COUNT(DISTINCT BELGEIND) AS ADET, SUM(ENVANTER) AS MIKTAR FROM [${FD}TBLDEPOENVANTER]
+        WHERE STOKNO=@id AND ISNULL(BELGETIPI,0)<>67 AND ENVANTER < 0 GROUP BY DEPO, BELGETIPI ORDER BY DEPO, BELGETIPI`);
+      // Belge numarası ve iptal başlıktan.
+      const baslik = new Map();
+      const tipler = new Map();
+      for (const g of giris.recordset) {
+        if (!tipler.has(g.BELGETIPI)) tipler.set(g.BELGETIPI, new Set());
+        tipler.get(g.BELGETIPI).add(Number(g.BELGEIND));
+      }
+      for (const [tip, indler] of tipler) {
+        const ad = DEPO_BELGE.has(tip) ? `${FD}TBLDEPOHARBASLIK` : BASLIK[tip] ? FD + BASLIK[tip] : null;
+        if (!ad || !(await tabloVar(p, ad))) continue;
+        const bk = await kolonlar(p, ad);
+        const r = await p.request().query(`
+          SELECT IND, ${bk.has('BELGENO') ? 'BELGENO' : 'NULL AS BELGENO'}, ${bk.has('IPTAL') ? 'ISNULL(IPTAL,0)' : '0'} AS IPTAL
+          FROM [${ad}] WHERE IND IN (${[...indler].join(',')})${DEPO_BELGE.has(tip) ? ` AND BELGETIPI = ${Number(tip)}` : ''}`);
+        for (const b of r.recordset) baslik.set(`${tip}-${b.IND}`, b);
+      }
+      for (const g of giris.recordset) {
+        const b = baslik.get(`${g.BELGETIPI}-${g.BELGEIND}`);
+        const tarih = g.HTARIH || g.TARIH;
+        girisler.push({
+          depo: Number(g.DEPO),
+          tip: Number(g.BELGETIPI),
+          tur: BELGE_TURU[g.BELGETIPI] || `Belge türü ${g.BELGETIPI}`,
+          belgeInd: donem.siraNo(d.yil, g.BELGEIND),
+          belgeNo: String((b && b.BELGENO) || g.EVRAKNO || g.BELGEIND).trim(),
+          tarih: tarihStr(tarih),
+          gun: tarih instanceof Date ? `${tarih.getFullYear()}-${String(tarih.getMonth() + 1).padStart(2, '0')}-${String(tarih.getDate()).padStart(2, '0')}` : '',
+          miktar: Number(g.MIKTAR),
+          iade: Boolean(g.IADE),
+          iptal: Boolean(b && b.IPTAL),
+          acilis: d.yil > donem.ESKI_YIL && [32, 33].includes(Number(g.BELGETIPI)) && tarih instanceof Date && tarih < yilBasi(d.yil),
+        });
+      }
+      for (const c of cikis.recordset) cikislar.push({ depo: Number(c.DEPO), tip: Number(c.BELGETIPI), tur: `${BELGE_TURU[c.BELGETIPI] || `Belge türü ${c.BELGETIPI}`}${donemListe.length > 1 ? ` (${d.yil})` : ''}`, adet: c.ADET, miktar: Number(c.MIKTAR) });
     }
     out.kartlar.push({
       id: String(id),
@@ -519,24 +649,9 @@ async function stokTani(cfg, ara) {
       ad: String(k.AD).trim(),
       suzgec,
       pasif: pasifMi(k),
-      stok: Object.fromEntries(stok.recordset.map((s) => [String(s.DEPO), Number(s.KALAN)])),
-      girisler: giris.recordset.map((g) => {
-        const b = baslik.get(`${g.BELGETIPI}-${g.BELGEIND}`);
-        const tarih = g.HTARIH || g.TARIH;
-        return {
-          depo: Number(g.DEPO),
-          tip: Number(g.BELGETIPI),
-          tur: BELGE_TURU[g.BELGETIPI] || `Belge türü ${g.BELGETIPI}`,
-          belgeInd: Number(g.BELGEIND),
-          belgeNo: String((b && b.BELGENO) || g.EVRAKNO || g.BELGEIND).trim(),
-          tarih: tarihStr(tarih),
-          gun: tarih instanceof Date ? `${tarih.getFullYear()}-${String(tarih.getMonth() + 1).padStart(2, '0')}-${String(tarih.getDate()).padStart(2, '0')}` : '',
-          miktar: Number(g.MIKTAR),
-          iade: Boolean(g.IADE),
-          iptal: Boolean(b && b.IPTAL),
-        };
-      }),
-      cikislar: cikis.recordset.map((c) => ({ depo: Number(c.DEPO), tip: Number(c.BELGETIPI), tur: BELGE_TURU[c.BELGETIPI] || `Belge türü ${c.BELGETIPI}`, adet: c.ADET, miktar: Number(c.MIKTAR) })),
+      stok: Object.fromEntries(stok.map((s) => [String(s.DEPO), Number(s.KALAN)])),
+      girisler,
+      cikislar,
     });
   }
   return out;
@@ -576,12 +691,17 @@ async function kartAlanYaz(cfg, alan, satirlar, parcaBitti = () => {}) {
 
 /** Verilen kartların bu andaki depo stoku (sayım fişi kesilmeden hemen önce okunur). `depo` tek depo ya da depo listesi (toplamı döner). */
 async function anlikStok(cfg, stoknolar, depo, req) {
-  const { p, FD } = await baglam(cfg.vega);
+  const { p, plan, F, FD } = await baglam(cfg.vega);
   const out = new Map(stoknolar.map((s) => [Number(s), 0]));
   const depoIn = [].concat(depo).map(Number).filter(Number.isInteger).join(',');
   for (let i = 0; i < stoknolar.length; i += 500) {
     const parca = stoknolar.slice(i, i + 500).map(Number).filter(Number.isInteger);
     if (!parca.length) continue;
+    if (plan.birlesik) {
+      const { satirlar } = await birlesikStok(p, plan, F, depo, { stoknolar: parca, req });
+      for (const x of satirlar) out.set(x.stokno, (out.get(x.stokno) || 0) + x.kalan);
+      continue;
+    }
     const r = await (req ? req() : p.request()).query(`
       SELECT STOKNO, SUM(ENVANTER) AS KALAN FROM [${FD}TBLDEPOENVANTER] WITH (UPDLOCK, HOLDLOCK)
       WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67 AND STOKNO IN (${parca.join(',')}) GROUP BY STOKNO`);
@@ -591,21 +711,26 @@ async function anlikStok(cfg, stoknolar, depo, req) {
 }
 
 /**
- * Canlı sayım: verilen kartların `altInd` < IND <= `ustInd` aralığındaki depo envanteri kayıtları (sayım sırasında ve sonrasında
- * Vega'da olan satış, giriş, fiş). `depo` tek depo ya da liste. Dönen: [{ stokno, ind, tip, miktar }].
+ * Canlı sayım: verilen kartların `altInd` < sıra <= `ustInd` aralığındaki depo envanteri kayıtları (sayım sırasında ve sonrasında
+ * Vega'da olan satış, giriş, fiş). Sınırlar filigrandır (donem.siraNo); aralık yılbaşını aşıyorsa iki dönem de okunur, devir açılış fişi
+ * mal hareketi olmadığından alınmaz. `depo` tek depo ya da liste. Dönen: [{ stokno, ind, tip, miktar }] (`ind` sıra numarası).
  */
 async function sayimHareketleri(cfg, { depo, stoknolar, altInd, ustInd }) {
-  const { p, FD } = await baglam(cfg.vega);
+  const { p, plan, F } = await baglam(cfg.vega);
   const depoIn = [].concat(depo).map(Number).filter(Number.isInteger).join(',');
   const out = [];
   if (!depoIn || !(ustInd > altInd)) return out;
+  const aralik = donem.araliklar(plan, plan.liste, altInd, ustInd);
   for (let i = 0; i < stoknolar.length; i += 500) {
     const parca = stoknolar.slice(i, i + 500).map(Number).filter(Number.isInteger);
     if (!parca.length) continue;
-    const r = await p.request().input('a', sql.Int, altInd).input('u', sql.Int, ustInd).query(`
-      SELECT STOKNO, IND, ISNULL(BELGETIPI,0) AS TIP, ENVANTER FROM [${FD}TBLDEPOENVANTER]
-      WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67 AND IND > @a AND IND <= @u AND STOKNO IN (${parca.join(',')})`);
-    for (const x of r.recordset) out.push({ stokno: String(x.STOKNO), ind: Number(x.IND), tip: Number(x.TIP), miktar: Number(x.ENVANTER) || 0 });
+    for (const a of aralik) {
+      const r = await p.request().input('a', sql.Int, a.alt).input('u', sql.Int, a.ust ?? 2147483647).input('yb', sql.DateTime, yilBasi(a.donem.yil || 2000)).query(`
+        SELECT STOKNO, IND, ISNULL(BELGETIPI,0) AS TIP, ENVANTER FROM [${F}${dk(a.donem.ind)}TBLDEPOENVANTER]
+        WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67 AND IND > @a AND IND <= @u AND STOKNO IN (${parca.join(',')})
+          ${a.donem.yil > donem.ESKI_YIL ? `AND NOT ${ACILIS()}` : ''}`);
+      for (const x of r.recordset) out.push({ stokno: String(x.STOKNO), ind: donem.siraNo(a.donem.yil, x.IND), tip: Number(x.TIP), miktar: Number(x.ENVANTER) || 0 });
+    }
   }
   return out;
 }
@@ -654,9 +779,10 @@ async function enCokGecen(p, tablo, kolon) {
 
 /** Sayım fişinin şube/kasa ve kullanıcı alanları: ayarda yoksa Vega'daki mevcut belgelerden. */
 async function fisVarsayilanlari(cfg) {
-  const { p, FD } = await baglam(cfg.vega);
+  const { p, plan, F } = await baglam(cfg.vega);
   const s = cfg.sayim || {};
-  const kaynak = [`${FD}TBLSAYIMGIRISBASLIK`, `${FD}TBLALFATBASLIK`, `${FD}TBLSATFATBASLIK`];
+  // Yılın ilk günlerinde yeni dönemde bakılacak belge yoktur: önceki döneme de bakılır.
+  const kaynak = [plan.aktif, plan.onceki].filter(Boolean).flatMap((d) => ['TBLSAYIMGIRISBASLIK', 'TBLALFATBASLIK', 'TBLSATFATBASLIK'].map((t) => F + dk(d.ind) + t));
   const bul = async (kolon) => {
     for (const t of kaynak) {
       const v = await enCokGecen(p, t, kolon).catch(() => null);
@@ -693,7 +819,8 @@ async function sonrakiNo(t, tablo, onek) {
  */
 async function sayimYaz(cfg, kalemler, { aciklama = 'Sayım', depo: depoNo, stokDepolari = null } = {}) {
   const v = cfg.vega;
-  const { p, F, FD } = await baglam(v);
+  const { p, plan, yil, F, FD } = await baglam(v);
+  yazmaDenetimi(plan);
   const depo = Number(depoNo ?? v.depo);
   if (!Number.isInteger(depo)) throw new Error('Sayımın deposu belli değil');
   const onek = String(cfg.sayim?.onek || 'T').trim().toUpperCase() || 'T';
@@ -742,8 +869,7 @@ async function sayimYaz(cfg, kalemler, { aciklama = 'Sayım', depo: depoNo, stok
     }
 
     const docs = [];
-    const bugun = new Date();
-    const tarih = new Date(bugun.getFullYear(), bugun.getMonth(), bugun.getDate());
+    const tarih = donem.fisTarihi(yil, saat());
     const termin = new Date(1899, 11, 30);
     let sira = 0;
 
@@ -826,7 +952,9 @@ async function sayimYaz(cfg, kalemler, { aciklama = 'Sayım', depo: depoNo, stok
 
 /** Yazılan sayım fişlerini Vega'dan geri alır (aynı firma/dönemde, başka değişiklik görmemişse). */
 async function sayimGeriAl(cfg, docs) {
-  const { p } = await baglam(cfg.vega);
+  const { p, plan, F } = await baglam(cfg.vega);
+  yazmaDenetimi(plan);
+  for (const d of docs) await eskiFisDenetimi(p, plan, F, d.firmaDonem, d);
   const t = new sql.Transaction(p);
   await t.begin();
   try {
@@ -882,10 +1010,10 @@ async function transferNo(t, tablo, tip, onek) {
 }
 
 /** Fişe yazılacak Vega kullanıcı numarası: ayarda varsa o; yoksa aynı türde bu depodan en çok kullanılan; yoksa genel varsayılan. */
-async function transferUserNo(t, tablo, tip, depo, cfg) {
+async function transferUserNo(t, tablolar, tip, depo, cfg) {
   const ayar = Number(cfg.transfer?.userno);
   if (Number.isInteger(ayar) && ayar > 0) return ayar;
-  for (const depoSart of ['AND DEPO=@depo', '']) {
+  for (const tablo of tablolar) for (const depoSart of ['AND DEPO=@depo', '']) {
     const r = await new sql.Request(t).input('tip', sql.SmallInt, tip).input('depo', sql.Int, depo)
       .query(`SELECT TOP 1 USERNO FROM [${tablo}] WHERE BELGETIPI=@tip AND USERNO IS NOT NULL ${depoSart} GROUP BY USERNO ORDER BY COUNT(*) DESC`);
     if (r.recordset.length) return Number(r.recordset[0].USERNO);
@@ -914,7 +1042,8 @@ async function transferYaz(cfg, { tip, depo, karsi, yolda, kalemler, aciklama = 
   if (!birlesik.size) throw new Error('Transferde satır yok');
 
   const v = cfg.vega;
-  const { p, F, FD } = await baglam(v);
+  const { p, plan, yil, F, FD } = await baglam(v);
+  yazmaDenetimi(plan);
   const tB = `${FD}TBLDEPOHARBASLIK`, tH = `${FD}TBLDEPOHARHAREKET`, tE = `${FD}TBLDEPOENVANTER`;
   for (const t of [tB, tH, tE]) if (!(await tabloVar(p, t))) throw new Error(`Vega'da ${t} tablosu yok`);
   const kol = { [tB]: await kolonlar(p, tB), [tH]: await kolonlar(p, tH), [tE]: await kolonlar(p, tE) };
@@ -956,7 +1085,8 @@ async function transferYaz(cfg, { tip, depo, karsi, yolda, kalemler, aciklama = 
   await t.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
   try {
     const belgeNo = await transferNo(t, tB, tip, onek);
-    const userno = await transferUserNo(t, tB, tip, depo, cfg);
+    const oncekiB = plan.onceki ? `${F}${dk(plan.onceki.ind)}TBLDEPOHARBASLIK` : null;
+    const userno = await transferUserNo(t, [tB, ...(oncekiB && (await tabloVar(p, oncekiB)) ? [oncekiB] : [])], tip, depo, cfg);
     // Gönderen depoda stok yetmiyorsa fiş yine yazılır (Vega'da eksi bakiye olabilir) ama bildirilir.
     let negatif = 0;
     if (tip === 128) {
@@ -964,8 +1094,7 @@ async function transferYaz(cfg, { tip, depo, karsi, yolda, kalemler, aciklama = 
       for (const [s, m] of birlesik) if ((simdi.get(s) || 0) + 1e-9 < m) negatif++;
     }
 
-    const bugun = new Date();
-    const tarih = new Date(bugun.getFullYear(), bugun.getMonth(), bugun.getDate());
+    const tarih = donem.fisTarihi(yil, saat());
     const anlik = new Date();
     anlik.setMilliseconds(0);
     const kalemTutar = (c, m) => Math.round(Number(c.MALIYET || 0) * m * 100) / 100;
@@ -1037,7 +1166,7 @@ async function transferYaz(cfg, { tip, depo, karsi, yolda, kalemler, aciklama = 
     if (hatalar.length) throw new Error(`Vega fişi doğrulanamadı (${hatalar.join('; ')}); hiçbir şey yazılmadı`);
 
     await t.commit();
-    return { ind: baslikInd, belgeNo, kalem: birlesik.size, tutar, userno, negatif, firmaDonem: FD };
+    return { ind: donem.siraNo(yil, baslikInd), belgeNo, kalem: birlesik.size, tutar, userno, negatif, firmaDonem: FD };
   } catch (e) {
     await t.rollback().catch(() => {});
     throw e;
@@ -1050,12 +1179,15 @@ async function transferYaz(cfg, { tip, depo, karsi, yolda, kalemler, aciklama = 
  * Vega'da değiştirmişse ya da silmişse hiçbir şey silinmez. `firmaDonem`: fişin yazıldığı tablo öneki (kayıtlı değilse güncel).
  * Dönen: { satir, envanter }.
  */
-async function transferGeriAl(cfg, { tip, ind, belgeNo, firmaDonem }) {
+async function transferGeriAl(cfg, { tip, ind: sira, belgeNo, firmaDonem }) {
+  const { ind } = donem.siraCoz(sira);
   if (![128, 129].includes(tip)) throw new Error('Geçersiz transfer belge türü');
   if (!Number.isInteger(ind)) throw new Error('Fişin Vega numarası yok');
-  const { p, FD } = await baglam(cfg.vega);
+  const { p, plan, F, FD } = await baglam(cfg.vega);
+  yazmaDenetimi(plan);
   const fd = String(firmaDonem || FD);
   if (!/^F\d+D\d+$/.test(fd)) throw new Error('Firma/dönem öneki geçersiz');
+  await eskiFisDenetimi(p, plan, F, fd, { ind, tip, belgeNo });
   const tB = `${fd}TBLDEPOHARBASLIK`, tH = `${fd}TBLDEPOHARHAREKET`, tE = `${fd}TBLDEPOENVANTER`;
   const t = new sql.Transaction(p);
   await t.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
@@ -1096,34 +1228,39 @@ async function transferOku(cfg, { bas, alanlar, kaynaklar }) {
   const kay = (kaynaklar || []).map(Number).filter(Number.isInteger);
   const kayB = kay.length ? `AND B.DEPO IN (${kay.join(',')})` : '';
   const kayH = kay.length ? `AND (CASE WHEN B.BELGETIPI = 128 THEN B.DEPO ELSE B.HAREKETDEPOSU END) IN (${kay.join(',')})` : '';
-  const { p, FD } = await baglam(cfg.vega);
-  const tB = `${FD}TBLDEPOHARBASLIK`, tH = `${FD}TBLDEPOHARHAREKET`;
-  if (!(await tabloVar(p, tB)) || !(await tabloVar(p, tH))) return { sevkler: [], havuz: [] };
-  const iptal = (await kolonlar(p, tB)).has('IPTAL') ? 'AND ISNULL(B.IPTAL,0)=0' : '';
-  const q = () => p.request().input('bas', sql.DateTime, bas);
-  const sev = await q().query(`
-    SELECT B.IND, B.BELGENO, B.TARIH, B.DEPO, B.HAREKETDEPOSU, H.STOKNO, SUM(H.MIKTAR) AS MIKTAR
-    FROM [${tB}] B JOIN [${tH}] H ON H.EVRAKNO = B.IND
-    WHERE B.BELGETIPI = 128 ${iptal} AND B.TARIH >= @bas AND B.HAREKETDEPOSU IN (${ids.join(',')}) ${kayB}
-    GROUP BY B.IND, B.BELGENO, B.TARIH, B.DEPO, B.HAREKETDEPOSU, H.STOKNO`);
-  const hav = await q().query(`
-    SELECT B.BELGETIPI, CASE WHEN B.BELGETIPI = 128 THEN B.DEPO ELSE B.HAREKETDEPOSU END AS KAYNAK,
-           CASE WHEN B.BELGETIPI = 128 THEN B.HAREKETDEPOSU ELSE B.DEPO END AS HEDEF, H.STOKNO, SUM(H.MIKTAR) AS Q
-    FROM [${tB}] B JOIN [${tH}] H ON H.EVRAKNO = B.IND
-    WHERE B.BELGETIPI IN (128, 129) ${iptal} AND B.TARIH >= @bas
-      AND (CASE WHEN B.BELGETIPI = 128 THEN B.HAREKETDEPOSU ELSE B.DEPO END) IN (${ids.join(',')}) ${kayH}
-    GROUP BY B.BELGETIPI, CASE WHEN B.BELGETIPI = 128 THEN B.DEPO ELSE B.HAREKETDEPOSU END,
-             CASE WHEN B.BELGETIPI = 128 THEN B.HAREKETDEPOSU ELSE B.DEPO END, H.STOKNO`);
+  const { p, plan, F } = await baglam(cfg.vega);
   const belgeler = new Map();
-  for (const r of sev.recordset) {
-    if (!belgeler.has(r.IND)) belgeler.set(r.IND, { ind: Number(r.IND), no: String(r.BELGENO || '').trim(), tarih: r.TARIH, kaynak: Number(r.DEPO), hedef: Number(r.HAREKETDEPOSU), kalemler: [] });
-    belgeler.get(r.IND).kalemler.push({ stokno: String(r.STOKNO), miktar: Number(r.MIKTAR) });
-  }
   const havuz = new Map();
-  for (const r of hav.recordset) {
-    const k = `${r.KAYNAK}|${r.HEDEF}|${r.STOKNO}`;
-    if (!havuz.has(k)) havuz.set(k, { kaynak: Number(r.KAYNAK), hedef: Number(r.HEDEF), stokno: String(r.STOKNO), gonderilen: 0, alinan: 0 });
-    havuz.get(k)[r.BELGETIPI === 128 ? 'gonderilen' : 'alinan'] += Number(r.Q);
+  // Aralıkta gönderilip ocakta teslim alınan mal: iki dönemin fişleri birlikte okunur.
+  for (const d of donem.okunacak(plan, plan.liste, bas)) {
+    const FD = F + dk(d.ind);
+    const tB = `${FD}TBLDEPOHARBASLIK`, tH = `${FD}TBLDEPOHARHAREKET`;
+    if (!(await tabloVar(p, tB)) || !(await tabloVar(p, tH))) continue;
+    const iptal = (await kolonlar(p, tB)).has('IPTAL') ? 'AND ISNULL(B.IPTAL,0)=0' : '';
+    const q = () => p.request().input('bas', sql.DateTime, bas);
+    const sev = await q().query(`
+      SELECT B.IND, B.BELGENO, B.TARIH, B.DEPO, B.HAREKETDEPOSU, H.STOKNO, SUM(H.MIKTAR) AS MIKTAR
+      FROM [${tB}] B JOIN [${tH}] H ON H.EVRAKNO = B.IND
+      WHERE B.BELGETIPI = 128 ${iptal} AND B.TARIH >= @bas AND B.HAREKETDEPOSU IN (${ids.join(',')}) ${kayB}
+      GROUP BY B.IND, B.BELGENO, B.TARIH, B.DEPO, B.HAREKETDEPOSU, H.STOKNO`);
+    const hav = await q().query(`
+      SELECT B.BELGETIPI, CASE WHEN B.BELGETIPI = 128 THEN B.DEPO ELSE B.HAREKETDEPOSU END AS KAYNAK,
+             CASE WHEN B.BELGETIPI = 128 THEN B.HAREKETDEPOSU ELSE B.DEPO END AS HEDEF, H.STOKNO, SUM(H.MIKTAR) AS Q
+      FROM [${tB}] B JOIN [${tH}] H ON H.EVRAKNO = B.IND
+      WHERE B.BELGETIPI IN (128, 129) ${iptal} AND B.TARIH >= @bas
+        AND (CASE WHEN B.BELGETIPI = 128 THEN B.HAREKETDEPOSU ELSE B.DEPO END) IN (${ids.join(',')}) ${kayH}
+      GROUP BY B.BELGETIPI, CASE WHEN B.BELGETIPI = 128 THEN B.DEPO ELSE B.HAREKETDEPOSU END,
+               CASE WHEN B.BELGETIPI = 128 THEN B.HAREKETDEPOSU ELSE B.DEPO END, H.STOKNO`);
+    for (const r of sev.recordset) {
+      const ind = donem.siraNo(d.yil, r.IND);
+      if (!belgeler.has(ind)) belgeler.set(ind, { ind, no: String(r.BELGENO || '').trim(), tarih: r.TARIH, kaynak: Number(r.DEPO), hedef: Number(r.HAREKETDEPOSU), kalemler: [] });
+      belgeler.get(ind).kalemler.push({ stokno: String(r.STOKNO), miktar: Number(r.MIKTAR) });
+    }
+    for (const r of hav.recordset) {
+      const k = `${r.KAYNAK}|${r.HEDEF}|${r.STOKNO}`;
+      if (!havuz.has(k)) havuz.set(k, { kaynak: Number(r.KAYNAK), hedef: Number(r.HEDEF), stokno: String(r.STOKNO), gonderilen: 0, alinan: 0 });
+      havuz.get(k)[r.BELGETIPI === 128 ? 'gonderilen' : 'alinan'] += Number(r.Q);
+    }
   }
   return { sevkler: [...belgeler.values()], havuz: [...havuz.values()] };
 }
@@ -1249,4 +1386,5 @@ async function siparisSatirlari(cfg, { indler = [], kismiDahil = true } = {}) {
   return siparisGrupla(FD, r.recordset);
 }
 
-module.exports = { siparisler, siparisSatirlari, siparisSorgusu, siparisGrupla, likeOnek, sayimHareketleri, transferYaz, transferGeriAl, transferOku, kullanilanDepolar, dene, firmalar, donemler, depolar, donemCoz, hazirMi, goruntu, stokTani, BELGE_TURU, anlikStok, sayimYaz, sayimGeriAl, fisVarsayilanlari, PASIF_AD, kartAlanUzunluk, kartAlanYaz, kapat, oleTarih, rafIzi };
+module.exports = { siparisler, siparisSatirlari, siparisSorgusu, siparisGrupla, likeOnek, sayimHareketleri, transferYaz, transferGeriAl, transferOku, kullanilanDepolar, dene, firmalar, donemler, depolar, donemPlani, hazirMi, goruntu, stokTani, BELGE_TURU, anlikStok, sayimYaz, sayimGeriAl, fisVarsayilanlari, PASIF_AD, kartAlanUzunluk, kartAlanYaz, kapat, oleTarih, rafIzi,
+  _saat: (f) => { saat = f || (() => new Date()); donemBellek = null; } };

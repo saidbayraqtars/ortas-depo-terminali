@@ -589,6 +589,13 @@ async function yaz() {
         yenile().catch(() => {});
         depo().degisti();
       } catch (e) {
+        // Dönem ayarı eski yıla kilitli (vega.js yazmaDenetimi): deneme hakkı harcanmaz, ayar düzelince kendiliğinden yazılır.
+        if (e.bekle) {
+          if (t.hata !== e.message) log.uyari(`Transfer bekletiliyor: ${e.message}`);
+          db.run('UPDATE transfer SET hata=? WHERE id=?', String(e.message).slice(0, 500), t.id);
+          yaziciTetikle(60000);
+          return;
+        }
         const deneme = t.deneme + 1;
         const kalici = deneme >= DENEME_SINIRI;
         db.run('UPDATE transfer SET deneme=?, hata=?, durum=? WHERE id=?', deneme, String(e.message).slice(0, 500), kalici ? 'HATA' : 'BEKLIYOR', t.id);

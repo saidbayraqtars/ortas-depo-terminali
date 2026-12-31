@@ -362,7 +362,7 @@ test('yeniden say: ürünler iki sayımdan tek yeni sayıma gider; sayılana kad
   say(b, 'batuhan', 'KAT-2', [[p1, 49], [p2, 4]]);
   await oku();
   const r = birlestir.yenidenSay({ sayimlar: [a, b, ilgisiz], urunler: [p1, p2] });
-  assert.deepStrictEqual([r.urun, r.raf, r.atlanan], [2, 2, []]);
+  assert.deepStrictEqual([r.urun, r.raf, r.rafsiz], [2, 2, null]);
   const y = db.get('SELECT * FROM count_session WHERE id=?', r.id);
   assert.deepStrictEqual([y.title, y.status, y.kind, y.depo, y.blind], ['Birleşik yeniden sayım', 'OPEN', 'RAF', 1, 1]);
   assert.deepStrictEqual(y.scope.split(',').map(kisa).sort(), ['KAT-2', 'KAT-3'], 'ürünün iki sayımda sayıldığı raflar');
