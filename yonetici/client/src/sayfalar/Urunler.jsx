@@ -6,6 +6,7 @@ import { PersonelSecici } from '../personel.jsx';
 const FILTRE = [
   ['hepsi', 'Stoklu / rafta'],
   ['sayilmamis', 'Sayılmamış ürünler'],
+  ['sayilmamis-rafsiz', 'Sayılmamış, rafta yok'],
   ['sayilmis', 'Sayılmış ürünler'],
   ['rafta', 'Rafta'],
   ['yerlesmemis', 'Yerleşmemiş'],
@@ -50,10 +51,10 @@ export default function Urunler({ secili = '' }) {
   const [tani, setTani] = useState(false);
   const gorunen = veri?.liste || [];
   const aktifId = secili || (gorunen[0] ? String(gorunen[0].id) : '');
-  // İş emri: işaretli ürün varsa onların, yoksa listedekilerin sayılmamışları (bir emre en çok 300). Sayım tek depoya açılır.
+  // İş emri: işaretli ürün varsa onların, yoksa listedekilerin sayılmamışları (liste ilk 300'ü getirir). Sayım tek depoya açılır.
   const emirDepo = depo || (!cok && depolar[0] ? String(depolar[0].ind) : '');
   const isaretliGorunen = gorunen.filter((u) => isaretli.has(u.id));
-  const hedef = (isaretliGorunen.length ? isaretliGorunen : gorunen).filter((u) => u.sayim?.durum !== 'sayildi' && !u.isEmri).slice(0, 300);
+  const hedef = (isaretliGorunen.length ? isaretliGorunen : gorunen).filter((u) => u.sayim?.durum !== 'sayildi' && !u.isEmri);
   return (
     <>
       <SayfaBaslik baslik="Ürünler" alt={`Ad, kod ya da barkod${depo ? ` · ${ad(depo)} deposu` : ''}`}>
@@ -141,7 +142,7 @@ export default function Urunler({ secili = '' }) {
           urunler={emir.urunler}
           depo={emir.depo}
           depoAd={ad(emir.depo)}
-          toplam={isaretliGorunen.length ? 0 : veri?.sayac?.sayilmamis || 0}
+          toplam={isaretliGorunen.length || !filtre.startsWith('sayilmamis') ? 0 : veri?.toplam || 0}
           kapat={() => setEmir(null)}
           tamam={() => { setEmir(null); setIsaretli(new Set()); yukle(); }}
         />
@@ -175,7 +176,7 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, toplam, kapat, tamam }) {
     <Modal baslik={`Sayım iş emri · ${depoAd}`} kapat={kapat} alt={<><Btn onClick={kapat}>Vazgeç</Btn><Btn kind="primary" busy={mesgul} disabled={!girecek} onClick={ver}>Terminale ver ({girecek})</Btn></>}>
       <div className="notice info">
         <Icon name="info" />
-        <p><b>{urunler.length} sayılmamış ürün</b> yalnız <b>{depoAd}</b> deposuna verilir.{urunler.length === 300 && toplam > 300 ? ` Sayılmamış ${miktar(toplam)} ürün var; bir iş emrine en çok 300 ürün girer.` : ''}</p>
+        <p><b>{urunler.length} sayılmamış ürün</b> yalnız <b>{depoAd}</b> deposuna verilir.{toplam > urunler.length ? ` Bu, listede görünen ilk ${urunler.length} üründür; toplam ${miktar(toplam)}. Kalanı sonraki iş emrine girer.` : ''}</p>
       </div>
       <div style={{ maxHeight: 160, overflowY: 'auto' }}>
         {urunler.map((u) => <div key={u.id} style={{ padding: '3px 0' }}><span className="mono small">{u.code}</span> {u.name}{u.rafSayisi ? '' : <span className="muted small"> · rafı yok</span>}</div>)}

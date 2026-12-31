@@ -767,15 +767,29 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
     }
 }
 
-/** Ürün bazlı sayımda bir ürünün bu cihazdaki durumu; [missing]: stoklu görünüp henüz sayılmamış rafları (rafsız sayımda boş). */
-private class WorkItem(val product: Product, val counted: Boolean, val missing: List<String>)
+/** Ürün bazlı sayımda bir ürünün bu cihazdaki durumu; [missing]: [shelves] içinde henüz sayılmamış olanlar (rafsız sayımda ikisi de boş). */
+private class WorkItem(val product: Product, val counted: Boolean, val missing: List<String>, val shelves: List<String>) {
+    /** Listedeki yeri: sıradaki sayılacak rafı, kalmadıysa ilk rafı. */
+    val sortShelf: String? get() = missing.firstOrNull() ?: shelves.firstOrNull()
+}
 
-private fun workItems(vm: AppVm, session: CountSession, doneIds: Set<String>, countedShelves: Set<String>): List<WorkItem> =
-    session.products.mapNotNull { vm.repo.db.productById(it, session.depot) }.sortedBy { it.name }.map { p ->
-        val stocked = if (session.shelfless) emptyList() else vm.repo.db.locationsOf(p.id, session.depot).map { it.shelf }
+/**
+ * Sayılacak ürünler raf adresi sırasıyla (İsmail, 2026-12-31: "raf adresi sırası yapsa hızlı hızlı okuturlar"); rafı bilinmeyen sonda, ada
+ * göre. Ürün başına sorgu atar, uzun listede saniye sürer: arka planda çağrılır.
+ */
+private fun workItems(vm: AppVm, session: CountSession, doneIds: Set<String>, countedShelves: Set<String>): List<WorkItem> {
+    val db = vm.repo.db
+    val given = if (session.shelfless) emptyMap() else session.productShelves()
+    // Raf → sıra: her karşılaştırmada raf kodu yeniden parçalanmasın.
+    val items = session.products.mapNotNull { db.productById(it, session.depot) }.map { p ->
+        val shelves = if (session.shelfless) emptyList()
+        else (db.locationsOf(p.id, session.depot).map { it.shelf } + given[p.id].orEmpty().filter { db.shelfAllowed(it) }).distinct().sortedWith(Kapsam.order)
         // Ürünün rafı okutulmadan gönderildiyse o raf 0 sayılır; yani ürün sayılmıştır.
-        WorkItem(p, p.id in doneIds || stocked.any { it in countedShelves }, stocked.filter { it !in countedShelves })
+        WorkItem(p, p.id in doneIds || shelves.any { it in countedShelves }, shelves.filter { it !in countedShelves }, shelves)
     }
+    val rank = items.mapNotNull { it.sortShelf }.distinct().sortedWith(Kapsam.order).withIndex().associate { it.value to it.index }
+    return items.sortedWith(compareBy({ rank[it.sortShelf] ?: Int.MAX_VALUE }, { it.product.name }))
+}
 
 /** Kalan raf uyarısının metni: "KOD → raf, raf" satırları. */
 private fun missingText(items: List<WorkItem>): String =
@@ -788,7 +802,14 @@ private fun missingText(items: List<WorkItem>): String =
 @Composable
 private fun WorkProducts(vm: AppVm, session: CountSession, doneIds: Set<String>, countedShelves: Set<String>) {
     if (session.products.isEmpty()) return
-    val items = remember(session.id, session.products, doneIds, countedShelves) { workItems(vm, session, doneIds, countedShelves) }
+    // Arka planda: yüzlerce üründe ürün başına sorgu ekranı dondurur. Yeni hesap bitene dek önceki liste durur.
+    val loaded by produceState<List<WorkItem>?>(null, session.id, session.products, session.productShelvesJson, doneIds, countedShelves) {
+        value = withContext(Dispatchers.IO) { workItems(vm, session, doneIds, countedShelves) }
+    }
+    val items = loaded ?: run {
+        Hint("Sayılacak ${session.products.size} ürün hazırlanıyor…")
+        return
+    }
     val none = items.filter { !it.counted }
     val partial = items.filter { it.counted && it.missing.isNotEmpty() }
     val done = items.filter { it.counted && it.missing.isEmpty() }
@@ -806,12 +827,13 @@ private fun WorkSection(title: String, items: List<WorkItem>, color: Color, modi
     if (items.isEmpty()) return
     Text("$title (${items.size})", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = color, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
     Column(modifier) {
-        LimitedList(items, { it.product.id }, limit = Int.MAX_VALUE) { w ->
+        LimitedList(items, { it.product.id }, limit = LIST_FIRST) { w ->
             Divider()
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                // Raf üstte: liste raf sırasıyladır, sayan kişi önce nereye gideceğini görür.
+                if (w.missing.isNotEmpty()) MonoText(w.missing.joinToString(", "), size = 15, weight = FontWeight.Bold, color = color)
                 Text(w.product.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 MonoText(w.product.code, size = 12, weight = FontWeight.Medium, color = C.Muted)
-                if (w.missing.isNotEmpty()) Text("Sayılacak raf: ${w.missing.joinToString(", ")}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = color)
             }
         }
     }

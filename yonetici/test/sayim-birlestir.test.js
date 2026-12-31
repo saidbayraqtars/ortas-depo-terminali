@@ -546,3 +546,57 @@ test('sayımdan sonraki satış farka karışmaz ve açıklamada yazar', async (
   const u = await urun([a, b], '145');
   assert.deepStrictEqual([u.vegaStock, u.eksik, u.fark, u.aciklama], [8, 0, 0, ['Sayımdan sonraki −2 hareket farka katılmadı']]);
 });
+
+// İsmail 2026-12-31: "ikinci sayımı yapıyoruz, stoğu düzelt toplu yok diğerindeki gibi".
+test('tek sayımda toplu düzeltme: tek işlem, onayda ikinci kez yazılmaz, birlikte geri alınır', async () => {
+  const [p1, p2, p3] = ['147', '148', '149'];
+  stok[1][p1] = 5; stok[1][p2] = 1; stok[1][p3] = 3;
+  rafta(p1, 'TOP-1', 5); rafta(p2, 'TOP-1', 1); rafta(p3, 'TOP-1', 3);
+  const s = oturum();
+  say(s, 'guner', 'TOP-1', [[p1, 2], [p2, 4], [p3, 3]]); await oku();
+  const fark = () => Object.fromEntries(depo.sayimOzet(s).urunler.map((u) => [u.productId, u.fark]));
+  assert.deepStrictEqual(fark(), { [p1]: -3, [p2]: 3, [p3]: 0 });
+  yazimlar = [];
+  // Ekrandaki fark eskidiyse ya da listede farksız ürün varsa hiçbir şey yazılmaz.
+  await assert.rejects(birlestir.topluDuzelt(s, { urunler: [{ id: p1, fark: -3 }, { id: p2, fark: 2 }] }), /farkı değişti/);
+  await assert.rejects(birlestir.topluDuzelt(s, { urunler: [{ id: p1, fark: -3 }, { id: p3, fark: 0 }] }), /fark yok/);
+  await assert.rejects(birlestir.topluDuzelt(s, { urunler: [] }), /seçilmedi/);
+  await assert.rejects(birlestir.topluDuzelt('YOK', { urunler: [{ id: p1, fark: -3 }] }), (e) => e.status === 404);
+  assert.strictEqual(yazimlar.length, 0);
+
+  const r = await birlestir.topluDuzelt(s, { urunler: [{ id: p1, fark: -3 }, { id: p2, fark: 3 }] });
+  assert.deepStrictEqual([r.urun, r.docs.length, yazimlar.length], [2, 2, 1]);
+  assert.deepStrictEqual([stok[1][p1], stok[1][p2]], [2, 4]);
+  await assert.rejects(birlestir.topluDuzelt(s, { urunler: [{ id: p1, fark: -3 }] }), /zaten düzeltildi/);
+  await assert.rejects(depo.sayimUrunDuzelt(s, p1), /zaten düzeltildi/);
+  await oku();
+  await depo.sayimOnayla(s, { vegaYaz: true });
+  assert.deepStrictEqual([stok[1][p1], stok[1][p2]], [2, 4]);
+  await assert.rejects(birlestir.topluDuzelt(s, { urunler: [{ id: p1, fark: -3 }] }), /onaylanmış/);
+  assert.strictEqual(sonuc.hesapla().eksilen.find((k) => k.productId === p1).fark, -3);
+
+  await depo.sayimGeriAl(s);
+  const b = birlestir.gecmis().find((x) => x.id === r.id);
+  assert.deepStrictEqual([b.sayimlar.map((x) => x.id), b.artan, b.eksilen], [[s], 3, 3]);
+  await birlestir.geriAl(r.id);
+  assert.deepStrictEqual([stok[1][p1], stok[1][p2]], [5, 1]);
+  await oku();
+  assert.deepStrictEqual(fark(), { [p1]: -3, [p2]: 3, [p3]: 0 });
+});
+
+test('yeniden sayım tek başına toplu düzeltilince asıl sayımın farkı da kapanır; ikinci kez yazılmaz', async () => {
+  const p = '150';
+  stok[1][p] = 6;
+  rafta(p, 'TOP-2', 6);
+  const a = oturum();
+  say(a, 'ibrahim', 'TOP-2', [[p, 4]]); await oku();
+  const y = depo.yenidenSayimAc(a, { urunler: [p] }).id;
+  say(y, 'ibrahim', 'TOP-2', [[p, 5]]); await oku();
+  await birlestir.topluDuzelt(y, { urunler: [{ id: p, fark: -1 }] });
+  assert.strictEqual(stok[1][p], 5);
+  await oku();
+  assert.strictEqual(depo.sayimOzet(a).urunler[0].fark, 0);
+  await depo.sayimOnayla(a, { vegaYaz: true });
+  await depo.sayimOnayla(y, { vegaYaz: true });
+  assert.strictEqual(stok[1][p], 5);
+});

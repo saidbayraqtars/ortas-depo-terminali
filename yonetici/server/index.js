@@ -1086,6 +1086,11 @@ function yoneticiApi() {
     return depo.sayimUrunKabul(req.params.id, req.params.pid, { dahilSayilmayan: Boolean(b.dahil), kaldir: Boolean(b.kaldir), not: b.not });
   }));
   r.post('/sayim/:id/urun/:pid/duzelt', sar(async (req) => depo.sayimUrunDuzelt(req.params.id, req.params.pid, { dahilSayilmayan: Boolean((req.body || {}).dahil) })));
+  // Toplu "Stoğu düzelt": seçilen ürünler tek fişle; Birleştir › Yapılan düzeltmeler'den birlikte geri alınır.
+  r.post('/sayim/:id/toplu-duzelt', sar(async (req) => {
+    const b = req.body || {};
+    return sayimBirlestir.topluDuzelt(req.params.id, { urunler: b.urunler, dahil: Boolean(b.dahil) });
+  }));
   r.post('/sayim/:id/urun/:pid/duzeltme-geri-al', sar(async (req) => depo.sayimUrunDuzeltmeGeriAl(req.params.id, req.params.pid)));
 
   // Birleştir (İsmail, 2026-12-25): parça parça yapılan sayımlar seçilir, ürün başına tek fark; stok oradan tek fişle düzeltilir.

@@ -1455,6 +1455,23 @@ function sayimUrunleri(sid) {
   return l.length ? new Set(l.map((r) => String(r.product_id))) : null;
 }
 
+/**
+ * Ürün bazlı sayıma en çok bu kadar ürün girer. 300'dü; Ortaş birleşik listeden 500'den fazlasını yeniden saydırıyor (İsmail, 2026-12-31).
+ * Kalan sınır yalnız yanlışlıkla bütün kataloğun verilmesine karşıdır.
+ */
+const SAYIM_URUN_SINIR = 5000;
+
+/** Sayımın ürünlerini ve biliniyorsa ürünün sayılacağı rafları (Map: ürün → [raf]) yazar. */
+function sayimUrunYaz(sid, pidler, urunRafi = new Map()) {
+  for (const pid of pidler) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id, shelves) VALUES(?,?,?)', sid, pid, (urunRafi.get(pid) || []).join(','));
+}
+
+/** Ürün bazlı sayımda ürünün sayılacağı raflar: { ürün: 'A-01,A-02' }; hiçbiri bilinmiyorsa null. */
+function sayimUrunRaflari(sid) {
+  const l = db.all("SELECT product_id, shelves FROM count_product WHERE session_id=? AND shelves<>''", sid);
+  return l.length ? Object.fromEntries(l.map((r) => [String(r.product_id), r.shelves])) : null;
+}
+
 /** Rafsız sayımda bir terminalin gönderimi count_line'da bu anahtarla (raf sütununda) durur. */
 const RAFSIZ_ONEK = '#';
 const rafsizAnahtar = (device) => RAFSIZ_ONEK + String(device || '?');
@@ -2404,7 +2421,9 @@ function masterBas(bekleyenler, gonderilen) {
     .map((c) => {
       // products: ürün bazlı sayım (raflı: 3.0.0+ terminal, rafsız: 3.1.0+); eski terminal alanı yok sayar, asıl denetim gönderimde sunucuda.
       const u = sayimUrunleri(c.id);
-      return { id: c.id, no: c.no, title: c.title, blind: Boolean(c.blind), depot: c.depo, scope: c.scope ? c.scope.split(',') : [], ...(c.kind === 'RAFSIZ' ? { shelfless: true } : {}), ...(u ? { products: [...u] } : {}) };
+      // productShelves (3.7.0+ terminal): ürünler raf adresi sırasıyla dizilir.
+      const ur = u && c.kind !== 'RAFSIZ' ? sayimUrunRaflari(c.id) : null;
+      return { id: c.id, no: c.no, title: c.title, blind: Boolean(c.blind), depot: c.depo, scope: c.scope ? c.scope.split(',') : [], ...(c.kind === 'RAFSIZ' ? { shelfless: true } : {}), ...(u ? { products: [...u] } : {}), ...(ur ? { productShelves: ur } : {}) };
     });
   // Personele verilen sayım ayrı alanda gider: 3.3.0 öncesi terminal bu alanı tanımaz, sayımı kimseye göstermez. `users`: henüz
   // bitirmemiş kullanıcılar.
@@ -2978,17 +2997,19 @@ function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind, personel 
   const hata = (m) => Object.assign(new Error(m), { status: 400 });
   const ids = [...new Set((Array.isArray(urunler) ? urunler : []).map((x) => String(x ?? '').trim()).filter(Boolean))];
   if (!ids.length) throw hata('Sayılacak ürün seçilmedi');
-  if (ids.length > 300) throw hata('Bir iş emrine en çok 300 ürün girer');
+  if (ids.length > SAYIM_URUN_SINIR) throw hata(`Bir iş emrine en çok ${SAYIM_URUN_SINIR} ürün girer`);
   const kisiler = sayimPersonelDogrula(depoNo, personel);
   if (ids.some((pid) => !urun(pid))) throw hata("Vega'da bulunamayan ürün var; listeyi yenileyin");
   const atlanan = [];
   const sayilacak = [];
   const raflar = new Set();
+  const urunRafi = new Map();
   for (const pid of ids) {
     if (!rafsiz) {
       const r = db.all('SELECT shelf FROM location WHERE depo=? AND product_id=? AND qty>0', depoNo, pid).map((x) => x.shelf).filter((x) => !ozelRafMi(x));
       if (!r.length) { atlanan.push(urun(pid).code); continue; }
       r.forEach((x) => raflar.add(x));
+      urunRafi.set(pid, r);
     }
     sayilacak.push(pid);
   }
@@ -3011,7 +3032,7 @@ function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind, personel 
       depoNo,
       onekler.join(','),
     );
-    for (const pid of sayilacak) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
+    sayimUrunYaz(id, sayilacak, urunRafi);
     sayimPersonelYaz(id, kisiler);
   });
   degisti();
@@ -3055,6 +3076,8 @@ function urunListesi({ q = '', filtre = 'hepsi', limit = 300, depo = null, aktif
     const kumede = Boolean(ara || vs || r || b || s);
     if (kumede) sayac[sayildi ? 'sayilmis' : 'sayilmamis']++;
     if ((filtre === 'sayilmis' && !(kumede && sayildi)) || (filtre === 'sayilmamis' && !(kumede && !sayildi))) continue;
+    // Sahada aranacak mal: Vega'da var, hiçbir rafta yok, hiç sayılmamış (İsmail, 2026-12-31).
+    if (filtre === 'sayilmamis-rafsiz' && !(!s && vs > EPS && !(rq > EPS))) continue;
     if (filtre === 'rafta' && !r) continue;
     if (filtre === 'yerlesmemis' && !(fark > EPS)) continue;
     if (filtre === 'fazla' && !(fark < -EPS)) continue;
@@ -3551,7 +3574,7 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note, personel } = {}
   const k = kaynaklar[0];
   const ids = [...new Set((Array.isArray(urunler) ? urunler : []).map((x) => String(x ?? '').trim()).filter(Boolean))];
   if (!ids.length) throw hata('Yeniden sayılacak ürün seçilmedi');
-  if (ids.length > 300) throw hata('Bir seferde en çok 300 ürün yeniden sayılabilir');
+  if (ids.length > SAYIM_URUN_SINIR) throw hata(`Bir seferde en çok ${SAYIM_URUN_SINIR} ürün yeniden sayılabilir`);
   const kisiler = sayimPersonelDogrula(k.depo, personel);
   const bilinmeyen = goruntu ? ids.filter((pid) => !urun(pid)) : [];
   if (bilinmeyen.length) throw hata(`Vega'da bulunamayan ürün: ${bilinmeyen.slice(0, 5).join(', ')}`);
@@ -3559,14 +3582,20 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note, personel } = {}
   const atlanan = [];
   const sayilacak = [];
   const raflar = new Set();
+  const urunRafi = new Map();
   const kaynakRaf = rafsiz ? new Map() : sayildigiRaflar(kaynaklar.map((x) => x.id));
+  const kaynakListe = new Map();
+  for (const x of rafsiz ? [] : kaynaklar) for (const [pid, l] of Object.entries(sayimUrunRaflari(x.id) || {})) kaynakListe.set(pid, [...(kaynakListe.get(pid) || []), ...l.split(',')]);
   for (const pid of ids) {
     if (rafsiz) { sayilacak.push(pid); continue; }
     const r = new Set(kaynakRaf.get(pid));
+    // Kaynak da ürün bazlı sayımsa ve ürün orada hiç okutulmadıysa satırı yoktur; sayılacağı raflar kaynağın ürün listesinde durur.
+    for (const x of kaynakListe.get(pid) || []) r.add(x);
     for (const x of db.all('SELECT shelf FROM location WHERE depo=? AND product_id=? AND qty>0', k.depo, pid)) r.add(x.shelf);
     const uygun = [...r].filter((x) => x && !x.startsWith(RAFSIZ_ONEK) && !ozelRafMi(x));
     if (!uygun.length) { atlanan.push(urun(pid)?.code || pid); continue; }
     uygun.forEach((x) => raflar.add(x));
+    urunRafi.set(pid, uygun);
     sayilacak.push(pid);
   }
   if (!sayilacak.length) throw hata('Seçilen ürünlerin bu depoda sayılacak rafı yok');
@@ -3590,7 +3619,7 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note, personel } = {}
       onekler.join(','),
       k.id,
     );
-    for (const pid of sayilacak) db.run('INSERT OR IGNORE INTO count_product(session_id, product_id) VALUES(?,?)', id, pid);
+    sayimUrunYaz(id, sayilacak, urunRafi);
     if (kaynaklar.length > 1) for (const ks of kaynaklar) db.run('INSERT OR IGNORE INTO count_kaynak(session_id, kaynak) VALUES(?,?)', id, ks.id);
     sayimPersonelYaz(id, kisiler);
   });

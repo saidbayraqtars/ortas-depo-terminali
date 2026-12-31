@@ -102,7 +102,7 @@ test('geçersiz istekler reddedilir: ürün yok, Vega\'da olmayan ürün, çok �
   assert.throws(() => depo.yenidenSayimAc('K1', { urunler: [] }), /ürün seçilmedi/);
   assert.throws(() => depo.yenidenSayimAc('K1', {}), /ürün seçilmedi/);
   assert.throws(() => depo.yenidenSayimAc('K1', { urunler: ['999'] }), /Vega'da bulunamayan ürün: 999/);
-  assert.throws(() => depo.yenidenSayimAc('K1', { urunler: Array.from({ length: 301 }, (_, i) => String(1000 + i)) }), /en çok 300/);
+  assert.throws(() => depo.yenidenSayimAc('K1', { urunler: Array.from({ length: 5001 }, (_, i) => String(1000 + i)) }), /en çok 5000/);
   assert.throws(() => depo.yenidenSayimAc('YOK', { urunler: ['101'] }), (e) => e.status === 404);
   oturum('K2', 'RAF', 'CANCELLED');
   assert.throws(() => depo.yenidenSayimAc('K2', { urunler: ['101'] }), (e) => e.status === 400 && /İptal/.test(e.message));
@@ -228,4 +228,25 @@ test('sayılmayan raf adıyla bildirilir; raf sayılınca uyarı kalkar ve eksik
   assert.strictEqual(o.toplam.eksikRaf, 0);
   assert.strictEqual(o.urunler[0].hedef, 1);
   assert.ok(o.urunler[0].fark <= once);
+});
+
+// İsmail 2026-12-31: "gönderdiğim ürünleri raf adresi sırası yapsa hızlı hızlı okuturlar". Sıfır sayılan raf stokta görünmez; terminal
+// sırayı ancak sunucunun verdiği raflarla kurabilir.
+test('terminale ürünün sayılacağı raflar gider: sıfır sayılmış raf dahil; rafsız sayımda gitmez', () => {
+  oturum('P1');
+  koy('103', 'A-03', 2);
+  assert.ok(gonder('COUNT_SUBMIT', { sessionId: 'P1', no: 'SAY-P1', depot: 1, shelves: ['A-03'], lines: [{ shelf: 'A-03', productId: '103', system: 2, counted: 0 }] })[0].ok);
+  assert.strictEqual(db.all("SELECT 1 FROM location WHERE product_id='103' AND shelf='A-03' AND qty>0").length, 0);
+  const r = depo.yenidenSayimAc('P1', { urunler: ['103'] });
+  const bul = (id) => JSON.parse(depo.master().json).counts.find((c) => c.id === id);
+  assert.deepStrictEqual(bul(r.id).productShelves, { 103: 'A-03' });
+  const rs = depo.yenidenSayimAc('R1', { urunler: ['101'] });
+  assert.deepStrictEqual([bul(rs.id).products, bul(rs.id).productShelves], [['101'], undefined]);
+});
+
+test('yeniden sayımda hiç okutulmayan ürün bir daha verilince önceki sayımın rafları korunur', () => {
+  const y1 = depo.yenidenSayimAc('P1', { urunler: ['103'] });
+  const y2 = depo.yenidenSayimAc(y1.id, { urunler: ['103'] });
+  assert.deepStrictEqual([y2.raf, y2.atlanan], [1, []]);
+  assert.strictEqual(db.get('SELECT shelves FROM count_product WHERE session_id=?', y2.id).shelves, 'A-03');
 });

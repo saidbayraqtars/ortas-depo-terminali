@@ -630,6 +630,11 @@ function migrate() {
     product_id TEXT NOT NULL,
     PRIMARY KEY(session_id, product_id)
   )`);
+  // Ürünün bu sayımda sayılacağı raflar (virgüllü): terminal ürünleri raf adresi sırasıyla dizer (İsmail, 2026-12-31). Sıfır sayılmış
+  // raf stokta görünmez, terminal onu başka yerden bilemez. Boşsa terminal kendi raf stokuna bakar.
+  if (!db.prepare('PRAGMA table_info(count_product)').all().some((c) => c.name === 'shelves')) {
+    db.exec("ALTER TABLE count_product ADD COLUMN shelves TEXT NOT NULL DEFAULT ''");
+  }
   // Personel bazlı sayım (2026-12-24): sayım yalnız bu kullanıcıların terminalinde görünür; satır yoksa herkese açıktır. `bitti_at`:
   // kullanıcının terminalden "bitirdim" dediği an; hepsi bitirince sayım kendiliğinden kapanır (onay bekler).
   db.exec(`CREATE TABLE IF NOT EXISTS count_user(

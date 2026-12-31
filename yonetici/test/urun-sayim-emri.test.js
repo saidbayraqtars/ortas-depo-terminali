@@ -75,3 +75,12 @@ test('iş emri: raflı sayım rafı olmayanı atlar, rafsız hepsini alır; ür�
   assert.throws(() => depo.urunSayimiAc(1, { urunler: ['103'] }), /rafı yok/);
   assert.throws(() => depo.urunSayimiAc(1, { urunler: [] }), /seçilmedi/);
 });
+
+// İsmail 2026-12-31: "hiç sayılmamış, rafa da konmamış ürünleri nasıl bulacağım".
+test("süzgeç: sayılmamış ve rafta yok; Vega'da stoğu olan, hiçbir rafta durmayan, hiç sayılmamış ürün", () => {
+  const l = liste({ aktif: true, filtre: 'sayilmamis-rafsiz' });
+  const beklenen = liste({ aktif: true }).liste.filter((u) => !u.sayim && u.vegaStock > 0 && !u.raf).map((u) => u.id);
+  assert.deepStrictEqual(l.liste.map((u) => u.id), beklenen);
+  assert.ok(!l.liste.some((u) => ['101', '102'].includes(u.id)), 'rafta duran ya da sayılmış ürün girmez');
+  assert.strictEqual(l.toplam, beklenen.length);
+});

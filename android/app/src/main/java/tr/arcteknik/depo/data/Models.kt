@@ -69,7 +69,19 @@ data class CountSession(
      * bu cihazda verilen herkes bitirdi, kimseye gösterilmez.
      */
     val users: Set<String>? = null,
+    /** Sunucunun `productShelves`'i: `{"ürün": "A-01,A-02"}` JSON'u; boşsa bilinmiyor (eski sunucu, rafsız sayım). */
+    val productShelvesJson: String = "",
 ) {
+    /**
+     * Ürün bazlı sayımda ürünün sayılacağı raflar. Önceki sayımda sıfır çıkan raf stokta görünmez, yalnız buradan bilinir. Çözmesi uzun
+     * listede zaman alır: arka planda okunur.
+     */
+    fun productShelves(): Map<String, List<String>> {
+        if (productShelvesJson.isBlank()) return emptyMap()
+        val o = runCatching { org.json.JSONObject(productShelvesJson) }.getOrNull() ?: return emptyMap()
+        return o.keys().asSequence().associateWith { k -> o.optString(k).split(',').filter { it.isNotBlank() } }
+    }
+
     /** Yönetici sayımı kapattı ama bu cihazda gönderilmemiş sayılan var: gönderilebilir, silinmez. */
     val closedByAdmin: Boolean get() = status == "CLOSED"
 

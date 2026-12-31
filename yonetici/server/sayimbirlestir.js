@@ -413,6 +413,52 @@ function kilitle(ids, fn) {
 }
 
 /**
+ * Seçilen ürünleri tek Vega işlemiyle yazar (artılar bir giriş, eksiler bir çıkış fişi) ve düzeltmeyi verilen sayımların ortak malı olarak
+ * kaydeder. `secim`: [{ productId, sayilan, fark, hedef, donmus, kisiler }]. Çağıran sayımları kilitlemiş ve denetlemiş olmalıdır.
+ */
+async function yaz({ ids, nolar, depoNo, secim, kullanici }) {
+  const sira = Number(db.meta('birlesimNo', 0)) + 1;
+  db.set('birlesimNo', sira);
+  const no = `BRL-${String(sira).padStart(4, '0')}`;
+  const id = 'B' + crypto.randomBytes(5).toString('hex');
+  // Dondurulmuş fark doğrudan yazılır (sayımdan sonraki satış fişe karışmaz); dondurulmamışsa olması gereken stok. Tek sayımla aynı kural.
+  const kalemler = secim.map((x) => (x.donmus ? { stokno: Number(x.productId), fark: x.fark } : { stokno: Number(x.productId), hedef: x.hedef }));
+  const sonuc = await veriKaynagi.sayimYaz(config.load(), kalemler, { aciklama: `Sayım ${no} (${ids.length > 1 ? `${ids.length} sayım` : nolar[0]})`, depo: depoNo, stokDepolari: bekleme.grupDepolari(depoNo) });
+  const docs = sonuc?.docs || [];
+  const t = Date.now();
+  const pidler = secim.map((x) => x.productId);
+  db.tx(() => {
+    const eski = [];
+    for (const sid of ids) {
+      const kararlar = new Map(db.all('SELECT * FROM count_karar WHERE session_id=?', sid).map((k) => [k.product_id, k]));
+      const toplamlar = new Map(db.all('SELECT product_id, SUM(counted) AS q FROM count_line WHERE session_id=? GROUP BY product_id', sid).map((r) => [r.product_id, r.q]));
+      for (const x of secim) {
+        const k = kararlar.get(x.productId);
+        if (k) eski.push(k);
+        // Ürün bu sayımda hiç sayılmadıysa 0: "sayılmayan ürünleri ekle" ile onaylanırsa aynı fark yine yazılmasın.
+        const sayilan = yuvarla(toplamlar.get(x.productId));
+        // Önceki satır düzeltmesinin fişleri satırda kalır (Vega'dalar, toplam raporda sayılırlar).
+        db.run(
+          'INSERT OR REPLACE INTO count_karar(session_id, product_id, karar, sayilan, fark, belge, note, at, kullanici, birlesim) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          sid, x.productId, 'DUZELTME', sayilan, x.fark, k && k.karar === 'DUZELTME' ? k.belge : null, `${ids.length > 1 ? 'Birleşik' : 'Toplu'} düzeltme ${no}`, t, kullanici, id,
+        );
+      }
+    }
+    db.run(
+      'INSERT INTO sayim_birlesim(id, no, depo, sayimlar, urunler, belge, eski, at, kullanici) VALUES(?,?,?,?,?,?,?,?,?)',
+      id, no, depoNo, JSON.stringify(ids),
+      JSON.stringify(secim.map((x) => ({ id: x.productId, sayilan: x.sayilan, fark: x.fark, kisiler: x.kisiler }))),
+      docs.length ? JSON.stringify(sonuc) : null, JSON.stringify(eski), t, kullanici,
+    );
+    if (docs.length) depo.sayimFarkiTazele(depoNo, pidler, { haric: ids });
+  });
+  log.bilgi(`${no} (${nolar.slice(0, 10).join(', ')}${nolar.length > 10 ? ` ve ${nolar.length - 10} sayım daha` : ''} · ${depo.depoAdi(depoNo)}) ${secim.length} ürün Vega'ya yazıldı: ${docs.map((d) => d.belgeNo).join(', ') || 'fark yok'}`);
+  depo.degisti();
+  if (docs.length) depo.vegaYenile('sayım').catch(() => {});
+  return { ok: true, id, no, docs, urun: secim.length };
+}
+
+/**
  * Seçilen ürünlerin Vega stokunu birleşik sayıma çeker: tek işlem (artılar bir giriş, eksiler bir çıkış fişi).
  * `urunler`: [{ id, fark }]; `fark` ekranda görülen farktır, arada değiştiyse hiçbir şey yazılmaz.
  */
@@ -433,46 +479,39 @@ async function duzelt({ sayimlar, urunler, dahil = false, kullanici = 'yönetici
       if (Math.abs(x.fark) <= EPS) throw hata(`${x.code}: Vega ile fark yok`);
       return x;
     });
-    const sira = Number(db.meta('birlesimNo', 0)) + 1;
-    db.set('birlesimNo', sira);
-    const no = `BRL-${String(sira).padStart(4, '0')}`;
-    const id = 'B' + crypto.randomBytes(5).toString('hex');
-    // Dondurulmuş fark doğrudan yazılır (sayımdan sonraki satış fişe karışmaz); dondurulmamışsa olması gereken stok. Tek sayımla aynı kural.
-    const kalemler = secim.map((x) => (x.donmus ? { stokno: Number(x.productId), fark: x.fark } : { stokno: Number(x.productId), hedef: x.hedef }));
-    const sonuc = await veriKaynagi.sayimYaz(config.load(), kalemler, { aciklama: `Sayım ${no} (${ids.length} sayım)`, depo: o.depo, stokDepolari: bekleme.grupDepolari(o.depo) });
-    const docs = sonuc?.docs || [];
-    const t = Date.now();
-    const pidler = secim.map((x) => x.productId);
-    db.tx(() => {
-      const eski = [];
-      for (const sid of ids) {
-        const kararlar = new Map(db.all('SELECT * FROM count_karar WHERE session_id=?', sid).map((k) => [k.product_id, k]));
-        const toplamlar = new Map(db.all('SELECT product_id, SUM(counted) AS q FROM count_line WHERE session_id=? GROUP BY product_id', sid).map((r) => [r.product_id, r.q]));
-        for (const x of secim) {
-          const k = kararlar.get(x.productId);
-          if (k) eski.push(k);
-          // Ürün bu sayımda hiç sayılmadıysa 0: "sayılmayan ürünleri ekle" ile onaylanırsa aynı fark yine yazılmasın.
-          const sayilan = yuvarla(toplamlar.get(x.productId));
-          // Önceki satır düzeltmesinin fişleri satırda kalır (Vega'dalar, toplam raporda sayılırlar).
-          db.run(
-            'INSERT OR REPLACE INTO count_karar(session_id, product_id, karar, sayilan, fark, belge, note, at, kullanici, birlesim) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            sid, x.productId, 'DUZELTME', sayilan, x.fark, k && k.karar === 'DUZELTME' ? k.belge : null, `Birleşik düzeltme ${no}`, t, kullanici, id,
-          );
-        }
-      }
-      db.run(
-        'INSERT INTO sayim_birlesim(id, no, depo, sayimlar, urunler, belge, eski, at, kullanici) VALUES(?,?,?,?,?,?,?,?,?)',
-        id, no, o.depo, JSON.stringify(ids),
-        JSON.stringify(secim.map((x) => ({ id: x.productId, sayilan: x.sayilan, fark: x.fark, kisiler: x.kisiler }))),
-        docs.length ? JSON.stringify(sonuc) : null, JSON.stringify(eski), t, kullanici,
-      );
-      if (docs.length) depo.sayimFarkiTazele(o.depo, pidler, { haric: ids });
+    return yaz({ ids, nolar: o.sayimlar.map((x) => x.no), depoNo: o.depo, secim, kullanici });
+  });
+}
+
+/**
+ * Tek sayımda toplu "Stoğu düzelt" (İsmail, 2026-12-31): seçilen ürünler tek fişle yazılır, birlikte geri alınır. Fark, sayım ekranındaki
+ * farktır (Birleştir'deki değil): satırdaki tek tek düzeltme ve onay ile aynı kural. `urunler`: [{ id, fark }], ekranda görülen fark.
+ */
+async function topluDuzelt(id, { urunler, dahil = false, kullanici = 'yönetici' } = {}) {
+  const sid = String(id || '');
+  const istenen = new Map((Array.isArray(urunler) ? urunler : []).map((u) => [String(u?.id ?? ''), Number(u?.fark)]));
+  if (!istenen.size) throw hata('Düzeltilecek ürün seçilmedi');
+  return kilitle([sid], async () => {
+    // Dondurma bekleyen ürün varsa tamamlansın; fark değişirse aşağıda durulur.
+    await depo.sayimDondur().catch((e) => log.uyari(`Sayım farkı dondurulamadı: ${e.message}`));
+    const o = depo.sayimOzet(sid, { dahilSayilmayan: dahil });
+    if (!o) throw hata('Sayım bulunamadı', 404);
+    const s = o.oturum;
+    if (s.status === 'APPROVED') throw hata('Sayım onaylanmış; onayı geri almadan stok düzeltilemez');
+    if (s.status === 'CANCELLED') throw hata('İptal edilmiş sayımda stok düzeltilemez');
+    const bul = new Map(o.urunler.map((u) => [u.productId, u]));
+    const kisiler = new Map();
+    for (const l of o.satirlar) if (l.user) kisiler.set(l.product_id, (kisiler.get(l.product_id) || new Set()).add(l.user));
+    const secim = [...istenen].map(([pid, fark]) => {
+      const u = bul.get(pid);
+      if (!u) throw hata('Seçilen ürün bu sayımda yok; listeyi yenileyin', 409);
+      if (u.duzeltildi) throw hata(`${u.code} zaten düzeltildi; listeyi yenileyin`, 409);
+      if (!u.vegadaVar || !/^\d+$/.test(pid)) throw hata(`${u.code}: Vega kartı bulunamadı; stok düzeltilemez`);
+      if (!Number.isFinite(fark) || Math.abs(fark - u.fark) > EPS) throw hata(`${u.code} farkı değişti (şimdi ${u.fark}). Hiçbir şey yazılmadı; listeye yeniden bakın`, 409);
+      if (Math.abs(u.fark) <= EPS) throw hata(`${u.code}: Vega ile fark yok`);
+      return { ...u, kisiler: [...(kisiler.get(pid) || [])].sort(trSirala) };
     });
-    const nolar = o.sayimlar.map((s) => s.no);
-    log.bilgi(`${no} (${nolar.slice(0, 10).join(', ')}${nolar.length > 10 ? ` ve ${nolar.length - 10} sayım daha` : ''} · ${o.depoAd}) ${secim.length} ürün Vega'ya yazıldı: ${docs.map((d) => d.belgeNo).join(', ') || 'fark yok'}`);
-    depo.degisti();
-    if (docs.length) depo.vegaYenile('sayım').catch(() => {});
-    return { ok: true, id, no, docs, urun: secim.length };
+    return yaz({ ids: [sid], nolar: [s.no], depoNo: s.depo, secim, kullanici });
   });
 }
 
@@ -579,4 +618,4 @@ async function excel(o) {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-module.exports = { hesapla, yenidenSay, duzelt, geriAl, gecmis, excel };
+module.exports = { hesapla, yenidenSay, duzelt, topluDuzelt, geriAl, gecmis, excel };
