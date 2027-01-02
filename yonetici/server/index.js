@@ -594,6 +594,7 @@ function yoneticiApi() {
         if ('aktif' in b.siparis) t.aktif = Boolean(b.siparis.aktif);
         if ('kismiDahil' in b.siparis) t.kismiDahil = Boolean(b.siparis.kismiDahil);
         if ('secimli' in b.siparis) t.secimli = Boolean(b.siparis.secimli);
+        if ('notKelime' in b.siparis) t.notKelime = String(b.siparis.notKelime ?? '').trim().slice(0, 40);
         if ('gun' in b.siparis) t.gun = Math.max(1, Math.min(365, Number(b.siparis.gun) || 30));
         if ('onekler' in b.siparis) {
           const l = (Array.isArray(b.siparis.onekler) ? b.siparis.onekler : String(b.siparis.onekler || '').split(','))

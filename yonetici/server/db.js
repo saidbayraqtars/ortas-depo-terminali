@@ -628,6 +628,11 @@ function migrate() {
   if (!db.prepare('PRAGMA table_info(siparis)').all().some((c) => c.name === 'terminale_at')) {
     db.exec('ALTER TABLE siparis ADD COLUMN terminale_at INTEGER');
   }
+  // 1: sipariş notundaki kelimeyle (ayar siparis.notKelime) kendiliğinden gönderildi. Bir kez işlenir: yönetici geri çekerse sonraki
+  // okumada yeniden gitmez.
+  if (!db.prepare('PRAGMA table_info(siparis)').all().some((c) => c.name === 'terminale_not')) {
+    db.exec('ALTER TABLE siparis ADD COLUMN terminale_not INTEGER NOT NULL DEFAULT 0');
+  }
   // Ürün bazlı sayım (2026-12-20): sayım yalnız bu ürünleri kapsar; satır yoksa sayım bütün ürünleri kapsar. Şema sürümüne bağlı
   // değil (tek_raf ile aynı gerekçe).
   db.exec(`CREATE TABLE IF NOT EXISTS count_product(

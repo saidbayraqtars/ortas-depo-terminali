@@ -66,7 +66,7 @@ const DEFAULTS = {
   // v3 sipariş hazırlama (Ayarlar › Sipariş hazırlama): hangi açık satış siparişleri okunur. onekler: belge no önekleri (boş =
   // hepsi; Ortaş BYS-); gun: son kaç günün siparişi; kismiDahil: kısmen sevk edilmiş (Vega CONVERTED=1) siparişin kalanı da gelsin.
   // Sipariş hazırlama 3.0.0'da kapalı gelir; yönetici Ayarlar › Sipariş hazırlama'dan açar.
-  siparis: { aktif: false, onekler: ['BYS-'], gun: 30, kismiDahil: false, secimli: true },
+  siparis: { aktif: false, onekler: ['BYS-'], gun: 30, kismiDahil: false, secimli: true, notKelime: 'TERMİNAL' },
   // Rafa Kaldır'ın belgeye bağlı olmadığı depolar (Ortaş: 108 Toybelen; Batuhan isteği, 2026-11-20). Bu depolarda terminal
   // belgede olmayan ürünü de okutur (belgesiz kalkar) ve belge seçmeden kaldırmada Vega stoku sınırı uygulamaz (yalnız uyarır).
   // Toybelen'de Vega stoku tutulamıyor, rafçı yok; eldeki mal "sağdan soldan" rafa konuyor. Bedeli: sayımda rafta fazlalık çıkabilir.

@@ -1433,6 +1433,8 @@ function siparisGrupla(FD, satirlar) {
         cariNo: r.FIRMANO === null || r.FIRMANO === undefined ? null : String(r.FIRMANO),
         depo,
         aciklama: siparisNotu(r.EKACIKLAMA, r.ALTNOT),
+        // Yalnız elle yazılan not (adres girmez): siparis.js notta "TERMİNAL" arar.
+        not: String(r.EKACIKLAMA || ''),
         teslim: r.TESLIMTARIHI instanceof Date ? r.TESLIMTARIHI.getTime() : null,
         kismi: Number(r.CONVERTED) === 1,
         satirlar: [],

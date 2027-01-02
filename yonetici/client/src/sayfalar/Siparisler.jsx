@@ -181,6 +181,7 @@ function SiparisDetay({ id, yenileListe }) {
       </div>
       {d.kilit && <div className="notice warn"><Icon name="lock" /><p>{d.kilit.user || 'Bir kullanıcı'} ({d.kilit.device}) bu siparişi terminalde topluyor.</p></div>}
       {d.kaynakKapandi && <div className="notice info"><Icon name="info" /><p>Sipariş Vega'da kapandı ya da silindi; terminale gitmez. Toplanan mal varsa aşağıda görünür.</p></div>}
+      {d.secimli && d.nottan && d.terminalde && <div className="notice info no-print"><Icon name="mobile" /><p>Sipariş notundaki kelimeyle kendiliğinden terminale gönderildi.</p></div>}
       {d.aciklama && <div className="notice info"><Icon name="info" /><p>{d.aciklama}</p></div>}
       <div className="notice info no-print"><Icon name="info" /><p>{d.vegayaIsle?.neden}</p></div>
       <div className="print-only" style={{ padding: '0 18px' }}>

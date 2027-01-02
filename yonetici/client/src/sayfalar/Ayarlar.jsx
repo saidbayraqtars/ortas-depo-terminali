@@ -344,7 +344,7 @@ export default function Ayarlar({ kategori = '' }) {
 
   useEffect(() => {
     // Yalnız ilk yüklemede: bir bölüm kaydedilince diğer bölümlerdeki kaydedilmemiş değişiklik silinmesin.
-    if (a) setTaslak((t) => t || { kabul: { ...a.kabul }, rafAdresi: { alan: '', depo: null, ...a.rafAdresi }, urun: { ...a.urun }, sayim: { ...a.sayim }, terminal: { sonRaflar: true, cerceve: true, kodGevsek: true, ...a.terminal }, siparis: { aktif: true, onekler: ['BYS-'], gun: 30, kismiDahil: false, secimli: true, ...a.siparis, onekMetin: (a.siparis?.onekler || ['BYS-']).join(', ') }, yedek: { ...a.yedek }, port: a.port, yenileme: a.yenileme });
+    if (a) setTaslak((t) => t || { kabul: { ...a.kabul }, rafAdresi: { alan: '', depo: null, ...a.rafAdresi }, urun: { ...a.urun }, sayim: { ...a.sayim }, terminal: { sonRaflar: true, cerceve: true, kodGevsek: true, ...a.terminal }, siparis: { aktif: true, onekler: ['BYS-'], gun: 30, kismiDahil: false, secimli: true, notKelime: 'TERMİNAL', ...a.siparis, onekMetin: (a.siparis?.onekler || ['BYS-']).join(', ') }, yedek: { ...a.yedek }, port: a.port, yenileme: a.yenileme });
   }, [a]);
   useEffect(() => {
     api('/vega/fis-varsayilan').then(setFis).catch(() => {});
@@ -434,7 +434,7 @@ export default function Ayarlar({ kategori = '' }) {
           )}
           {kat === 'siparis' && (
           <Bolum ikon="upload" baslik="Sipariş hazırlama" aciklama="Vega'daki açık satış siparişleri terminale gelir; depocu raf sırasıyla toplar. Okuma birkaç dakikada bir yenilenir."
-            alt={<Btn kind="primary" onClick={() => kaydet({ siparis: { aktif: t.siparis.aktif, kismiDahil: t.siparis.kismiDahil, secimli: t.siparis.secimli !== false, gun: Number(t.siparis.gun) || 30, onekler: t.siparis.onekMetin } }, 'Sipariş ayarı kaydedildi, siparişler yeniden okunuyor')}>Kaydet</Btn>}>
+            alt={<Btn kind="primary" onClick={() => kaydet({ siparis: { aktif: t.siparis.aktif, kismiDahil: t.siparis.kismiDahil, secimli: t.siparis.secimli !== false, notKelime: t.siparis.notKelime ?? '', gun: Number(t.siparis.gun) || 30, onekler: t.siparis.onekMetin } }, 'Sipariş ayarı kaydedildi, siparişler yeniden okunuyor')}>Kaydet</Btn>}>
             {!durum?.kaynak?.yetenekler?.siparis && <div className="notice warn"><Icon name="warning" /><p>Bu veri kaynağı sipariş okumayı desteklemiyor.</p></div>}
             <label className="check"><input type="checkbox" checked={t.siparis.aktif !== false} onChange={(e) => setT('siparis.aktif', e.target.checked)} />
               <span><b>Sipariş hazırlama açık</b><br /><span className="muted small">Kapalıyken siparişler okunmaz ve terminalde Sipariş Hazırla görünmez.</span></span></label>
@@ -448,6 +448,11 @@ export default function Ayarlar({ kategori = '' }) {
             </div>
             <label className="check"><input type="checkbox" checked={t.siparis.secimli !== false} onChange={(e) => setT('siparis.secimli', e.target.checked)} />
               <span><b>Yalnız seçtiğim siparişler terminale gitsin</b><br /><span className="muted small">Siparişler sayfasında "Terminale gönder" dediğiniz sipariş terminale düşer. Kapalıyken Vega'daki bütün açık siparişler kendiliğinden gider.</span></span></label>
+            {t.siparis.secimli !== false && (
+              <Alan etiket="Sipariş notunda bu kelime varsa kendiliğinden gönder" ipucu="B2B'de onaylarken sipariş notuna tek başına yazılır (büyük küçük harf fark etmez). Boş bırakırsanız yalnız elle gönderilir.">
+                <input className="inp mono" style={{ width: 220 }} maxLength={40} value={t.siparis.notKelime ?? ''} onChange={(e) => setT('siparis.notKelime', e.target.value)} />
+              </Alan>
+            )}
             <label className="check"><input type="checkbox" checked={Boolean(t.siparis.kismiDahil)} onChange={(e) => setT('siparis.kismiDahil', e.target.checked)} />
               <span><b>Kısmen sevk edilmiş siparişler de gelsin</b><br /><span className="muted small">Vega'da bir kısmı faturalanmış/irsaliyelenmiş siparişin kalanı da toplanacak iş olur. Kapalıyken yalnız hiç sevk edilmemiş siparişler gelir.</span></span></label>
           </Bolum>

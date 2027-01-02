@@ -253,3 +253,27 @@ test('seçimli çalışma: yalnız yöneticinin gönderdiği sipariş terminale 
   depo.degisti();
   assert.ok(terminalSiparis(b.id), 'ayar kapalıyken hepsi kendiliğinden gider');
 });
+
+test('notunda TERMİNAL yazan sipariş kendiliğinden terminale gider; geri çekilirse yeniden gitmez', () => {
+  config.update({ siparis: { aktif: true, secimli: true } });
+  for (const n of ['TERMİNAL', 'terminal', 'Terminal', 'Acil - TERMINAL.', 'not\nterminal']) assert.ok(siparis.nottaVar(n, 'TERMİNAL'), n);
+  for (const n of ['', null, 'Otobüs terminalinden alınacak', 'TERMINALINDE']) assert.ok(!siparis.nottaVar(n, 'TERMİNAL'), String(n));
+  assert.ok(!siparis.nottaVar('TERMİNAL', ''), 'kelime boşsa kapalı');
+
+  const ver = (not) => { siparis.esitle([kaynakSiparis(9101, [[911, '301', 1]], { not }), kaynakSiparis(9102, [[912, '302', 1]], { not: 'acil' })], { tamListe: false }); depo.degisti(); };
+  ver('');
+  const id = yerel(9101).id;
+  assert.strictEqual(terminalSiparis(id), undefined);
+  ver('terminal'); // not Vega'da sonradan yazıldı
+  assert.ok(terminalSiparis(id));
+  assert.strictEqual(terminalSiparis(yerel(9102).id), undefined);
+  assert.strictEqual(siparis.detay(id).nottan, true);
+  siparis.terminale(id, false);
+  ver('terminal');
+  assert.strictEqual(terminalSiparis(id), undefined, 'yöneticinin geri çektiği sipariş her okumada geri gelmez');
+
+  config.update({ siparis: { aktif: true, secimli: true, notKelime: '' } });
+  siparis.esitle([kaynakSiparis(9103, [[913, '303', 1]], { not: 'TERMİNAL' })], { tamListe: false });
+  depo.degisti();
+  assert.strictEqual(terminalSiparis(yerel(9103).id), undefined, 'kelime boş bırakılınca yalnız elle gönderilir');
+});

@@ -34,6 +34,8 @@ function ayar(cfg = config.load()) {
     // Yalnız yöneticinin gönderdiği siparişler terminale gider. Ortaş'ta günde ~150 B2B siparişi düşüyor ve çoğunun malı o an zaten
     // hazır, birkaç dakikada faturalanıyor (2027-01-02); hepsi gitse terminal listesi hazırlanmayacak siparişle dolar.
     secimli: s.secimli !== false,
+    // Seçimli çalışmada sipariş notunda bu kelime geçen sipariş kendiliğinden terminale gider (boş: kapalı). B2B'de onaylayan yazar.
+    notKelime: typeof s.notKelime === 'string' ? s.notKelime.trim() : 'TERMİNAL',
   };
 }
 
@@ -49,10 +51,24 @@ function acikMi(cfg = config.load()) {
 
 // ---- Kaynaktan eşitleme --------------------------------------------------------------------
 
+/** Büyük harf, İ/I farksız, yalnız harf ve rakamlar; baştaki ve sondaki boşluk kelime sınırıdır. */
+const kelimeler = (x) => ` ${String(x || '').toLocaleUpperCase('tr-TR').replace(/İ/g, 'I').split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ')} `;
+
+/**
+ * Notta [kelime] tek başına geçiyor mu. Ekli hali sayılmaz: Ortaş'ın eski notlarında "… terminalinden", "… terminalinde" (otobüs
+ * terminali) yazıyor.
+ */
+function nottaVar(not, kelime) {
+  const k = kelimeler(kelime);
+  return k.trim() !== '' && kelimeler(not).includes(k);
+}
+
 /** Gelen siparişleri yerel kayda yazar (tek işlemde). Dönen: { yeni, guncel, kapanan }. Testte doğrudan çağrılır. */
 function esitle(gelen, { tamListe = true, bakilan = null } = {}) {
   const t = now();
   const sonuc = { yeni: 0, guncel: 0, kapanan: 0 };
+  const { secimli, notKelime } = ayar();
+  const nottan = [];
   db.tx(() => {
     const gorulen = new Set();
     for (const o of gelen) {
@@ -76,6 +92,10 @@ function esitle(gelen, { tamListe = true, bakilan = null } = {}) {
         sonuc.guncel++;
       }
       satirlariYaz(s.id, o.satirlar, t);
+      if (secimli && !s.terminale_not && nottaVar(o.not, notKelime)) {
+        const r = db.run("UPDATE siparis SET terminale_at=COALESCE(terminale_at, ?), terminale_not=1 WHERE id=? AND durum='bekliyor'", t, s.id);
+        if (r.changes) nottan.push(o.no);
+      }
     }
     // Listede olmayan açık sipariş: kaynakta kapandı (sevk edildi, iptal edildi) ya da süzgeç dışına çıktı. Tam liste
     // okunduysa ve `bakilan` (bugünkü satırları ayrıca sorulanlar) arasında da yoksa kapanmış sayılır.
@@ -90,6 +110,7 @@ function esitle(gelen, { tamListe = true, bakilan = null } = {}) {
       }
     }
   });
+  if (nottan.length) log.bilgi(`Sipariş notunda "${notKelime}" yazıyor, terminale gönderildi: ${nottan.join(', ')}`);
   return sonuc;
 }
 
@@ -434,6 +455,7 @@ function detay(id) {
     ...ozetSatiri(s, l),
     aciklama: s.aciklama,
     secimli: ayar().secimli,
+    nottan: Boolean(s.terminale_not),
     kaynakRef: s.kaynak_ref,
     kilit: kilit ? { user: kilit.user, device: kilit.device, at: kilit.since } : null,
     basladi: toplama.length ? toplama[0].ts : null,
@@ -545,7 +567,7 @@ function fisVerisi(id) {
   return { ...d, satirlar };
 }
 
-module.exports = { sevkBekleyen, sonSevk, sonSevkler,
+module.exports = { nottaVar, sevkBekleyen, sonSevk, sonSevkler,
   ayar, acikMi, esitle, yenile, terminalGorunumu, uygula, liste, detay, eksikKarar, yenidenAc, terminale, toplamaGeriAl, uyariCoz, rafUyarilari, fisVerisi,
   durum: () => durum,
   _durumHesapla: durumHesapla,

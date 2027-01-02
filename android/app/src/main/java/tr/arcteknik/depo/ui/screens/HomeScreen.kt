@@ -141,9 +141,11 @@ fun HomeScreen(vm: AppVm, online: Boolean, version: Int) {
             SingleShelfBanner(vm, version)
             // Kullanıcının yetkisi olmayan işlemlerin kartı görünmez; boşalan yer yanındaki kartla dolar.
             // Ürün ve raf sorgusu ayrı kart değil: okutma alanı ikisini de açar. Kuyruk alt çubukta.
+            // Sipariş hazırlama açıksa (sunucuda ayar + Vega kaynağı) en üstte, iki sütun kaplayan dolu düğme (onaylı tasarım t1): günün asıl işi.
+            if (orders.on && vm.can(Perm.ORDER_PICK)) {
+                HeroTile("Sipariş Hazırla", if (halfOrders > 0) "$halfOrders sipariş yarım" else if (openOrders > 0) "Toplanacak siparişler" else "Bekleyen sipariş yok", Ic.Package, openOrders) { vm.go(Route.Orders) }
+            }
             val tiles = buildList<@Composable (Modifier) -> Unit> {
-                // Sipariş hazırlama açıksa (sunucuda ayar + Vega kaynağı) en üstte: günün asıl işi.
-                if (orders.on && vm.can(Perm.ORDER_PICK)) add { m -> Tile("Sipariş Hazırla", if (halfOrders > 0) "$halfOrders sipariş yarım" else "Toplanacak siparişler", Ic.Package, openOrders, m, warn = halfOrders > 0) { vm.go(Route.Orders) } }
                 if (vm.can(Perm.PUTAWAY)) add { m -> Tile("Rafa Kaldır", if (halfReceipts > 0) "$halfReceipts belge yarım" else "Kabul edilen mal", Ic.Inbox, openReceipts, m, warn = halfReceipts > 0) { vm.go(Route.Receipts) } }
                 if (vm.can(Perm.PICK)) add { m -> Tile("Raftan Al", "Raftaki malı eksilt", Ic.Outbox, 0, m) { vm.go(Route.Pick()) } }
                 if (vm.can(Perm.TRANSFER)) add { m -> Tile("Raf Transferi", "Raftan rafa taşı", Ic.Transfer, 0, m) { vm.go(Route.Transfer()) } }
@@ -180,6 +182,23 @@ fun HomeScreen(vm: AppVm, online: Boolean, version: Int) {
                 Text("Kuyruk", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
         }
+    }
+}
+
+/** Ana ekranın iki sütun kaplayan dolu düğmesi; sayaç sağda. */
+@Composable
+private fun HeroTile(title: String, sub: String, icon: ImageVector, badge: Int, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 96.dp).clip(RoundedCornerShape(14.dp)).background(C.Accent).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(34.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
+            Text(sub, color = C.AccentBg, fontSize = 13.sp, maxLines = 1)
+        }
+        if (badge > 0) Badge(badge, Modifier)
     }
 }
 
