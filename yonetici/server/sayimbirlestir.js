@@ -28,14 +28,17 @@ const trSayisal = new Intl.Collator('tr', { numeric: true });
 const trSira = new Intl.Collator('tr');
 const trSirala = (a, b) => trSayisal.compare(String(a), String(b));
 
-/** Seçilen sayımları okur ve birlikte değerlendirilebilir mi bakar: aynı depo, hepsi raflı ya da hepsi rafsız, süren ya da onay bekleyen. */
-function secilen(ids) {
+/**
+ * Seçilen sayımları okur ve birlikte değerlendirilebilir mi bakar: aynı depo, hepsi raflı ya da hepsi rafsız, süren ya da onay bekleyen.
+ * `goster`: yalnız bakmak için; onaylanmış sayım da girer.
+ */
+function secilen(ids, { goster = false } = {}) {
   const liste = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter(Boolean))];
   if (liste.length < 2) throw hata('Birleştirmek için en az iki sayım seçin');
   const s = liste.map((id) => {
     const x = db.get('SELECT * FROM count_session WHERE id=?', id);
     if (!x) throw hata('Sayım bulunamadı', 404);
-    if (x.status === 'APPROVED') throw hata(`${x.no} onaylanmış; birleştirmek için önce onayını geri alın`);
+    if (x.status === 'APPROVED' && !goster) throw hata(`${x.no} onaylanmış; birleştirmek için önce onayını geri alın`);
     if (x.status === 'CANCELLED') throw hata(`${x.no} iptal edilmiş; birleştirilemez`);
     return x;
   });
@@ -157,9 +160,9 @@ function aciklama(x, e, bekleyenKayit) {
  * `parcali`: ekran için. Hesap dilimlere bölünür, arada terminallerin istekleri işlenir; o sırada gelen sayım sonuca yarım girebilir, ekran
  * değişiklikte zaten yenilenir. Stok yazan ve Excel tek parça okur. `yalniz`: yalnız bu ürünler (stoğu düzeltirken seçilenler).
  */
-async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = {}) {
+async function hesapla(ids, { dahil = false, parcali = false, yalniz = null, goster = false } = {}) {
   const dilim = sira(parcali);
-  const sayimlar = secilen(ids);
+  const sayimlar = secilen(ids, { goster });
   const depoNo = sayimlar[0].depo;
   const rafsiz = sayimlar[0].kind === 'RAFSIZ';
   const secili = new Set(sayimlar.map((s) => s.id));
@@ -169,11 +172,21 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
     if (dilim.dolu()) await dilim.ver();
     const o = depo.sayimOzet(s.id, { dahilSayilmayan: dahil, ortak });
     if (!o) throw hata('Sayım bulunamadı', 404);
+    // Onayda Vega'ya yazılan ürün düzeltilmiş demektir; farkı yeniden "eksik" görünmesin.
+    const yazilan = s.status === 'APPROVED' && s.vega_docs ? new Map((JSON.parse(s.vega_docs).lines || []).map((l) => [String(l.stokno), l.fark])) : null;
+    if (yazilan) {
+      for (const u of o.urunler) {
+        if (yazilan.has(u.productId) && !u.duzeltildi) Object.assign(u, { duzeltildi: true, karar: { zaman: s.vega_written_at || 0, fark: yazilan.get(u.productId), birlesim: null } });
+      }
+    }
     ozetler.set(s.id, o);
   }
   const atalar = new Map(sayimlar.map((s) => [s.id, depo.sayimAtalari(s.id)]));
   // Raflı: seçili sayımların herhangi birinde sayılmış raf "sayılmadı" değildir.
-  const sayilanRaflar = new Set(rafsiz ? [] : [...ozetler.values()].flatMap((o) => o.raflar));
+  // Ürün bazlı sayım rafta yalnız kendi ürünlerini saydırır: o raf, listesinde olmayan ürün için sayılmış değildir.
+  const sayilanRaflar = new Set(rafsiz ? [] : [...ozetler.values()].filter((o) => !o.urunSinirli).flatMap((o) => o.raflar));
+  const sinirliRaflar = rafsiz ? [] : sayimlar.filter((s) => ozetler.get(s.id).urunSinirli).map((s) => ({ raflar: new Set(ozetler.get(s.id).raflar), urunler: depo.sayimUrunleri(s.id) }));
+  const rafSayildi = (pid, raf) => sayilanRaflar.has(raf) || sinirliRaflar.some((x) => x.raflar.has(raf) && x.urunler.has(pid));
 
   const urunler = new Map();
   for (const s of sayimlar) {
@@ -260,7 +273,7 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
     const hedefHam = rafsiz ? sayilan : u0.hedefHam;
     const ham = kaynak ? yuvarla(kaynak.u.farkHam + (rafsiz ? sayilan - kaynak.u.sayilan : 0)) : yuvarla(hedefHam - u0.vegaStock);
     const sayilmayan = new Map();
-    for (const p of hepsi) for (const r of p.u.sayilmayanRaflar) if (!sayilanRaflar.has(r.shelf)) sayilmayan.set(r.shelf, r);
+    for (const p of hepsi) for (const r of p.u.sayilmayanRaflar) if (!rafSayildi(pid, r.shelf)) sayilmayan.set(r.shelf, r);
     // Hiç okutulmamış ürün (elle eklenen "sayılmayan stoklu ürünler") sayılmamıştır, eksik değildir: kaydı olduğu gibi kalır.
     const e = rafsiz || !sayan.length || duzeltildi ? null : eksikHesapla({
       ham,
@@ -344,6 +357,7 @@ async function hesapla(ids, { dahil = false, parcali = false, yalniz = null } = 
     depoAd: depo.depoAdi(depoNo),
     rafsiz,
     okunamadi,
+    onayli: sayimlar.filter((s) => s.status === 'APPROVED').length,
     sayimlar: sayimlar.map((s) => {
       const o = ozetler.get(s.id);
       return {

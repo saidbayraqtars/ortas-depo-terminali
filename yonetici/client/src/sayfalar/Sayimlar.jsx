@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { KodKutusu } from '../kodkutusu.jsx';
 import { personelMetni, PersonelSecici } from '../personel.jsx';
-import { Alan, api, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useGecikmeli, useOnay, useVeri } from '../lib.jsx';
+import { SayimSecici, Sonuc } from './SayimBirlestir.jsx';
 
 // Depodaki raflar bölge (KAT, KO, KUTU…) ve grup (KAT-1, KAT-B…) olarak; tıklanan önek kapsama eklenir ya da çıkar.
 function RafSecici({ depo, kapsam, degis }) {
@@ -44,9 +45,20 @@ function UrunSecici({ depo, kodlar, degis, onizleme }) {
           <div>
             <p style={{ margin: 0 }}>
               <b>{onizleme.bulunan.length + onizleme.rafsiz.length} ürün</b> sayılacak{onizleme.raflar.length > 0 && <>, <b>{onizleme.raflar.length} raf</b></>}.
-              {onizleme.bulunamayan.length > 0 && <> Bulunamadı: <span className="mono">{onizleme.bulunamayan.join(', ')}</span>.</>}
               {onizleme.rafsiz.length > 0 && <> Bu depoda rafı olmayan {onizleme.rafsiz.length} ürün ayrı bir rafsız sayımda terminale gider: <span className="mono">{onizleme.rafsiz.slice(0, 20).join(', ')}{onizleme.rafsiz.length > 20 ? ' …' : ''}</span>.</>}
             </p>
+            {onizleme.bulunamayan.length > 0 && (
+              <div style={{ marginTop: 6 }}>
+                <b>{onizleme.bulunamayan.length} satır bulunamadı, sayıma girmez.</b> <span className="muted small">Kart Vega'da silinmiş ya da Hizmet tipinde olabilir, ya da kod farklı yazılmıştır (Ürünler › Neden terminalde yok?).</span>
+                <div className="mono small" style={{ maxHeight: 120, overflowY: 'auto', whiteSpace: 'pre-wrap', userSelect: 'text' }}>{onizleme.bulunamayan.join('\n')}</div>
+              </div>
+            )}
+            {onizleme.yakin.length > 0 && (
+              <div style={{ marginTop: 6 }}>
+                <b>{onizleme.yakin.length} kodun yazımı farklı, şu ürünler alındı:</b>
+                <div className="mono small" style={{ maxHeight: 120, overflowY: 'auto', whiteSpace: 'pre-wrap', userSelect: 'text' }}>{onizleme.yakin.map((y) => `${y.girdi} = ${y.kod}`).join('\n')}</div>
+              </div>
+            )}
             {onizleme.raflar.length > 0 && <div className="chip-list" style={{ marginTop: 6 }}>{onizleme.raflar.slice(0, 12).map((r) => <span key={r} className="chip">{r}</span>)}{onizleme.raflar.length > 12 && <span className="muted small">+{onizleme.raflar.length - 12}</span>}</div>}
           </div>
         </div>
@@ -75,10 +87,10 @@ function YeniSayim({ kapat, tamam }) {
     if (!urunlu || !kodlar.trim()) return setUrunOn(null);
     let iptal = false;
     const t = setTimeout(() => {
-      api('/sayim-urun', { method: 'POST', body: { depo, kodlar } }).then((d) => !iptal && setUrunOn(d)).catch(() => {});
+      api('/sayim-urun', { method: 'POST', body: { depo, kodlar } }).then((d) => !iptal && setUrunOn(d)).catch((e) => !iptal && toast(e.message, true));
     }, 300);
     return () => { iptal = true; clearTimeout(t); };
-  }, [urunlu, kodlar, depo]);
+  }, [urunlu, kodlar, depo, toast]);
   useEffect(() => {
     if (!kapsamli) return setOnizleme(null);
     let iptal = false;
@@ -154,16 +166,68 @@ function YeniSayim({ kapat, tamam }) {
   );
 }
 
+/** İptal, sayımdan Vega'ya yazılmış fişi silmez (Ortaş'ta 2026-12-22 deneme sayımlarının fişleri böyle Vega'da kaldı). */
+const iptalFisMetni = (urunler) => {
+  const yazilan = urunler.filter((u) => u.duzeltildi);
+  if (!yazilan.length) return '';
+  const fisler = [...new Set(yazilan.flatMap((u) => (u.karar?.belgeler || []).map((b) => b.belgeNo)))];
+  return `DİKKAT: bu sayımdan ${yazilan.length} ürünün Vega stoku düzeltildi${fisler.length ? ` (${fisler.slice(0, 6).join(', ')}${fisler.length > 6 ? ` ve ${fisler.length - 6} fiş daha` : ''})` : ''}. İptal bu fişleri silmez, Vega'da kalırlar; silinsin istiyorsanız önce düzeltmeleri geri alın. `;
+};
+
 const SAYIM_GRUP = (s) => (s.status === 'CLOSED' ? 'onay' : s.status === 'OPEN' ? 'sayiliyor' : 'biten');
 const SAYIM_TUR = { GENEL: ['Genel', 'b-acc'], RAFSIZ: ['Rafsız', 'b-info'], RAF: ['Raflı', 'b-mute'] };
 const kisaTarih = (ts) => new Date(ts).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' });
 
+/** Terminalden başlatılan kör sayımlar topluca, Vega'ya yazmadan onaylanır. */
+const korBekleyen = (s) => s.status === 'CLOSED' && s.source === 'TERMINAL' && Boolean(s.blind);
+function TopluOnay({ sayimlar, kapat, tamam }) {
+  const { toast } = useApp();
+  const [sec, setSec] = useState(() => new Set(sayimlar.map((s) => s.id)));
+  const [mesgul, setMesgul] = useState(false);
+  const [hatalar, setHatalar] = useState([]);
+  const hepsi = sec.size === sayimlar.length;
+  const cevir = (id) => setSec((x) => { const n = new Set(x); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const onayla = async () => {
+    setMesgul(true);
+    try {
+      const r = await api('/sayimlar/toplu-onayla', { method: 'POST', body: { sayimlar: [...sec] } });
+      toast(`${r.onaylanan} sayım onaylandı; Vega'ya yazılmadı`);
+      tamam();
+      if (r.hatalar.length) setHatalar(r.hatalar);
+      else kapat();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      setMesgul(false);
+    }
+  };
+  if (hatalar.length) {
+    return (
+      <Modal baslik="Onaylanamayan sayımlar" kapat={kapat} alt={<Btn kind="primary" onClick={kapat}>Tamam</Btn>}>
+        {hatalar.map((h) => <div key={h.no}><span className="mono">{h.no}</span>: {h.hata}</div>)}
+      </Modal>
+    );
+  }
+  return (
+    <Modal baslik="Kör sayımları topluca onayla" kapat={() => !mesgul && kapat()} alt={<><Btn onClick={kapat} disabled={mesgul}>Vazgeç</Btn><Btn kind="primary" icon="check" busy={mesgul} disabled={!sec.size} onClick={onayla}>Vega'ya yazmadan onayla ({sec.size})</Btn></>}>
+      <p style={{ margin: 0 }}>Terminalden başlatılan kör sayımlar "Biten" listesine geçer. <b>Vega'ya fiş yazılmaz, stok değişmez.</b></p>
+      <div className="notice info"><Icon name="info" /><p>Onaylanan sayımlara "Birlikte göster" ile toplu bakılır, ama içinden stok düzeltilemez. Gerekirse sayımı açıp "Onayı geri al" deyin.</p></div>
+      <label className="check"><input type="checkbox" checked={hepsi} onChange={() => setSec(hepsi ? new Set() : new Set(sayimlar.map((s) => s.id)))} /><span>Hepsi ({sayimlar.length})</span></label>
+      <div className="birlestir-ozet">
+        {sayimlar.map((s) => <label key={s.id} className="check"><input type="checkbox" checked={sec.has(s.id)} onChange={() => cevir(s.id)} /><span><span className="mono">{s.no}</span> <span className="muted">{kisaTarih(s.created_at)} · {s.depoAd}{s.note ? ` · ${s.note}` : ''}</span></span></label>)}
+      </div>
+    </Modal>
+  );
+}
+
 /** Sayımlar: solda sayım listesi, sağda seçilenin ayrıntısı ve onayı. Seçim adreste durur (#/sayim/<no>). */
-export default function Sayimlar({ secili = '' }) {
+export default function Sayimlar({ secili = '', birlikte = null }) {
   const { veri: hamVeri, hata, yukleniyor, yukle } = useVeri('/sayimlar');
   const { depo: dSuz, cok } = useDepo();
   const veri = hamVeri && (dSuz ? hamVeri.filter((s) => String(s.depo) === String(dSuz)) : hamVeri);
   const [yeni, setYeni] = useState(false);
+  const [topluOnay, setTopluOnay] = useState(null);
+  const [surum, setSurum] = useState(0);
   const [filtre, setFiltre] = useState(null);
   // Süzgeç seçilmediyse: seçili sayımın grubu, yoksa onay bekleyen, yoksa süren, yoksa biten.
   const tumu = veri || [];
@@ -171,6 +235,13 @@ export default function Sayimlar({ secili = '' }) {
     || (secili && tumu.find((s) => String(s.id) === String(secili)) ? SAYIM_GRUP(tumu.find((s) => String(s.id) === String(secili))) : null)
     || (tumu.some((s) => s.status === 'CLOSED') ? 'onay' : tumu.some((s) => s.status === 'OPEN') ? 'sayiliyor' : 'biten');
   const liste = tumu.filter((s) => SAYIM_GRUP(s) === aktifGrup);
+  const korler = tumu.filter(korBekleyen);
+  // Birlikte göster: listeden işaretlenen sayımların eksiği ve fazlası sağda tek listede. Seçim adreste durur (#/sayimlar-birlikte/<no,no>).
+  const coklu = birlikte !== null;
+  const birliktekiler = (birlikte || '').split(',').filter((x) => tumu.some((s) => s.id === x && s.status !== 'CANCELLED'));
+  const birlikteSec = (l) => { window.location.hash = `/sayimlar-birlikte${l.length ? `/${l.map(encodeURIComponent).join(',')}` : ''}`; };
+  const birlikteSecim = useGecikmeli(birliktekiler.join(), 400);
+  const gosterilen = birliktekiler.length > 1 ? birlikteSecim.split(',').filter(Boolean) : [];
   const aktifId = secili || (liste[0] ? String(liste[0].id) : '');
   return (
     <>
@@ -183,9 +254,13 @@ export default function Sayimlar({ secili = '' }) {
         <div className="card bolme-liste">
           <div className="toolbar">
             <Secim deger={aktifGrup} degis={setFiltre} secenekler={[['onay', 'Onay bekleyen'], ['sayiliyor', 'Sayılıyor'], ['biten', 'Biten']]} />
+            {aktifGrup === 'onay' && korler.length > 1 && <Btn size="sm" icon="check" title="Terminalden başlatılan kör sayımları Vega'ya yazmadan onayla" onClick={() => setTopluOnay(korler)}>Kör sayımları topluca onayla ({korler.length})</Btn>}
+            {coklu
+              ? <Btn size="sm" icon="x" onClick={() => (window.location.hash = '/sayimlar')}>Seçimi bitir{birliktekiler.length ? ` (${birliktekiler.length})` : ''}</Btn>
+              : liste.length > 0 && <Btn size="sm" icon="layers" title="Birden çok sayım işaretle; eksikleri ve fazlaları tek listede gör" onClick={() => birlikteSec([])}>Birlikte göster</Btn>}
           </div>
           <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && 'Bu listede sayım yok.'}>
-            {liste.map((s) => (
+            {coklu ? <SayimSecici liste={liste.filter((s) => s.status !== 'CANCELLED')} tumu={tumu} secili={birliktekiler} degis={birlikteSec} /> : liste.map((s) => (
               <a key={s.id} href={`#/sayim/${s.id}`} className={`liste-oge ${String(s.id) === aktifId ? 'on' : ''}`}>
                 <div className="u"><b>{s.title}</b><Rozet tur={SAYIM_TUR[s.kind]?.[1] || 'b-mute'}>{s.kind === 'RAF' && s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi}` : s.kind === 'RAFSIZ' && s.urunSayisi ? `Rafsız · ${s.urunSayisi} ürün` : SAYIM_TUR[s.kind]?.[0] || 'Raflı'}</Rozet></div>
                 <div className="alt">{kisaTarih(s.created_at)}{cok ? ` · ${s.depoAd}` : ''}{s.source === 'TERMINAL' ? ' · terminalde başlatıldı' : ''}{s.kaynakNo ? ` · ${s.kaynakNo}'den yeniden sayım` : ''}{s.personel?.length ? ` · ${personelMetni(s.personel)}` : ''}</div>
@@ -195,15 +270,22 @@ export default function Sayimlar({ secili = '' }) {
           </Durum>
         </div>
         <div className="card panel">
-          {aktifId ? (
+          {coklu ? (gosterilen.length > 1 ? (
             <GomuluCtx.Provider value="panel">
-              <SayimDetay key={aktifId} id={aktifId} yenileListe={yukle} />
+              <Sonuc key={gosterilen.slice().sort().join()} ids={gosterilen} yenileListe={yukle} />
+            </GomuluCtx.Provider>
+          ) : birliktekiler.length > 1 ? <Durum yukleniyor /> : (
+            <div className="bos-panel">Soldan en az iki sayım işaretleyin; eksikler ve fazlalar burada tek listede görünür. Onay bekleyen, sayılan ve biten sayımlar birlikte seçilebilir. Aynı deponun raflı sayımları kendi arasında, rafsız sayımları kendi arasında birleşir.</div>
+          )) : aktifId ? (
+            <GomuluCtx.Provider value="panel">
+              <SayimDetay key={`${aktifId}:${surum}`} id={aktifId} yenileListe={yukle} />
             </GomuluCtx.Provider>
           ) : (
             <div className="bos-panel">Soldan bir sayım seçin ya da yeni sayım açın.</div>
           )}
         </div>
       </div>
+      {topluOnay && <TopluOnay sayimlar={topluOnay} kapat={() => setTopluOnay(null)} tamam={() => { yukle(); setSurum((x) => x + 1); }} />}
       {yeni && <YeniSayim kapat={() => setYeni(false)} tamam={(id) => { setYeni(false); yukle(); window.location.hash = `/sayim/${id}`; }} />}
     </>
   );
@@ -335,6 +417,7 @@ function CanliNot({ u, rafsiz = false }) {
     notlar.push(`sayımdan sonra ${isaret(u.duzeltme)} Vega hareketi düşüldü${neden ? ` (${neden})` : ''}`);
   }
   if (u.sevkBekleyen > 0) notlar.push(`${miktar(u.sevkBekleyen)} adet siparişe toplandı, sevk bekliyor`);
+  for (const r of u.sonraSayilan || []) notlar.push(`${r.shelf} rafı sonra ${r.no} sayımında ${miktar(r.adet)} sayıldı, fark ona göre`);
   if (Math.abs(u.hareketSonra || 0) > 1e-9) notlar.push(`sayıldıktan sonra rafta ${isaret(u.hareketSonra)} (sayılana eklendi)`);
   if (u.zamansiz) notlar.push('eski terminal: sayım saati yok');
   return notlar.length ? <span className="small muted" title={u.donmus ? `Onay anındaki Vega stokuyla fark ${isaret(u.farkSimdi)} olurdu` : ''}>{notlar.join(' · ')}</span> : null;
@@ -484,7 +567,7 @@ function UrunKararPenceresi({ ozet, u, dahil, kapat, tamam, yenidenAc }) {
         <span><span className="muted small">Fark</span><br /><b className={u.fark > 0 ? 'pos' : u.fark < 0 ? 'neg' : 'muted'}>{miktar(u.fark, true)}</b></span>
         <span><KararRozet u={u} /><YenidenRozet u={u} /></span>
       </div>
-      {u.sayilmayanRaflar.length > 0 && <div className="notice err"><Icon name="warning" /><p><b>Sayılmayan raf var: {rafListe(u.sayilmayanRaflar)}.</b> {u.sayilmayanRaflar.some((r) => r.sayim) ? 'Öteki sayımda sayılan mal bu farkta yok; stoğu Sayımlar › Birleştir ekranında iki sayımı seçerek düzeltin.' : 'Fark kesin değil. Karar vermeden önce bu rafı saydırın.'}</p></div>}
+      {u.sayilmayanRaflar.length > 0 && <div className="notice err"><Icon name="warning" /><p><b>Sayılmayan raf var: {rafListe(u.sayilmayanRaflar)}.</b> {u.sayilmayanRaflar.some((r) => r.sayimOnayli) ? 'O rafın sayımı onaylı; buradan düzeltilirse oradaki mal Vega\'dan silinir. Ürünü yeniden saydırın, iki raf birlikte gelir.' : u.sayilmayanRaflar.some((r) => r.sayim) ? 'Öteki sayımda sayılan mal bu farkta yok; stoğu Sayımlar › Birleştir ekranında iki sayımı seçerek düzeltin.' : 'Fark kesin değil. Karar vermeden önce bu rafı saydırın.'}</p></div>}
       {u.rafaKaldirilacak > 0 && <div className="notice err"><Icon name="warning" /><p><b>{miktar(u.rafaKaldirilacak)} adet rafa kaldırılmayı bekliyor; sayılana girmedi.</b> Mal depodaysa önce rafa kaldırın. Şimdi düzeltirseniz bu mal da Vega'dan düşer.</p></div>}
       {u.bekleyenSupheli && <div className="notice warn"><Icon name="warning" /><p>{BEKLEYEN_UYARI}</p></div>}
       {u.kontrol && !u.bekleyenSupheli && <div className="notice warn"><Icon name="warning" /><p>Sayım sırasında Vega'da bu ürüne ait, ne zaman olduğu belirsiz hareket var; fark kesin değil. Önce sayıma göndermeniz önerilir.</p></div>}
@@ -786,7 +869,7 @@ export function SayimDetay({ id, yenileListe }) {
               <Btn icon="export" kisayol="X" disabled={!o.urunler.length} onClick={() => setExcel(true)}>Excel</Btn>
               {s.status === 'OPEN' && <Btn icon="lock" onClick={() => durumDegis('kapat', ['Sayım kapatılsın mı?', `${o.gondermeyen?.length ? `Henüz göndermeyen var: ${gondermeyenMetni(o.gondermeyen)}. Kapatsanız da saydıkları terminalde durur ve gönderebilirler. ` : ''}Terminallerde görünmez olur; onay için hazır hale gelir. Gerekirse yeniden açılabilir.`, { tamam: 'Kapat' }])}>Sayımı kapat</Btn>}
               {s.status === 'CLOSED' && <Btn icon="refresh" onClick={() => durumDegis('ac')}>Yeniden aç</Btn>}
-              {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="danger" icon="x" onClick={() => durumDegis('iptal', ['Sayım iptal edilsin mi?', (o.gondermeyen?.length ? `Henüz göndermeyen var: ${gondermeyenMetni(o.gondermeyen)}. İptal ederseniz saydıkları terminalden silinir. ` : '') + 'Raf miktarları sayım gönderilirken güncellendi; iptal bunları geri almaz, yalnız sayımı kapatır ve Vega\'ya yazılmasını engeller.', { tamam: 'İptal et', tehlike: true }])}>İptal</Btn>}
+              {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="danger" icon="x" onClick={() => durumDegis('iptal', ['Sayım iptal edilsin mi?', (o.gondermeyen?.length ? `Henüz göndermeyen var: ${gondermeyenMetni(o.gondermeyen)}. İptal ederseniz saydıkları terminalden silinir. ` : '') + iptalFisMetni(o.urunler) + 'Raf miktarları sayım gönderilirken güncellendi; iptal bunları geri almaz, yalnız sayımı kapatır ve Vega\'ya yazılmasını engeller.', { tamam: 'İptal et', tehlike: true }])}>İptal</Btn>}
               {['OPEN', 'CLOSED'].includes(s.status) && <Btn kind="primary" icon="check" kisayol="Ctrl Enter" disabled={!o.satirlar.length} title={o.satirlar.length ? '' : rafsiz ? 'Onaylamak için en az bir terminalden sayım gönderilmeli' : 'Onaylamak için terminalden en az bir raf sayılıp gönderilmeli'} onClick={() => setOnay(true)}>Onayla</Btn>}
               {s.status === 'APPROVED' && <Btn icon="undo" onClick={() => durumDegis('geri-al', ['Onay geri alınsın mı?', docs.length ? `Vega'daki ${docs.map((d) => d.belgeNo).join(', ')} fişleri silinir ve sayım "onay bekliyor"a döner.` : 'Sayım "onay bekliyor" durumuna döner.', { tamam: 'Geri al', tehlike: docs.length > 0 }])}>Onayı geri al</Btn>}
             </SayfaBaslik>

@@ -8,6 +8,7 @@ const veriKaynagi = require('./kaynak');
 const log = require('./log');
 const fuzzy = require('./fuzzy');
 const kapsam = require('./kapsam');
+const kodcoz = require('./kodcoz');
 const yetki = require('./yetki');
 const bekleme = require('./bekleme');
 const { siraNo, siraCoz } = require('./donem');
@@ -3860,27 +3861,36 @@ function sayimOzet(id, { dahilSayilmayan = false, ortak = null } = {}) {
     return birlesimler.get(bid);
   };
   // Onaylanmış / iptal sayım geçmiştir; rafların bugünkü hali onu "eksik" yapmaz.
-  const surecte = ['OPEN', 'CLOSED'].includes(s.status);
+  // Birlikte gösterimde onaylanmış sayım da sayılmayan raflarıyla değerlendirilir.
+  const surecte = ['OPEN', 'CLOSED'].includes(s.status) || (Boolean(ortak) && s.status === 'APPROVED');
   const eksikBak = !rafsiz && !ortak && s.status !== 'APPROVED';
   let enEskiSon = Infinity;
   if (eksikBak) for (const d of donuk.values()) if (d.son_ts) enEskiSon = Math.min(enEskiSon, d.son_ts);
   const kaldirmalar = eksikBak ? rafaKaldirmalar(depo, enEskiSon) : new Map();
-  // Bu sayımda sayılmayan raf, süren başka sayımda sayılmış olabilir (parça parça sayım): Map(ürün|raf → sayım no). Yeniden sayımın
-  // kaynağı sayılmaz: o raf zaten yeniden sayılsın diye açılmıştır.
+  // Bu sayımda sayılmayan raf başka sayımda (onaylanmış dahil) sayılmış olabilir (parça parça sayım): Map(ürün|raf → son sayımı).
+  // Yeniden sayımın kaynağı sayılmaz: o raf zaten yeniden sayılsın diye açılmıştır.
   const baska = new Map();
+  // Bu sayımda sayılan raf sonra başka sayımda yeniden sayıldıysa raf kaydı ve fark son sayıma göredir; ekranda nedeni yazar.
+  const sonraSayilan = new Map();
   if (eksikBak && surecte) {
     const atalar = sayimAtalari(id);
+    const benim = new Map(satirlar.map((l) => [`${l.product_id}|${l.shelf}`, l]));
     for (const r of db.all(
-      "SELECT l.product_id AS pid, l.shelf, l.session_id AS sid, x.no FROM count_line l JOIN count_session x ON x.id=l.session_id WHERE x.depo=? AND x.status IN ('OPEN','CLOSED') AND x.kind<>'RAFSIZ' AND l.session_id<>? AND l.counted>0", depo, id)) {
-      if (urunler.has(r.pid) && !atalar.has(r.sid)) baska.set(`${r.pid}|${r.shelf}`, r.no);
+      "SELECT l.product_id AS pid, l.shelf, l.counted, COALESCE(NULLIF(l.ref_ts,0), l.submitted_at) AS an, l.session_id AS sid, x.no, x.status FROM count_line l JOIN count_session x ON x.id=l.session_id WHERE x.depo=? AND x.status<>'CANCELLED' AND x.kind<>'RAFSIZ' AND l.session_id<>? ORDER BY an", depo, id)) {
+      if (!urunler.has(r.pid)) continue;
+      const k = `${r.pid}|${r.shelf}`;
+      const b = benim.get(k);
+      if (b) {
+        if (r.an > (b.ref_ts || b.submitted_at) && Math.abs(r.counted - b.counted) > EPS) sonraSayilan.set(r.pid, [...(sonraSayilan.get(r.pid) || []).filter((y) => y.shelf !== r.shelf), { shelf: r.shelf, no: r.no, adet: yuvarla(r.counted) }]);
+      } else if (r.counted > 0 && !atalar.has(r.sid)) baska.set(k, { no: r.no, onayli: r.status === 'APPROVED' });
     }
   }
   const liste = [...urunler.values()].map((u) => {
     const p = urun(u.productId);
     const kalan = surecte || eksikBak ? kalanRaflari(u.productId) : [];
     const sayilmayanRaflar = !surecte ? [] : kalan.map((r) => {
-      const no = r.qty > EPS && baska.get(`${u.productId}|${r.shelf}`);
-      return no ? { ...r, sayim: no } : r;
+      const s2 = r.qty > EPS && baska.get(`${u.productId}|${r.shelf}`);
+      return s2 ? { ...r, sayim: s2.no, sayimOnayli: s2.onayli } : r;
     });
     const rafToplam = raf.get(u.productId)?.q || 0;
     const b = bek.get(u.productId) || 0;
@@ -3998,6 +4008,7 @@ function sayimOzet(id, { dahilSayilmayan = false, ortak = null } = {}) {
         : null,
       yenidenSayim: yeniden.get(String(u.productId)) || null,
       sayilmayanRaflar,
+      sonraSayilan: sonraSayilan.get(u.productId) || [],
     };
   });
   if (ortak) {
@@ -4129,33 +4140,24 @@ function kapsamRaflari(depo, onekler) {
 /**
  * Ürün sayımı: stok kodlarından (satır, virgül ya da noktalı virgülle ayrılmış; barkod da olur) ürünleri bulur ve o ürünlerin
  * depodaki raflarını çıkarır. Sayım yine raf sayımıdır; kapsam bu raflar olur (raftaki başka ürünler de sayılır).
- * Dönen: { bulunan: [{ kod, ad, raflar }], bulunamayan: [girdi], rafsiz: [kod] (bulundu ama bu depoda rafı yok), raflar }.
+ * Dönen: { bulunan: [{ kod, ad, raflar }], bulunamayan: [girdi], yakin: [{ girdi, kod }] (yazımı farklı, tek karta uyan), rafsiz: [kod] (bulundu ama bu depoda rafı yok), raflar }.
  */
 function urunRaflari(depoNo, metin) {
-  const girdi = [...new Set(String(Array.isArray(metin) ? metin.join('\n') : metin || '').split(/[,;\n\r\t]+/).map((x) => x.trim()).filter(Boolean))];
-  const bulunan = [];
-  const bulunamayan = [];
-  const rafsiz = [];
-  const rafsizUrun = [];
+  const bos = { bulunan: [], bulunamayan: [], yakin: [], rafsiz: [], rafsizUrun: [], raflar: [] };
+  if (!goruntu) return { ...bos, bulunamayan: [...new Set(String(Array.isArray(metin) ? metin.join('\n') : metin || '').split(/[\n\r\t]+/).map((x) => x.trim()).filter(Boolean))] };
+  const raflari = (id) => db.all('SELECT shelf FROM location WHERE depo=? AND product_id=? AND qty>0 ORDER BY shelf', depoNo, id).map((r) => r.shelf);
+  const c = kodcoz.coz(goruntu, metin, (id) => vegaStok(id, depoNo) > 0 || raflari(id).length > 0);
+  const o = { ...bos, bulunamayan: c.bulunamayan, yakin: c.yakin };
   const tum = new Set();
-  if (!goruntu) return { bulunan, bulunamayan: girdi, rafsiz, rafsizUrun, raflar: [] };
-  const kodlu = new Map(goruntu.products.map((p) => [String(p.code).toLocaleUpperCase('tr-TR'), p]));
-  const barkodlu = new Map();
-  for (const [pid, liste] of Object.entries(goruntu.barcodes || {})) for (const b of liste) barkodlu.set(String(b), pid);
-  const kimlik = new Map(goruntu.products.map((p) => [String(p.id), p]));
-  for (const g of girdi) {
-    const p = kodlu.get(g.toLocaleUpperCase('tr-TR')) || kimlik.get(barkodlu.get(g));
-    if (!p) { bulunamayan.push(g); continue; }
-    if (bulunan.some((b) => b.id === String(p.id))) continue;
-    const raflar = db.all('SELECT shelf FROM location WHERE depo=? AND product_id=? AND qty>0 ORDER BY shelf', depoNo, String(p.id)).map((r) => r.shelf);
-    if (!raflar.length) {
-      if (!rafsizUrun.includes(String(p.id))) { rafsiz.push(p.code); rafsizUrun.push(String(p.id)); }
-      continue;
-    }
+  for (const id of c.idler) {
+    const p = c.kart.get(id);
+    const raflar = raflari(id);
+    if (!raflar.length) { o.rafsiz.push(p.code); o.rafsizUrun.push(id); continue; }
     raflar.forEach((r) => tum.add(r));
-    bulunan.push({ id: String(p.id), kod: p.code, ad: p.name, raflar });
+    o.bulunan.push({ id, kod: p.code, ad: p.name, raflar });
   }
-  return { bulunan, bulunamayan, rafsiz, rafsizUrun, raflar: [...tum].sort((a, b) => a.localeCompare(b, 'tr', { numeric: true })) };
+  o.raflar = [...tum].sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }));
+  return o;
 }
 
 /**
@@ -4199,14 +4201,14 @@ function satirlarRafToplam(depo, sessionId, productId) {
 }
 
 /**
- * Kalan rafı süren başka sayımda sayılmış ürün tek sayımdan Vega'ya yazılmaz: fark yalnız bu sayımdaki adede göredir, öteki sayımda
+ * Kalan rafı başka sayımda sayılmış ürün tek sayımdan Vega'ya yazılmaz: fark yalnız bu sayımdaki adede göredir, öteki sayımda
  * sayılan mal Vega'dan silinirdi (KAT-3'te 30, KAT-2'de 49, Vega 80 → −50). Birleştir ikisini toplar.
  */
 function parcaliDenetle(urunler) {
   const l = urunler.filter((u) => u.sayilmayanRaflar.some((r) => r.sayim));
   if (!l.length) return;
   const r = l[0].sayilmayanRaflar.find((x) => x.sayim);
-  throw Object.assign(new Error(`${l[0].code}: ${r.shelf} rafı ${r.sayim} sayımında sayıldı${l.length > 1 ? ` (${l.length - 1} ürün daha böyle)` : ''}. Hiçbir şey yazılmadı; iki sayımı Sayımlar › Birleştir ekranında birlikte düzeltin`), { status: 409 });
+  throw Object.assign(new Error(`${l[0].code}: ${r.shelf} rafı ${r.sayim} sayımında sayıldı${l.length > 1 ? ` (${l.length - 1} ürün daha böyle)` : ''}. Hiçbir şey yazılmadı; ${r.sayimOnayli ? 'o sayım onaylı, oradaki mal Vega\'dan silinirdi. Ürünü yeniden saydırın, iki raf birlikte gelir' : 'iki sayımı Sayımlar › Birleştir ekranında birlikte düzeltin'}`), { status: 409 });
 }
 
 async function sayimOnayla(id, secenekler = {}) {
@@ -4257,6 +4259,33 @@ async function sayimOnaylaAsil(id, { vegaYaz = false, stoknolar = null, dahilSay
   degisti();
   if (sonuc) vegaYenile('sayım').catch(() => {});
   return sonuc;
+}
+
+/**
+ * Terminalden başlatılan kör sayımları topluca onaylar (Ortaş, 2027-01-02). Vega'ya hiçbir şey yazılmaz. Yalnız onay bekleyen
+ * (CLOSED) sayımlar; uygun olmayan ya da hata veren atlanır, ötekiler onaylanır. Dönen: { onaylanan, hatalar: [{ no, hata }] }.
+ */
+async function sayimTopluOnayla(idler) {
+  const ids = [...new Set((Array.isArray(idler) ? idler : []).map(String))];
+  if (!ids.length) throw Object.assign(new Error('Sayım seçilmedi'), { status: 400 });
+  let onaylanan = 0;
+  const hatalar = [];
+  for (const id of ids) {
+    const s = db.get('SELECT no, status, source, blind FROM count_session WHERE id=?', id);
+    try {
+      if (!s) throw new Error('Sayım bulunamadı');
+      if (s.source !== 'TERMINAL' || !s.blind) throw new Error('Terminalden başlatılan kör sayım değil');
+      if (s.status !== 'CLOSED') throw new Error('Onay bekleyen durumda değil');
+      await sayimOnayla(id, { vegaYaz: false });
+      onaylanan++;
+    } catch (e) {
+      hatalar.push({ no: s?.no || id, hata: e.message });
+    }
+    // Her sayımın özeti hesaplanır; aralarda terminallerin istekleri beklemesin.
+    await new Promise((r) => setImmediate(r));
+  }
+  log.bilgi(`Toplu onay: ${onaylanan} kör sayım Vega'ya yazılmadan onaylandı${hatalar.length ? `, ${hatalar.length} sayım atlandı` : ''}`);
+  return { onaylanan, hatalar };
 }
 
 async function sayimGeriAl(id) {
@@ -4400,6 +4429,7 @@ module.exports = {
   sayimUrunDuzelt,
   sayimUrunDuzeltmeGeriAl,
   devirFarklariniTazele,
+  sayimTopluOnayla,
   sayimParcaliDenetle: parcaliDenetle,
   sayimMesgul: (id) => mesgul(`sayim:${id}`),
   _goruntuKur: (g) => goruntuKur(g, true),
@@ -4478,6 +4508,7 @@ module.exports = {
   yenidenSayimAc,
   sayimAtalari,
   sayimOrtak,
+  sayimUrunleri,
   kapsamRaflari,
   urunRaflari,
   rafGruplari,

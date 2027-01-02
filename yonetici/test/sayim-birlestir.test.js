@@ -19,7 +19,7 @@ db.open(path.join(dir, 'depo.db'), { varsayilanDepo: 1 });
 
 // Sahte Vega: hareketler IND sırasıyla tutulur (gerçek TBLDEPOENVANTER gibi), fiş kesilince ve geri alınınca stok değişir.
 const T0 = Date.now() - 5 * 3600 * 1000;
-const PID = Array.from({ length: 50 }, (_, i) => String(101 + i));
+const PID = Array.from({ length: 52 }, (_, i) => String(101 + i));
 const stok = { 1: {}, 108: {} };
 let ind = 500;
 let hareketler = [];
@@ -605,4 +605,18 @@ test('yeniden sayım tek başına toplu düzeltilince asıl sayımın farkı da 
   await depo.sayimOnayla(a, { vegaYaz: true });
   await depo.sayimOnayla(y, { vegaYaz: true });
   assert.strictEqual(stok[1][p], 5);
+});
+
+test('ürün bazlı sayımda sayılan raf, o sayımda olmayan ürün için sayılmış sayılmaz (hayalet fazla yok)', async () => {
+  // Ortaş yedeği, 2027-01-02: BRM-20117 sayılan 8, Vega 8, fark +8 görünüyordu.
+  stok[1]['151'] = 8; stok[1]['152'] = 1;
+  rafta('151', 'HYL-1', 8); rafta('151', 'HYL-2', 8); rafta('152', 'HYL-2', 1);
+  const a = oturum(); const b = oturum();
+  db.run('INSERT INTO count_product(session_id, product_id) VALUES(?,?)', b, '152');
+  say(a, 'ali', 'HYL-1', [['151', 8]]);
+  say(b, 'veli', 'HYL-2', [['152', 1]]);
+  await oku();
+  const o = await birlestir.hesapla([a, b]);
+  const x = o.urunler.find((y) => y.productId === '151');
+  assert.deepStrictEqual([x.sayilan, x.fark, x.kesin, x.sayilmayanRaflar.map((r) => kisa(r.shelf))], [8, 0, false, ['HYL-2']]);
 });

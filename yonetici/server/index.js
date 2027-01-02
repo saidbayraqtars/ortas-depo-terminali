@@ -1087,6 +1087,8 @@ function yoneticiApi() {
     });
     return { ok: true, sonuc };
   }));
+  // Terminalden başlatılan kör sayımlar topluca, Vega'ya yazmadan.
+  r.post('/sayimlar/toplu-onayla', sar((req) => depo.sayimTopluOnayla((req.body || {}).sayimlar)));
   r.post('/sayim/:id/geri-al', sar(async (req) => {
     await depo.sayimGeriAl(req.params.id);
     return { ok: true };
@@ -1107,10 +1109,10 @@ function yoneticiApi() {
 
   // Birleştir (İsmail, 2026-12-25): parça parça yapılan sayımlar seçilir, ürün başına tek fark; stok oradan tek fişle düzeltilir.
   const idListe = (x) => String(x || '').split(',').map((v) => v.trim()).filter(Boolean);
-  r.get('/sayim-birlestir', sar((req) => sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1', parcali: true })));
+  r.get('/sayim-birlestir', sar((req) => sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1', parcali: true, goster: true })));
   r.get('/sayim-birlestir/gecmis', sar(() => sayimBirlestir.gecmis()));
   r.get('/sayim-birlestir.xlsx', sar(async (req, res) => {
-    const buf = await sayimBirlestir.excel(await sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1' }));
+    const buf = await sayimBirlestir.excel(await sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1', goster: true }));
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent('birlesik-sayim.xlsx')}`);
     res.send(buf);

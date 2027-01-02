@@ -9,7 +9,7 @@ const turu = (s) => (s.kind === 'RAFSIZ' ? 'RAFSIZ' : 'RAF');
 const kisalt = (l, birim, enCok = 6) => (l.length > enCok ? `${l.slice(0, enCok).join(', ')} ve ${l.length - enCok} ${birim} daha` : l.join(', '));
 
 /** Solda birleştirilebilecek sayımlar: depo ve türe göre kümeli. Yalnız aynı kümedekiler birlikte seçilir. */
-function SayimSecici({ liste, secili, degis }) {
+export function SayimSecici({ liste, secili, degis, tumu = liste }) {
   const { cok } = useDepo();
   const kumeler = useMemo(() => {
     const m = new Map();
@@ -20,7 +20,9 @@ function SayimSecici({ liste, secili, degis }) {
     }
     return [...m.values()].sort((a, b) => b.sayimlar.length - a.sayimlar.length);
   }, [liste, cok]);
-  const aktif = kumeler.find((x) => x.sayimlar.some((s) => secili.includes(s.id)))?.k;
+  // Seçilenler başka sekmede (`tumu` içinde) olabilir; küme onlardan bulunur, sekme değişince seçim kaybolmaz.
+  const ilk = tumu.find((s) => secili.includes(s.id));
+  const aktif = ilk && `${ilk.depo}|${turu(ilk)}`;
   // Başka kümeden seçilirse önceki seçim bırakılır: farklı depo ya da tür birlikte değerlendirilemez.
   const cevir = (kume, id) => degis(kume.k !== aktif ? [id] : secili.includes(id) ? secili.filter((x) => x !== id) : [...secili, id]);
   return kumeler.map((x) => {
@@ -30,7 +32,7 @@ function SayimSecici({ liste, secili, degis }) {
         <div className="birlestir-kume">
           <b>{x.ad}</b>
           {x.sayimlar.length > 1
-            ? <Btn size="sm" onClick={() => degis(hepsi ? [] : x.sayimlar.map((s) => s.id))}>{hepsi ? 'Hiçbiri' : 'Hepsini seç'}</Btn>
+            ? <Btn size="sm" onClick={() => degis(hepsi ? secili.filter((id) => !x.sayimlar.some((s) => s.id === id)) : [...new Set([...(x.k === aktif ? secili : []), ...x.sayimlar.map((s) => s.id)])])}>{hepsi ? 'Hiçbiri' : 'Hepsini seç'}</Btn>
             : <span className="muted small">tek sayım</span>}
         </div>
         {x.sayimlar.map((s) => (
@@ -165,7 +167,7 @@ function Gecmis({ yenile }) {
   );
 }
 
-function Sonuc({ ids, yenileListe }) {
+export function Sonuc({ ids, yenileListe }) {
   const { toast } = useApp();
   const [dahil, setDahil] = useState(false);
   const qs = `sayimlar=${ids.map(encodeURIComponent).join(',')}${dahil ? '&dahil=1' : ''}`;
@@ -190,7 +192,7 @@ function Sonuc({ ids, yenileListe }) {
     };
   }, [o]);
   // Farkı olmayan ürün de yeniden saydırılabilir (sayılmayan rafı kalan, elle bakılacak); stoğu yalnız farklı olanın düzeltilir.
-  const secilir = (x) => x.vegadaVar && !x.duzeltildi;
+  const secilir = (x) => x.vegadaVar && !x.duzeltildi && !o?.onayli;
   const secili = useMemo(() => gruplar.hepsi.filter((x) => secilir(x) && sec.has(x.productId)), [gruplar, sec]);
   // Toplu düzeltmeye yalnız farkı kesin olan girer; kesin olmayan, satırındaki düğmeden bilerek düzeltilir.
   const duzeltilecek = secili.filter((x) => x.farkli && x.kesin);
@@ -216,6 +218,7 @@ function Sonuc({ ids, yenileListe }) {
           </SayfaBaslik>
           {hata && <div className="notice err"><Icon name="alert" /><p>{hata}</p></div>}
           {gondermeyen.length > 0 && <div className="notice warn"><Icon name="warning" /><p>Sayıma başlamış, henüz göndermemiş: <b>{kisalt(gondermeyen, 'kişi', 12)}</b>. Gelmeden stoğu düzeltmeyin.</p></div>}
+          {o.onayli > 0 && <div className="notice info"><Icon name="info" /><p>Seçilenlerin {o.onayli} tanesi onaylanmış; liste yalnız gösterir. Stoğu buradan düzeltmek için o sayımları seçimden çıkarın ya da onayını geri alın.</p></div>}
           {suren.length > 0 && <div className="notice info"><Icon name="info" /><p>Hâlâ sayılıyor: {kisalt(suren.map((s) => s.no), 'sayım')}. Yeni sayılan geldikçe liste değişir.</p></div>}
           {o.okunamadi && <div className="notice warn"><Icon name="wifiOff" /><p>Sayımların arasındaki Vega hareketleri okunamadı ({o.okunamadi}); ürünler "Elle bak" olarak gösteriliyor.</p></div>}
           <div className="grid g3 birlestir-toplam">
@@ -239,11 +242,11 @@ function Sonuc({ ids, yenileListe }) {
             <div className="grow" />
             <Ara deger={q} degis={setQ} yer="Stok kodu ya da ürün adı" />
           </div>
-          <div className="toolbar birlestir-eylem">
+          {!o.onayli && <div className="toolbar birlestir-eylem">
             {secili.length > 0
               ? <><b className="small">{secili.length} ürün seçili</b><Btn size="sm" onClick={() => setSec(new Set())}>Seçimi kaldır</Btn><Btn size="sm" icon="refresh" onClick={() => setYeniden(secili)}>Seçilenleri yeniden say</Btn><Btn size="sm" kind="primary" icon="database" disabled={!duzeltilecek.length} onClick={() => setPencere(duzeltilecek)}>Seçilenlerin stoğunu düzelt{duzeltilecek.length < secili.length ? ` · ${duzeltilecek.length}` : ''}</Btn>{duzeltilecek.length < secili.length && <span className="muted small">{secili.length - duzeltilecek.length} ürünün farkı yok ya da kesin değil; stoğu toplu düzeltilmez, yeniden saydırılabilir.</span>}</>
               : <span className="muted small">Stoğu düzeltmek ya da yeniden saydırmak için ürünleri işaretleyin. Baştaki kutu listedekilerin hepsini seçer.</span>}
-          </div>
+          </div>}
           {gorunen.length === 0 ? <div className="empty">{o.urunler.length ? 'Bu süzgece uyan ürün yok.' : 'Bu sayımlara henüz sayım gelmedi.'}</div> : (
             <div className="tbl-wrap tbl-scroll sayim-tablo birlestir-tablo">
               <table className="tbl">
@@ -258,7 +261,7 @@ function Sonuc({ ids, yenileListe }) {
                       {!o.rafsiz && <td className={`num ${x.eksik > 0 ? 'neg' : 'muted'}`}><b>{x.eksik > 0 ? miktar(x.eksik) : '—'}</b></td>}
                       <td className="num">{miktar(x.vegaStock)}</td>
                       <td className={`num ${x.fark > 0 ? 'pos' : x.fark < 0 ? 'neg' : 'muted'}`} title={x.donmus && Math.abs(x.hedef - x.vegaStock - x.fark) > 1e-6 ? 'Sayım anındaki fark; sayımdan sonraki satış karışmaz.' : ''}><b>{isaret(x.fark)}</b>{!x.duzeltildi && (x.sayilmayanRaflar.length > 0 || x.rafaKaldirilacak > 0) && <div><Rozet tur="b-err">Kesin değil</Rozet></div>}</td>
-                      <td onClick={(e) => e.stopPropagation()}>{x.farkli && <Btn size="sm" onClick={() => setPencere([x])}>Stoğu düzelt</Btn>}<DurumHucresi x={x} /></td>
+                      <td onClick={(e) => e.stopPropagation()}>{x.farkli && !o.onayli && <Btn size="sm" onClick={() => setPencere([x])}>Stoğu düzelt</Btn>}<DurumHucresi x={x} /></td>
                     </tr>
                   ))}
                 </tbody>
