@@ -397,8 +397,8 @@ hr.sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 0; }
 .sayim-tablo .tbl td.not-sutun:not(:empty) { min-width: 200px; }
 .sayim-tablo .tbl th:first-child, .sayim-tablo .tbl td:first-child { padding-left: 18px; }
 .birlestir-tablo .tbl td:has(> .name) { min-width: 150px; }
-.birlestir-tablo .tbl td:last-child { min-width: 210px; }
-.birlestir-tablo .birlestir-yer { white-space: normal; min-width: 130px; }
+.birlestir-tablo .tbl td:last-child { min-width: 184px; }
+.birlestir-tablo .birlestir-yer { white-space: normal; min-width: 104px; }
 .birlestir-tablo td:nth-child(3) .badge { white-space: normal; text-align: left; }
 .uyari-yan { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
 .kirp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
