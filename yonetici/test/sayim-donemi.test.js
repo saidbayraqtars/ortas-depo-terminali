@@ -120,6 +120,26 @@ test('geç gelen sayım, sayıldığı tarihin dönemine girer', () => {
   assert.strictEqual(donem.liste().find((d) => d.id === gec.donem).ad, 'Önceki sayımlar');
 });
 
+test('yeni dönemden önce okutulup sonra gönderilen sayım eski dönemde kalır; dönemde okutulan yeni döneme girer', () => {
+  const eskiId = db.get("SELECT id FROM count_session WHERE status='APPROVED' AND kind='RAF' ORDER BY created_at LIMIT 1").id;
+  const bas = donem.acikDonem(1).bas;
+  const gonder = (sid, raf, an) => {
+    const once = new Set(db.all('SELECT id FROM count_session').map((r) => r.id));
+    depo.rafEkle(1, raf);
+    const r = depo.islemler('T-gec', 'veli', [{ id: `g-${++n}`, type: 'COUNT_SUBMIT', createdAt: Date.now(), payload: {
+      user: 'veli', device: 'T-gec', sessionId: sid, no: sid, depot: 1, shelves: [raf], shelfTimes: [{ shelf: raf, start: an - 5, end: an }],
+      lines: [{ shelf: raf, productId: '203', system: 0, counted: 1, at: an }],
+    } }], { sentAt: Date.now() });
+    assert.ok(r[0].ok, r[0].error);
+    const s = db.all('SELECT * FROM count_session').find((x) => !once.has(x.id));
+    return donem.liste().find((d) => d.id === s.donem).acik;
+  };
+  assert.strictEqual(gonder(eskiId, 'E-10', bas - 1000), false, 'yöneticinin eski sayımı');
+  assert.strictEqual(gonder('LOCAL-gec-1', 'E-11', bas - 1000), false, 'terminalden başlatılan sayım');
+  assert.strictEqual(gonder(eskiId, 'E-12', Date.now()), true);
+  assert.strictEqual(gonder('LOCAL-gec-2', 'E-13', Date.now()), true);
+});
+
 test('dönem: adlandırma, bitirme, yeniden açma, silme', async () => {
   const d = donem.acikDonem(1);
   assert.strictEqual(donem.adlandir(d.id, 'Toybelen Ocak 2027').ad, 'Toybelen Ocak 2027');

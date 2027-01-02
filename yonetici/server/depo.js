@@ -1265,15 +1265,24 @@ function dahaYeniSayim(sid, raf, an, h) {
 }
 
 /**
+ * Gönderimdeki son okutma anı (sunucu saatiyle); zaman bilgisi yoksa `yoksa`. Sayım, döneme gönderildiği değil sayıldığı anla girer:
+ * yeni dönem açılmadan önce okutulan raf sonradan gönderilse de yeni dönemde sayılmış görünmez.
+ */
+function sonOkutmaAni(p, h, yoksa) {
+  const z = sayimZamanlari(p, rafGonderimi(p).satirlar, h.saatFarki);
+  return z ? Math.min(yoksa, Math.max(...[...z.raf.values()].map((x) => x.end), ...z.satir.values())) : yoksa;
+}
+
+/**
  * Onaylanmış raf sayımına çevrimdışı kalmış terminalden gelen gönderim: onaylanmış sayım değişmez, gelen sayım onay bekleyen ayrı bir
  * sayım olur. Olması gereken stok bütün rafların toplamı olduğundan fark doğru çıkar.
  */
-function gecGelenSayim(s, h, op) {
+function gecGelenSayim(s, h, op, p) {
   const id = `${s.id}~${op.id}`;
   db.run(
     `INSERT INTO count_session(id, no, title, blind, kind, status, source, note, created_at, closed_at, depo, scope)
      VALUES(?,?,?,?,?,'CLOSED','TERMINAL',?,?,?,?,?)`,
-    id, sayimNo(), `${s.title} · geç gelen`.slice(0, 80), s.blind, s.kind, `${s.no} onaylandıktan sonra geldi: ${h.user} (${h.device})`, h.fiili, now(), s.depo, s.scope || '',
+    id, sayimNo(), `${s.title} · geç gelen`.slice(0, 80), s.blind, s.kind, `${s.no} onaylandıktan sonra geldi: ${h.user} (${h.device})`, sonOkutmaAni(p, h, h.fiili), now(), s.depo, s.scope || '',
   );
   db.run('INSERT INTO count_product(session_id, product_id) SELECT ?, product_id FROM count_product WHERE session_id=?', id, s.id);
   log.uyari(`Onaylanmış ${s.no} sayımına geç gelen gönderim ayrı sayım olarak açıldı: ${h.user} (${h.device})`);
@@ -1295,7 +1304,7 @@ function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
       String(p.title || 'Serbest sayım'),
       p.blind === true ? 1 : 0,
       `${h.device} · ${h.user}`,
-      olusturma,
+      sonOkutmaAni(p, h, olusturma),
       now(),
       depoCoz(p.depot),
     );
@@ -1331,7 +1340,7 @@ function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
   });
   if (s.status === 'APPROVED') {
     if (!raflar.length) return;
-    s = gecGelenSayim(s, h, op);
+    s = gecGelenSayim(s, h, op, p);
     sid = s.id;
   }
   // Ürün bazlı sayımda rafta aranan ürünler: raf sayılıp ürün okutulmadıysa "rafta yok" (0) diye yazılır. Stok kaydı olmadığından terminal
