@@ -375,6 +375,7 @@ hr.sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 0; }
 .sayim-tablo .tbl th { white-space: normal; vertical-align: bottom; padding: 8px 9px; z-index: 1; }
 .sayim-tablo .tbl td { padding: 7px 9px; }
 .sayim-tablo .tbl td:has(> .name) { min-width: 240px; }
+.sayim-tablo .tbl td.not-sutun:not(:empty) { min-width: 200px; }
 .sayim-tablo .tbl th:first-child, .sayim-tablo .tbl td:first-child { padding-left: 18px; }
 .birlestir-tablo .tbl td:has(> .name) { min-width: 150px; }
 .uyari-yan { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }

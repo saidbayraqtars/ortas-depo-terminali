@@ -149,20 +149,21 @@ test('onaylı sayım varken geri alınmaz; onay geri alınınca düzeltme de ger
   assert.ok(birlestir.gecmis()[0].geriAt);
 });
 
-test('iki sayımın farkı toplanmaz: −10 ve −1 görünen üründe birleşik fark −1', async () => {
+test('iki sayımın farkı toplanmaz: −50 ve −31 görünen üründe birleşik fark −1', async () => {
   stok[1]['102'] = 80;
   rafta('102', 'KAT-3', 40); rafta('102', 'KAT-2', 40);
   const [a, b] = [oturum(), oturum()];
   say(a, 'sefa', 'KAT-3', [['102', 30]]); await oku();
-  assert.strictEqual(depo.sayimOzet(a).urunler[0].fark, -10);
+  assert.strictEqual(depo.sayimOzet(a).urunler[0].fark, -50);
   say(b, 'batuhan', 'KAT-2', [['102', 49]]); await oku();
+  assert.strictEqual(depo.sayimOzet(b).urunler[0].fark, -31);
   assert.strictEqual((await urun([a, b], '102')).fark, -1);
   await duzelt([a, b], ['102']);
   assert.strictEqual(stok[1]['102'], 79);
 });
 
 for (const sira of ['AB', 'BA']) {
-  test(`tek tek düzeltmede de çift yazılmaz (${sira}): öteki sayımın eski farkı yenilenir`, async () => {
+  test(`parça parça sayılan ürün tek sayımdan yazılmaz (${sira}): öteki sayımın malı Vega'dan silinmez`, async () => {
     const pid = sira === 'AB' ? '103' : '104';
     stok[1][pid] = 80;
     rafta(pid, 'KAT-3', 40); rafta(pid, 'KAT-2', 40);
@@ -170,9 +171,14 @@ for (const sira of ['AB', 'BA']) {
     say(s.A, 'sefa', 'KAT-3', [[pid, 30]]); await oku();
     say(s.B, 'batuhan', 'KAT-2', [[pid, 49]]); await oku();
     for (const x of sira) {
-      await depo.sayimUrunDuzelt(s[x], pid).catch((e) => assert.match(e.message, /fark yok/));
-      await oku();
+      await assert.rejects(depo.sayimUrunDuzelt(s[x], pid), /Birleştir/);
+      const f = depo.sayimOzet(s[x]).urunler.find((u) => u.productId === pid).fark;
+      await assert.rejects(birlestir.topluDuzelt(s[x], { urunler: [{ id: pid, fark: f }] }), /Birleştir/);
+      await assert.rejects(depo.sayimOnayla(s[x], { vegaYaz: true, stoknolar: [pid] }), /Birleştir/);
     }
+    assert.strictEqual(stok[1][pid], 80);
+    await duzelt([s.A, s.B], [pid]);
+    await oku();
     assert.strictEqual(stok[1][pid], 79);
     const u = await urun([s.A, s.B], pid);
     assert.strictEqual(u.fark, 0);
@@ -185,16 +191,16 @@ test('biri tek başına düzeltilmiş ürün: birleşik fark yalnız kalanı yaz
   const [a, b] = [oturum(), oturum()];
   say(a, 'sefa', 'KAT-3', [['105', 30]]); await oku();
   await depo.sayimUrunDuzelt(a, '105');
-  assert.strictEqual(stok[1]['105'], 70);
+  assert.strictEqual(stok[1]['105'], 30);
   await oku();
   say(b, 'batuhan', 'KAT-2', [['105', 49]]); await oku();
-  assert.strictEqual((await urun([a, b], '105')).fark, 9);
+  assert.strictEqual((await urun([a, b], '105')).fark, 49);
   const r = await duzelt([a, b], ['105']);
   assert.strictEqual(stok[1]['105'], 79);
   const x = sonuc.hesapla().eksilen.find((k) => k.productId === '105');
   assert.deepStrictEqual([x.fark, x.kayitlar.length], [-1, 2], 'iki fişin toplamı');
   await birlestir.geriAl(r.id);
-  assert.strictEqual(stok[1]['105'], 70, 'yalnız birleşik fiş silinir');
+  assert.strictEqual(stok[1]['105'], 30, 'yalnız birleşik fiş silinir');
   assert.ok(depo.sayimOzet(a).urunler[0].duzeltildi, 'önceki satır düzeltmesi yerinde');
 });
 

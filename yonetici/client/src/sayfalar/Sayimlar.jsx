@@ -237,7 +237,7 @@ function KapsamKarti({ k }) {
 }
 
 // Sayılmayan raflar: "TK1-BJ-84 (sistemde 1)". Program fark hesabında bu kaydı olduğu gibi var sayar.
-const rafListe = (raflar) => raflar.map((r) => `${r.shelf} (sistemde ${miktar(r.qty)})`).join(', ');
+const rafListe = (raflar) => raflar.map((r) => `${r.shelf} (sistemde ${miktar(r.qty)}${r.sayim ? `, ${r.sayim} sayımında sayıldı` : ''})`).join(', ');
 
 // Ürün bazlı sayımda (yeniden sayım dahil) sayılacak ürünler, üç ayrı bölümde: hiç sayılmayan, rafı kalan (eksik), sayılan (soluk).
 function UrunDurumKarti({ d, acik, yenidenSay }) {
@@ -286,15 +286,15 @@ function UrunBolumu({ ad, liste, tur }) {
   );
 }
 
-// En üstteki önemli uyarı: rafı kalan ürünlerde fark (0 görünse bile) kesin değildir.
+// En üstteki önemli uyarı: rafı kalan ürünlerde fark kesin değildir.
 function EksikRafUyarisi({ liste, goster }) {
   if (!liste.length) return null;
   return (
     <div className="notice err uyari-buyuk" style={{ marginBottom: 14 }}>
       <Icon name="warning" />
       <div style={{ flex: 1 }}>
-        <b>DİKKAT: {liste.length} ürünün sayılmayan rafı var. Fark kesin değil, eksik olabilir.</b>
-        <p>Program bu raflardaki malı sayılmış gibi hesaba katıyor. Rafı sayın; rafta ürün yoksa rafı boş (0) olarak gönderin.</p>
+        <b>DİKKAT: {liste.length} ürünün sayılmayan rafı var. Fark kesin değil.</b>
+        <p>Fark yalnız sayılan ile Vega arasındadır; sayılmayan raftaki mal eksik görünür. Rafı sayın; rafta ürün yoksa rafı boş (0) olarak gönderin.</p>
         {liste.slice(0, 5).map((u) => <div key={u.productId}><span className="mono">{u.code}</span>: {rafListe(u.sayilmayanRaflar)}</div>)}
         {liste.length > 5 && <div>+{liste.length - 5} ürün daha</div>}
         <div style={{ marginTop: 8 }}><Btn size="sm" onClick={goster}>Bu ürünleri göster</Btn></div>
@@ -306,10 +306,11 @@ function EksikRafUyarisi({ liste, goster }) {
 /** Fark hücresi: rafı kalan üründe sayı tek başına yazılmaz, "kesin değil" ile birlikte gösterilir. */
 function FarkHucresi({ u }) {
   const eksik = u.sayilmayanRaflar.length > 0;
+  const neden = [eksik && `Sayılmayan raf: ${rafListe(u.sayilmayanRaflar)}`, u.rafaKaldirilacak > 0 && `${miktar(u.rafaKaldirilacak)} adet rafa kaldırılmalı`].filter(Boolean).join(' · ');
   return (
     <td className={`num ${u.fark > 0 ? 'pos' : u.fark < 0 ? 'neg' : 'muted'}`} title={u.donmus ? `Sayım anındaki fark. Şu anki Vega stokuyla: ${isaret(u.farkSimdi)}` : ''}>
       {miktar(u.fark, true)}
-      {eksik && <div title={`Sayılmayan raf: ${rafListe(u.sayilmayanRaflar)}`}><Rozet tur="b-err">Kesin değil</Rozet></div>}
+      {neden && <div title={neden}><Rozet tur="b-err">Kesin değil</Rozet></div>}
     </td>
   );
 }
@@ -329,14 +330,18 @@ function CanliNot({ u, rafsiz = false }) {
   }
   if (u.dondurma === 'BEKLIYOR') return <span title="Sayım gönderildikten sonraki ilk Vega okumasında sayım anındaki fark sabitlenir. O zamana kadar fark şu anki Vega stokuna göre gösterilir."><Rozet tur="b-mute">Vega bekleniyor</Rozet></span>;
   const notlar = [];
-  if (u.donmus && Math.abs(u.duzeltme) > 1e-9) notlar.push(`sayımdan sonra ${isaret(u.duzeltme)} Vega hareketi düşüldü`);
+  if (u.donmus && Math.abs(u.duzeltme) > 1e-9) {
+    const neden = (u.duzeltmeNedeni || []).map((x) => `${x.ad} ${isaret(x.miktar)}`).join(', ');
+    notlar.push(`sayımdan sonra ${isaret(u.duzeltme)} Vega hareketi düşüldü${neden ? ` (${neden})` : ''}`);
+  }
+  if (u.sevkBekleyen > 0) notlar.push(`${miktar(u.sevkBekleyen)} adet siparişe toplandı, sevk bekliyor`);
   if (Math.abs(u.hareketSonra || 0) > 1e-9) notlar.push(`sayıldıktan sonra rafta ${isaret(u.hareketSonra)} (sayılana eklendi)`);
   if (u.zamansiz) notlar.push('eski terminal: sayım saati yok');
   return notlar.length ? <span className="small muted" title={u.donmus ? `Onay anındaki Vega stokuyla fark ${isaret(u.farkSimdi)} olurdu` : ''}>{notlar.join(' · ')}</span> : null;
 }
 
-/** Onayda varsayılan seçim: rafı sayılmayanlar, elle bakılacaklar, Vega'sı beklenenler ve yeniden sayıma verilenler dışındaki farklı ürünler. */
-const temiz = (u) => !u.sayilmayanRaflar.length && !u.kontrol && u.dondurma !== 'BEKLIYOR' && !u.yenidenSayim;
+/** Onayda varsayılan seçim: rafı sayılmayanlar, rafa kaldırılacak malı olanlar, elle bakılacaklar, Vega'sı beklenenler ve yeniden sayıma verilenler dışındaki farklı ürünler. */
+const temiz = (u) => !u.sayilmayanRaflar.length && !u.rafaKaldirilacak && !u.kontrol && u.dondurma !== 'BEKLIYOR' && !u.yenidenSayim;
 
 /** Ürün yeniden sayıma verilmişse: hangi sayımda ve ne durumda olduğu, oraya bağlantı. */
 function YenidenRozet({ u }) {
@@ -474,12 +479,13 @@ function UrunKararPenceresi({ ozet, u, dahil, kapat, tamam, yenidenAc }) {
         <div className="small muted" style={{ marginTop: 4 }}>{s.no} · {s.depoAd}</div>
       </div>
       <div className="row" style={{ gap: 24, flexWrap: 'wrap' }}>
-        <span><span className="muted small">{rafsiz ? 'Sayılan' : 'Olması gereken'}</span><br /><b>{miktar(u.hedef)}</b></span>
+        <span><span className="muted small">Sayılan</span><br /><b>{u.sayilmadi ? '—' : miktar(u.sayilan)}</b></span>
         <span><span className="muted small">Vega</span><br /><b>{miktar(u.vegaStock)}</b></span>
         <span><span className="muted small">Fark</span><br /><b className={u.fark > 0 ? 'pos' : u.fark < 0 ? 'neg' : 'muted'}>{miktar(u.fark, true)}</b></span>
         <span><KararRozet u={u} /><YenidenRozet u={u} /></span>
       </div>
-      {u.sayilmayanRaflar.length > 0 && <div className="notice err"><Icon name="warning" /><p><b>Sayılmayan raf var: {rafListe(u.sayilmayanRaflar)}.</b> Fark kesin değil. Karar vermeden önce bu rafı saydırın.</p></div>}
+      {u.sayilmayanRaflar.length > 0 && <div className="notice err"><Icon name="warning" /><p><b>Sayılmayan raf var: {rafListe(u.sayilmayanRaflar)}.</b> {u.sayilmayanRaflar.some((r) => r.sayim) ? 'Öteki sayımda sayılan mal bu farkta yok; stoğu Sayımlar › Birleştir ekranında iki sayımı seçerek düzeltin.' : 'Fark kesin değil. Karar vermeden önce bu rafı saydırın.'}</p></div>}
+      {u.rafaKaldirilacak > 0 && <div className="notice err"><Icon name="warning" /><p><b>{miktar(u.rafaKaldirilacak)} adet rafa kaldırılmayı bekliyor; sayılana girmedi.</b> Mal depodaysa önce rafa kaldırın. Şimdi düzeltirseniz bu mal da Vega'dan düşer.</p></div>}
       {u.bekleyenSupheli && <div className="notice warn"><Icon name="warning" /><p>{BEKLEYEN_UYARI}</p></div>}
       {u.kontrol && !u.bekleyenSupheli && <div className="notice warn"><Icon name="warning" /><p>Sayım sırasında Vega'da bu ürüne ait, ne zaman olduğu belirsiz hareket var; fark kesin değil. Önce sayıma göndermeniz önerilir.</p></div>}
       {u.dondurma === 'BEKLIYOR' && <div className="notice info"><Icon name="info" /><p>Vega farkı henüz sabitlenmedi; fark şu anki Vega stokuna göre gösteriliyor.</p></div>}
@@ -552,7 +558,8 @@ function OnayPenceresi({ ozet, dahil, kapat, tamam }) {
   const farkli = ozet.urunler.filter((u) => u.vegadaVar && Math.abs(u.fark) > 1e-9);
   const [secili, setSecili] = useState(() => new Set(farkli.filter(temiz).map((u) => u.productId)));
   const yenidenSay = farkli.filter((u) => u.yenidenSayim).length;
-  const disarida = farkli.filter((u) => !temiz(u) && !u.yenidenSayim && !u.sayilmayanRaflar.length).length;
+  const disarida = farkli.filter((u) => !temiz(u) && !u.yenidenSayim && !u.sayilmayanRaflar.length && !u.rafaKaldirilacak).length;
+  const kaldirilacak = farkli.filter((u) => u.rafaKaldirilacak > 0).length;
   const eksik = ozet.urunler.filter((u) => u.sayilmayanRaflar.length);
   const supheli = ozet.urunler.filter((u) => u.bekleyenSupheli).length;
   const donmus = ozet.urunler.some((u) => u.donmus);
@@ -583,6 +590,7 @@ function OnayPenceresi({ ozet, dahil, kapat, tamam }) {
           : 'Fark, fiş kesilirken Vega\'daki o anki stoka göre yeniden hesaplanır.'} Artı fark sayım giriş (93), eksi fark sayım çıkış (94) fişine gider.</span></span>
       </label>
       {eksik.length > 0 && <div className="notice err"><Icon name="warning" /><p><b>{eksik.length} ürünün sayılmayan rafı var; farkları kesin değil.</b> Bu ürünler varsayılan olarak seçilmedi: {eksik.slice(0, 8).map((u) => u.code).join(', ')}{eksik.length > 8 ? ' …' : ''}</p></div>}
+      {kaldirilacak > 0 && <div className="notice err"><Icon name="warning" /><p><b>{kaldirilacak} ürünün rafa kaldırılacak malı var.</b> Varsayılan olarak seçilmedi: yazılırsa o mal da Vega'dan düşer.</p></div>}
       {supheli > 0 && <div className="notice warn"><Icon name="warning" /><p>{supheli} üründe rafa bekleyen kayıt Vega ile uyuşmuyor; eksik ya da fazla gizlenmiş olabilir. Onaylamadan önce "Elle bakılacaklar" süzgecinden bakın.</p></div>}
       {vegaYaz && !durum?.vega.ok && <div className="notice err"><Icon name="wifiOff" /><p>Vega'ya şu an ulaşılamıyor.</p></div>}
       {vegaYaz && rafsiz && <div className="notice warn"><Icon name="warning" /><p>Seçili ürünlerin Vega stoku terminallerin saydığı toplama çekilir. {dahil ? 'Hiç okutulmayan stoklu ürünler listede; seçilirse 0\'a çekilir.' : 'Hiç okutulmayan ürünler fişe girmez (sayım ekranında "Sayılmayan stoklu ürünleri ekle" işaretlenirse listeye gelir ve 0 sayılır).'}</p></div>}
@@ -593,7 +601,7 @@ function OnayPenceresi({ ozet, dahil, kapat, tamam }) {
             <b>{secili.size} ürün seçili</b>
             <span className="muted">· {giris} giriş · {cikis} çıkış</span>
             <div style={{ flex: 1 }} />
-            {disarida + yenidenSay + eksik.length > 0 && <Btn size="sm" onClick={() => setSecili(new Set(farkli.filter(temiz).map((u) => u.productId)))} title="Elle bakılacak, Vega'sı beklenen ve yeniden sayıma verilen ürünler hariç">Temizler</Btn>}
+            {disarida + yenidenSay + kaldirilacak + eksik.length > 0 && <Btn size="sm" onClick={() => setSecili(new Set(farkli.filter(temiz).map((u) => u.productId)))} title="Elle bakılacak, Vega'sı beklenen ve yeniden sayıma verilen ürünler hariç">Temizler</Btn>}
             <Btn size="sm" onClick={() => setSecili(new Set(farkli.map((u) => u.productId)))}>Hepsi</Btn>
             <Btn size="sm" onClick={() => setSecili(new Set())}>Hiçbiri</Btn>
           </div>
@@ -601,16 +609,16 @@ function OnayPenceresi({ ozet, dahil, kapat, tamam }) {
           {yenidenSay > 0 && <div className="notice info"><Icon name="info" /><p>{yenidenSay} ürün yeniden sayıma verildi, varsayılan seçilmedi. Bu ürünlerin farkı için yeniden sayımı onaylayın; yine de buradan seçebilirsiniz.</p></div>}
           <div className="tbl-scroll" style={{ maxHeight: 320, border: '1px solid var(--line)', borderRadius: 8 }}>
             <table className="tbl">
-              <thead><tr><th /><th>Ürün</th><th className="num">{rafsiz ? 'Sayılan' : 'Olması gereken'}</th><th className="num">Vega</th><th className="num">Fark</th><th>Not</th></tr></thead>
+              <thead><tr><th /><th>Ürün</th><th className="num">Sayılan</th><th className="num">Vega</th><th className="num">Fark</th><th>Not</th></tr></thead>
               <tbody>
                 {farkli.map((u) => (
                   <tr key={u.productId}>
                     <td style={{ width: 34 }}><input type="checkbox" checked={secili.has(u.productId)} onChange={() => setSecili((s) => { const n = new Set(s); n.has(u.productId) ? n.delete(u.productId) : n.add(u.productId); return n; })} /></td>
                     <td><div className="name">{u.name}</div><div className="code">{u.code}</div></td>
-                    <td className="num">{miktar(u.hedef)}</td>
+                    <td className="num">{u.sayilmadi ? '—' : miktar(u.sayilan)}</td>
                     <td className="num">{miktar(u.vegaStock)}</td>
                     <td className={`num ${u.fark > 0 ? 'pos' : 'neg'}`}>{miktar(u.fark, true)}</td>
-                    <td>{u.sayilmayanRaflar.length > 0 && <Rozet tur="b-err">Sayılmayan raf</Rozet>}<YenidenRozet u={u} /><CanliNot u={u} rafsiz={rafsiz} /></td>
+                    <td>{u.sayilmayanRaflar.length > 0 && <Rozet tur="b-err">Sayılmayan raf</Rozet>}{u.rafaKaldirilacak > 0 && <Rozet tur="b-err">{miktar(u.rafaKaldirilacak)} rafa kaldırılacak</Rozet>}<YenidenRozet u={u} /><CanliNot u={u} rafsiz={rafsiz} /></td>
                   </tr>
                 ))}
                 {farkli.length === 0 && <tr><td colSpan={6} className="empty">Vega ile fark yok.</td></tr>}
@@ -707,7 +715,7 @@ function TopluDuzeltPenceresi({ ozet, urunler, dahil, kapat, tamam }) {
         <div className="notice warn">
           <Icon name="warning" />
           <div>
-            <p style={{ marginTop: 0 }}><b>{kesinDegil.length} ürünün farkı kesin değil</b> (sayılmayan raf, elle bakılacak, Vega bekleyen ya da yeniden sayılan): {kesinDegil.slice(0, 6).map((u) => u.code).join(', ')}{kesinDegil.length > 6 ? ' …' : ''}</p>
+            <p style={{ marginTop: 0 }}><b>{kesinDegil.length} ürünün farkı kesin değil</b> (sayılmayan raf, rafa kaldırılacak mal, elle bakılacak, Vega bekleyen ya da yeniden sayılan): {kesinDegil.slice(0, 6).map((u) => u.code).join(', ')}{kesinDegil.length > 6 ? ' …' : ''}</p>
             <label className="check"><input type="checkbox" checked={hepsi} onChange={(e) => setHepsi(e.target.checked)} /><span>Bunları da Vega'ya yaz</span></label>
           </div>
         </div>
@@ -816,7 +824,7 @@ export function SayimDetay({ id, yenileListe }) {
                 />
                 <Secim deger={gorunum} degis={setGorunum} secenekler={[['urun', 'Ürün bazında'], ['raf', rafsiz ? 'Terminal bazında' : 'Raf bazında']]} />
                 {gorunum === 'urun' && s.status !== 'APPROVED' && (
-                  <label className="check" title={rafsiz ? 'Hiç okutulmayan ama Vega\'da stoğu olan ürünler de listeye girer ve 0 sayılır' : 'Genel sayımda: hiç okutulmayan ama Vega\'da stoğu olan ürünler de listeye girer (olması gereken = raflardaki + bekleyen)'}>
+                  <label className="check" title={rafsiz ? 'Hiç okutulmayan ama Vega\'da stoğu olan ürünler de listeye girer ve 0 sayılır' : 'Genel sayımda: hiç okutulmayan ama Vega\'da stoğu olan ürünler de listeye girer (fark = raflardaki kayıt + bekleyen − Vega)'}>
                     <input type="checkbox" checked={dahil} onChange={(e) => setDahil(e.target.checked)} /><span>Sayılmayan stoklu ürünleri ekle{rafsiz ? ' (0 sayılır)' : ''}</span>
                   </label>
                 )}
@@ -858,20 +866,18 @@ export function SayimDetay({ id, yenileListe }) {
                 ) : (
                   <div className="tbl-wrap tbl-scroll sayim-tablo">
                     <table className="tbl">
-                      <thead><tr>{yenidenSayilabilir && <th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} onChange={hepsiniCevir} title="Görünen ürünlerin hepsini işaretle" /></th>}<th>Ürün</th><th>Sayılan raflar</th><th className="num">Sayılan</th><th className="num">Diğer raflar</th><th className="num">Rafa kaldırılacak</th><th className="num">Olması gereken</th><th className="num">Vega</th><th className="num">Fark</th><th>Not</th>{islemAcik && <th style={{ width: 1 }}>İşlem</th>}</tr></thead>
+                      <thead><tr>{yenidenSayilabilir && <th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} onChange={hepsiniCevir} title="Görünen ürünlerin hepsini işaretle" /></th>}<th>Ürün</th><th>Sayılan raflar</th><th className="num">Sayılan</th><th className="num">Vega</th><th className="num">Fark</th><th className="num">Rafa kaldırılacak</th><th>Not</th>{islemAcik && <th style={{ width: 1 }}>İşlem</th>}</tr></thead>
                       <tbody>
                         {urunler.map((u) => (
                           <tr key={u.productId} className={`click${u.sayilmayanRaflar.length ? ' eksik' : ''}`} onClick={() => (window.location.hash = `/urun/${u.productId}`)}>
                             {yenidenSayilabilir && <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={sec.has(u.productId)} onChange={() => secCevir(u.productId)} /></td>}
                             <td><div className="name">{u.name}</div><div className="code">{u.code}</div></td>
-                            <td className="mono small">{u.sayilmadi ? <Rozet tur="b-mute">sayılmadı</Rozet> : u.raflar.join(', ')}{u.sayilmayanRaflar.map((r) => <div key={r.shelf}><Rozet tur="b-err">{r.shelf} sayılmadı</Rozet></div>)}</td>
-                            <td className="num">{miktar(u.sayilan)}</td>
-                            <td className="num">{u.digerRaflar ? miktar(u.digerRaflar) : ''}</td>
-                            <td className="num">{u.bekleyenSayilan ? miktar(u.bekleyenSayilan) : ''}{u.bekleyen - u.bekleyenSayilan > 1e-9 && <div className="small muted" title="Rafa kaldırılmayı bekliyor görünen ama Vega stokunda karşılığı olmayan miktar: Rafa Kaldır'dan geçmeden rafa konmuş ya da satılmış olabilir. Farka katılmaz.">{miktar(u.bekleyen - u.bekleyenSayilan)} sayılmadı</div>}</td>
-                            <td className="num">{miktar(u.hedef)}</td>
+                            <td className="mono small">{u.sayilmadi ? <Rozet tur="b-mute">sayılmadı</Rozet> : u.raflar.join(', ')}{u.sayilmayanRaflar.map((r) => <div key={r.shelf}><Rozet tur="b-err">{r.sayim ? `${r.shelf}: ${miktar(r.qty)} (${r.sayim} sayımında)` : `${r.shelf} sayılmadı${r.qty > 0 ? ` (sistemde ${miktar(r.qty)})` : ''}`}</Rozet></div>)}</td>
+                            <td className="num">{u.sayilmadi ? '—' : miktar(u.sayilan)}</td>
                             <td className="num">{miktar(u.vegaStock)}</td>
                             <FarkHucresi u={u} />
-                            <td><KararRozet u={u} /><YenidenRozet u={u} /><CanliNot u={u} /></td>
+                            <td className="num">{u.rafaKaldirilacak ? miktar(u.rafaKaldirilacak) : ''}{u.bekleyen - u.bekleyenSayilan > 1e-9 && <div className="small muted" title="Rafa kaldırılmayı bekliyor görünen ama Vega stokunda karşılığı olmayan miktar: Rafa Kaldır'dan geçmeden rafa konmuş ya da satılmış olabilir.">{miktar(u.bekleyen - u.bekleyenSayilan)} eski kayıt</div>}</td>
+                            <td className="not-sutun"><KararRozet u={u} /><YenidenRozet u={u} /><CanliNot u={u} /></td>
                             {islemAcik && <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}><Btn size="sm" icon="edit" onClick={() => setKararU(u)} title="Sayımı kabul et · Stoğu düzelt · Sayıma gönder">İşlem</Btn></td>}
                           </tr>
                         ))}

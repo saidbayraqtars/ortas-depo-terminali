@@ -84,6 +84,26 @@ function birlestir(eski, yeni) {
   return { satirlar: [...m.values()].filter((x) => Math.abs(x.kalan) > EPS).map(({ depo, stokno, kalan }) => ({ depo, stokno, kalan })), depolar };
 }
 
+/**
+ * Yıl devri mal hareketi değildir; canlı sayımda eski yılın sayımdan sonraki kayıtları yalnız yeni yıla taşınan stok onları içeriyorsa
+ * sayılır. Devir fişi eski yılın bakiyesine eşit değilse (kayıt devirden sonra girilmiş ya da devir elle düzeltilmiş) o kayıt bugünkü Vega
+ * stokunda yoktur; düşülürse fark yanlış çıkar (Ortaş, 2027-01-02: sayılan 6, Vega 7, fark −4).
+ * `satirlar`: bir ürünün depoları [{ eski, acilis, acilisAdet, ocak1 }] (`acilis`: açılış fişlerinin toplamı, `ocak1`: 1 Ocak tarihli stok
+ * giriş/çıkış). `birlesik`: açılışı gelmeyen depo eski bakiyesiyle mi okunuyor. Dönen: eski yılın kayıtları sayılır mı.
+ */
+function eskiHareketSayilir(satirlar, birlesik) {
+  let eski = 0;
+  let tasinan = 0;
+  for (const s of satirlar) {
+    eski += s.eski;
+    tasinan += s.acilisAdet > 0 ? s.acilis : ocak1Acilis(s) ? s.ocak1 : birlesik ? s.eski : 0;
+  }
+  return Math.abs(tasinan - eski) <= EPS;
+}
+
+/** Devri 1 Ocak tarihiyle girilmiş ürün: 31.12 tarihli açılışı yok, 1 Ocak'taki stok fişi eski bakiyeye eşit (birlestir ile aynı kural). */
+const ocak1Acilis = (s) => !(s.acilisAdet > 0) && Math.abs(s.ocak1) > EPS && Math.abs(s.ocak1 - s.eski) <= EPS;
+
 /** İki sıra numarası arasındaki kayıtların hangi dönemde hangi IND aralığına düştüğü: [{ donem, alt, ust }] (alt < IND <= ust; ust null = sonuna kadar). */
 function araliklar(plan, liste, altSira, ustSira) {
   const a = siraCoz(altSira);
@@ -105,4 +125,4 @@ function fisTarihi(yil, simdi) {
   return yil && yil < simdi.getFullYear() ? new Date(yil, 11, 31) : bugun;
 }
 
-module.exports = { ESKI_YIL, siraNo, siraCoz, sec, okunacak, devirAyi, birlestir, araliklar, fisTarihi };
+module.exports = { ESKI_YIL, siraNo, siraCoz, sec, okunacak, devirAyi, birlestir, eskiHareketSayilir, ocak1Acilis, araliklar, fisTarihi };

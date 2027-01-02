@@ -1,5 +1,6 @@
 // Sayımda rafa bekleyen kayıt (Ortaş İsmail, 2026-12-24): sayılan 16, Vega 16 iken fark +31 çıkıyordu. Rafa Kaldır'dan geçmeden
-// rafa konan ya da satılan malın bekleyen kaydı kapanmaz; fark hesabına yalnız Vega stokunun raftakini aşan kısmı girer.
+// rafa konan ya da satılan malın bekleyen kaydı kapanmaz. 2027-01-02'den beri fark = sayılan − Vega; gerçekten rafa kaldırılacak mal
+// (Vega stokunun raftakini aşan kısmı) ayrıca gösterilir ve satır varsayılan yazılmaz.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -16,12 +17,12 @@ config.update({ vega: { depo: 1 } });
 db.open(path.join(dir, 'depo.db'), { varsayilanDepo: 1 });
 
 const T = Date.now() - 3 * 3600 * 1000;
-// [ürün, sayılan (raf), Vega, rafa bekleyen, beklenen fark, hesaba giren bekleyen, elle bak]
+// [ürün, sayılan (raf), Vega, rafa bekleyen, beklenen fark, rafa kaldırılacak, elle bak]
 const DURUM = [
   ['101', 16, 16, 31, 0, 0, false], // İsmail'in ürünü: eski kayıt, fark yok
-  ['102', 10, 15, 5, 0, 5, false], // gerçekten bekleyen mal sayılır
-  ['103', 14, 16, 31, 0, 2, true], // 2 eksik gerçek olabilir: gizlenmez, elle bakılır
-  ['104', 10, 20, 3, -7, 3, false], // bekleyen eksiğin bir kısmını kapatır, kalanı görünür
+  ['102', 10, 15, 5, -5, 5, false], // 5'i rafa kaldırılacak: fark Vega'ya göre, nedeni yanında
+  ['103', 14, 16, 31, -2, 2, true], // 2 eksik gerçek olabilir: gizlenmez, elle bakılır
+  ['104', 10, 20, 3, -10, 3, false], // eksiğin 3'ü rafa kaldırılacak
   ['105', 18, 16, 31, 2, 0, false], // raftaki fazla olduğu gibi, 31 eklenmeden
 ];
 const goruntu = (stok, filigran) =>
@@ -52,7 +53,7 @@ const denetle = (ad) => {
   for (const [pid, sayilan, v, bek, fark, giren, elle] of DURUM) {
     const u = o.urunler.find((x) => x.productId === pid);
     assert.deepStrictEqual(
-      { sayilan: u.sayilan, bekleyen: u.bekleyen, giren: u.bekleyenSayilan, hedef: u.hedef, fark: u.fark, elle: u.bekleyenSupheli },
+      { sayilan: u.sayilan, bekleyen: u.bekleyen, giren: u.rafaKaldirilacak, hedef: u.hedef, fark: u.fark, elle: u.bekleyenSupheli },
       { sayilan, bekleyen: bek, giren, hedef: v + fark, fark, elle },
       `${ad}: ${pid}`,
     );
@@ -60,9 +61,9 @@ const denetle = (ad) => {
   return o;
 };
 
-test('dondurulmadan: bekleyen tek başına fazla üretmez, gerçek bekleyen sayılır, kısmen uyan elle bakılır', () => {
+test('dondurulmadan: fark sayılan − Vega, bekleyen fazla üretmez, rafa kaldırılacak ayrı görünür, kısmen uyan elle bakılır', () => {
   const o = denetle('canlı');
-  assert.strictEqual(o.toplam.vegaFarkli, 2);
+  assert.strictEqual(o.toplam.vegaFarkli, 4);
   assert.strictEqual(o.toplam.kontrol, 1);
 });
 
@@ -110,5 +111,8 @@ test('eski kuralla dondurulmuş açık sayım düzelir ve onayda yanlış fark y
     vega.sayimYaz = eskiYaz;
   }
   assert.deepStrictEqual(kalemler.sort((a, b) => a.stokno - b.stokno), [{ stokno: 101, fark: 0 }, { stokno: 105, fark: 2 }]);
-  assert.strictEqual(farki('101').fark, 31, 'onaylanmış sayımda kayıtlı fark olduğu gibi durur');
+  assert.strictEqual(farki('101').fark, 0, 'onaylandığı andaki fark durur');
+  assert.strictEqual(farki('104').fark, -10, 'yazılmayan ürünün farkı onaydan sonra değişmez');
+  db.run("UPDATE count_urun SET detay=json_remove(detay, '$.net') WHERE session_id='S1' AND product_id='101'");
+  assert.strictEqual(farki('101').fark, 31, 'eski sürümde onaylanmış sayımda kayıtlı fark olduğu gibi durur');
 });

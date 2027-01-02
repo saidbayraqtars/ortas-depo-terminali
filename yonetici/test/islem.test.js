@@ -101,16 +101,17 @@ test('sayım sayımın deposunda; rafı sayılan değere çeker, sayılmayan ür
   assert.strictEqual(depo.miktar(1, '101', 'B-01-01'), 0);
   const o = depo.sayimOzet('C1');
   const u102 = o.urunler.find((u) => u.productId === '102');
-  // MERKEZ: raflar 5, bekleyen 7 (10 − 3), Vega 10 → bekleyenin 5'i sayılır, fark yok; kalan 2 uyuşmadığı için elle bakılır
+  // MERKEZ: raflar 5, bekleyen 7 (10 − 3), Vega 10 → fark −5, 5'i rafa kaldırılacak; kalan 2 uyuşmadığı için elle bakılır
   assert.strictEqual(u102.bekleyen, 7);
   assert.strictEqual(u102.bekleyenSayilan, 5);
-  assert.strictEqual(u102.hedef, 10);
-  assert.strictEqual(u102.fark, 0);
+  assert.strictEqual(u102.rafaKaldirilacak, 5);
+  assert.strictEqual(u102.hedef, 5);
+  assert.strictEqual(u102.fark, -5);
   assert.strictEqual(u102.kontrol, true);
   const u101 = o.urunler.find((u) => u.productId === '101');
-  // 101 MERKEZ: A-01-01'de 20 kaldı (ŞUBE'deki 6 sayılmaz); Vega MERKEZ 24 → −4
-  assert.strictEqual(u101.hedef, 20);
-  assert.strictEqual(u101.fark, -4);
+  // 101 MERKEZ: sayılan 0, Vega MERKEZ 24 → −24; A-01-01'deki 20 bu sayımda sayılmadı, fark kesin değil
+  assert.strictEqual(u101.fark, -24);
+  assert.deepStrictEqual(u101.sayilmayanRaflar, [{ shelf: 'A-01-01', qty: 20 }]);
 });
 
 test('terminalde başlatılan serbest sayım terminalin deposunda, onay bekleyen olarak açılır', () => {

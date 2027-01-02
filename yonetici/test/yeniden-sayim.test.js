@@ -289,3 +289,53 @@ test('yapıştırılan kodlar: rafı olmayanın kimliği de döner', () => {
   const u = depo.urunRaflari(1, 'YF-1042\nYOK-1\nYOK-1\nOLMAYAN');
   assert.deepStrictEqual([u.rafsiz, u.rafsizUrun, u.bulunamayan], [['YOK-1'], ['105'], ['OLMAYAN']]);
 });
+
+// İsmail 2027-01-02: "ürünün 2 raf adresi var; 1. rafa gitti baktı yok, 2. rafa gidecek göstermiyor".
+const adres = (d, pid, raf, kaynak) => db.run('INSERT INTO product_home(depo, product_id, shelf, source, updated_at) VALUES(?,?,?,?,?)', d, pid, raf, kaynak, Date.now());
+const raflari = (sid, pid) => db.get('SELECT shelves FROM count_product WHERE session_id=? AND product_id=?', sid, pid).shelves.split(',').sort();
+
+test('ikinci raf adresi stoksuz olsa da sayıma girer; başka deponun bölgesindeki liste kopyası girmez', () => {
+  depo._goruntuKur({ surum: 2, at: Date.now(), depolar: [{ ind: 1, ad: 'MERKEZ' }, { ind: 2, ad: 'TOYBELEN' }], products: [
+    { id: '101', code: 'YF-1042', name: 'Yağ filtresi', unit: 'Adet' },
+    { id: '201', code: 'IKI-1', name: 'İki adresli', unit: 'Adet' },
+  ], stock: { 1: { 201: 3 } }, moved: [], barcodes: {}, receipts: [] });
+  for (const r of ['A-07', 'A-08', 'A-09', 'TK2-X-7']) depo.rafEkle(1, r);
+  depo.rafEkle(2, 'TK2-X-7');
+  db.tx(() => depo.miktarAyarla(2, '101', 'TK2-X-7', 2, { kind: 'ADJUST', ts: T }));
+  koy('201', 'A-07', 3);
+  adres(1, '201', 'A-08', 'IMPORT');
+  adres(1, '201', 'A-09', 'ADMIN');
+  adres(1, '201', 'TK2-X-7', 'IMPORT');
+  oturum('Z1');
+  assert.ok(gonder('COUNT_SUBMIT', { sessionId: 'Z1', no: 'SAY-Z1', depot: 1, shelves: ['A-07'], lines: [{ shelf: 'A-07', productId: '201', system: 3, counted: 2 }] })[0].ok);
+  const r = depo.yenidenSayimAc('Z1', { urunler: ['201'] });
+  assert.deepStrictEqual(raflari(r.id, '201'), ['A-07', 'A-08', 'A-09']);
+  assert.strictEqual(db.get('SELECT scope FROM count_session WHERE id=?', r.id).scope, 'A-07,A-08,A-09', 'ikinci raf okutulunca "bu sayımda değil" denmez');
+  const e = depo.urunSayimiAc(1, { urunler: ['201'] });
+  assert.deepStrictEqual(raflari(e.id, '201'), ['A-07', 'A-08', 'A-09']);
+});
+
+test('bakılan rafta ürün yoksa 0 sayılmış yazılır, liste adresi silinmez; bakılmayan rafı eksik görünür', () => {
+  const r = depo.yenidenSayimAc('Z1', { urunler: ['201'] });
+  const say = (raf, lines = []) => {
+    const t = Date.now();
+    const [c] = gonder('COUNT_SUBMIT', { sessionId: r.id, no: r.no, depot: 1, shelves: [raf], lines, shelfTimes: [{ shelf: raf, start: t - 1000, end: t }] });
+    assert.ok(c.ok, c.error);
+    return depo.sayimOzet(r.id);
+  };
+  let o = say('A-08');
+  assert.deepStrictEqual([o.urunDurum[0].sayildi, o.urunDurum[0].raflar.map((x) => x.shelf)], [true, ['A-07', 'A-09']]);
+  assert.strictEqual(db.get("SELECT counted FROM count_line WHERE session_id=? AND shelf='A-08' AND product_id='201'", r.id).counted, 0);
+  assert.ok(db.get("SELECT 1 FROM product_home WHERE depo=1 AND product_id='201' AND shelf='A-08'"), 'liste adresi durur');
+  say('A-07');
+  o = say('A-09', [{ shelf: 'A-09', productId: '201', system: 0, counted: 3 }]);
+  assert.deepStrictEqual([o.urunDurum[0].kalanRaf, o.urunler[0].sayilan, o.urunler[0].sayilmayanRaflar], [0, 3, []]);
+});
+
+test('zaman göndermeyen terminal: rafa sonradan konan mal aranan ürün diye sıfırlanmaz', () => {
+  const r = depo.yenidenSayimAc('Z1', { urunler: ['201'] });
+  koy('201', 'A-08', 5);
+  db.run("UPDATE location SET updated_at=? WHERE depo=1 AND product_id='201' AND shelf='A-08'", Date.now() + 60000);
+  assert.ok(gonder('COUNT_SUBMIT', { sessionId: r.id, no: r.no, depot: 1, shelves: ['A-08'], lines: [] })[0].ok);
+  assert.strictEqual(db.get("SELECT qty FROM location WHERE depo=1 AND product_id='201' AND shelf='A-08'").qty, 5);
+});

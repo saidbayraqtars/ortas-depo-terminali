@@ -104,7 +104,7 @@ test('çevrimdışı terminalin eski sayımı, aynı rafın başkasınca sonrada
 });
 
 test('Vega stoku düzeltildikten sonra çevrimdışı terminalin rafı gelirse aynı fark ikinci kez doğmaz', async () => {
-  // G-2 49 + G-3 30 = 79, Vega 80. G-3 henüz gelmeden (raf kaydı 30) stok düzeltilir: Vega 79 olur.
+  // G-2 49 + G-3 30 = 79, Vega 80. G-3 henüz gelmeden stok düzeltilir: Vega sayılana (49) çekilir.
   oturum('G');
   for (const r of ['G-2', 'G-3']) depo.rafEkle(1, r, {});
   db.tx(() => depo.miktarAyarla(1, '101', 'G-3', 30, { kind: 'ADJUST', ts: Date.now() - 20 * SAAT }));
@@ -113,20 +113,20 @@ test('Vega stoku düzeltildikten sonra çevrimdışı terminalin rafı gelirse a
   const eskiH = vega.sayimHareketleri;
   const eskiY = vega.sayimYaz;
   vega.sayimHareketleri = async () => [];
-  vega.sayimYaz = async (c, k) => ({ docs: [{ belgeNo: 'T1', giris: false }], lines: k.map((x) => ({ stokno: x.stokno, once: 80, hedef: 79, fark: -1 })) });
+  vega.sayimYaz = async (c, k) => ({ docs: [{ belgeNo: 'T1', giris: false }], lines: k.map((x) => ({ stokno: x.stokno, once: 80, hedef: 49, fark: -31 })) });
   try {
     goruntu({ 101: 80 }, 510);
     await depo.sayimDondur();
-    assert.strictEqual(depo.sayimOzet('G').urunler.find((u) => u.productId === '101').fark, -1);
+    assert.strictEqual(depo.sayimOzet('G').urunler.find((u) => u.productId === '101').fark, -31);
     await depo.sayimUrunDuzelt('G', '101');
-    // Çevrimdışı terminal bağlandı: G-3'te gerçekten 30 saymış. Vega artık 79; fiş 94 sayımdan sonra görünüyor.
+    // Çevrimdışı terminal bağlandı: G-3'te gerçekten 30 saymış. Vega artık 49; fiş 94 sayımdan sonra görünüyor.
     assert.ok(yolla(islem('G', 'veli', 'G-3', [['101', 30]], Date.now() - 3 * SAAT)).ok);
-    vega.sayimHareketleri = async () => [{ stokno: '101', ind: 520, tip: 94, miktar: -1 }];
-    goruntu({ 101: 79 }, 530);
+    vega.sayimHareketleri = async () => [{ stokno: '101', ind: 520, tip: 94, miktar: -31 }];
+    goruntu({ 101: 49 }, 530);
     await depo.sayimDondur();
     const u = depo.sayimOzet('G').urunler.find((x) => x.productId === '101');
     assert.strictEqual(u.sayilan, 79);
-    assert.strictEqual(u.fark, 0);
+    assert.strictEqual(u.fark, 30);
   } finally {
     vega.sayimHareketleri = eskiH;
     vega.sayimYaz = eskiY;

@@ -1041,8 +1041,8 @@ function yoneticiApi() {
       return csv(res, `${o.oturum.no}-raflar.csv`, ['Raf', 'Kod', 'Ad', 'Önceki', 'Sayılan', 'Fark', 'Sayan', 'Cihaz', 'Zaman'],
         o.satirlar.map((l) => [l.shelf, l.urunKod, l.urunAd, l.server_before, l.counted, l.fark, l.user, l.device, tarihSaat(l.submitted_at)]));
     }
-    csv(res, `${o.oturum.no}-urunler.csv`, ['Kod', 'Ad', 'Birim', 'Sayılan', 'Diğer raflar', 'Rafa kaldırılacak', 'Olması gereken', 'Vega stok', 'Fark', 'Sayılmayan raf (fark kesin değil)', 'Durum'],
-      o.urunler.map((u) => [u.code, u.name, u.unit, u.sayilan, u.digerRaflar, u.bekleyenSayilan, u.hedef, u.vegaStock, u.fark, u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', '), u.kontrol ? 'Elle bak' : '']));
+    csv(res, `${o.oturum.no}-urunler.csv`, ['Kod', 'Ad', 'Birim', 'Sayılan', 'Vega stok', 'Fark', 'Rafa kaldırılacak', 'Sayılmayan raf (fark kesin değil)', 'Durum'],
+      o.urunler.map((u) => [u.code, u.name, u.unit, u.sayilan, u.vegaStock, u.fark, u.rafaKaldirilacak, u.sayilmayanRaflar.map((r) => `${r.shelf} (${r.qty})`).join(', '), u.kontrol ? 'Elle bak' : '']));
   }));
   // Excel: stok kodu, sayılan, seçilen depoların Vega stoku (depolar=1,108,110; boş = kullanılan bütün depolar).
   r.get('/sayim/:id/xlsx', sar(async (req, res) => {
@@ -1458,6 +1458,7 @@ async function baslat({ veriKlasoru, apkKlasoru, arayuz, host = '0.0.0.0', port 
   }
   try {
     depo.sayimAdresleri();
+    depo.devirFarklariniTazele();
   } catch (e) {
     log.hata('Sayılan rafların adresleri verilemedi', e);
   }

@@ -116,7 +116,8 @@ test('ayrı sayımlarda sayılan raflar: önce gönderenin farkı "kesin değil"
   gonder('P2', 'ali', 'P-2', [['105', 6]]);
   const u = (sid) => depo.sayimOzet(sid).urunler.find((x) => x.productId === '105');
   assert.ok(u('P1').sayilmayanRaflar.some((r) => r.shelf === 'P-2'));
-  assert.strictEqual(u('P2').hedef, 10, 'olması gereken stok iki rafın toplamıdır');
+  assert.strictEqual(u('P2').hedef, 6, 'yalnız bu sayımda sayılan');
+  assert.deepStrictEqual(u('P2').sayilmayanRaflar.filter((r) => r.sayim).map((r) => [r.shelf, r.qty]), [['P-1', 4]], 'öteki rafın başka sayımda sayıldığı görünür');
 });
 
 test('kendi aynı sayımda gönderdiği raf da toplama girer (sayım kapanıp yeniden açılınca terminalde satırı kalmaz)', () => {

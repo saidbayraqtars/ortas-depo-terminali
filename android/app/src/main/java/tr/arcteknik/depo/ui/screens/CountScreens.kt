@@ -150,6 +150,19 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
         val counted = lines.map { it.product.id }.toSet()
         contents.filter { it.product.id !in counted }
     }
+    // Ürün bazlı sayım (yeniden sayım): açık rafta sayılacak ürünler. Önceki sayımda 0 çıkan ürünün rafta ne stoku ne adresi görünür; raf
+    // içeriğinden bulunamaz, sunucunun verdiği raflardan gelir (İsmail, 2027-01-02: "rafa giriyor, ürünleri göremiyor"). null: hazırlanıyor.
+    val work = session != null && !arrange && !session.shelfless && session.products.isNotEmpty()
+    val given by produceState<Map<String, List<String>>?>(null, session?.productShelvesJson) {
+        value = withContext(Dispatchers.IO) { if (work) session!!.productShelves() else emptyMap() }
+    }
+    val shelfWork by key(shelf) {
+        produceState<List<WorkItem>?>(null, version, given) {
+            val s = shelf
+            val g = given
+            if (work && s != null && g != null) value = withContext(Dispatchers.IO) { shelfWorkItems(vm, session!!, s, g) }
+        }
+    }
     // Canlı sayım: rafın açıldığı andaki içerik; sonradan konan ürün "beklenen" listesinde ayrıca belirtilir.
     val snap = remember(version, shelf) { if (arrange) null else shelf?.let { db.shelfSnapshot(sessionId, it) } }
     // Raf Düzenle: satırın altında rafta daha önce kaç adet olduğu yazar (okutulan, üstüne eklenir).
@@ -272,7 +285,13 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                 // Raf açıkken "Sonraki raf" düğmesi yok (İsmail, 2026-12-18): sonraki rafın etiketi okutulunca o rafa geçilir,
                 // tanımsızsa "Raf eklensin mi?" sorulur; rafı elle bırakmak için kartta "Raf değiştir". Boş raf tek dokunuşla (B10).
                 lines.isEmpty() && shelf !in shelves -> ActionRow(
-                    "Rafı boş say", { vm.repo.markShelfEmpty(sessionId, shelf!!); vm.ok("$shelf boş sayıldı"); shelf = null },
+                    "Rafı boş say", {
+                        // Ürünün bakılmamış başka rafı varsa nereye gidileceği söylenir.
+                        val next = shelfWork.orEmpty().filter { it.otherMissing(shelf!!).isNotEmpty() }
+                        vm.repo.markShelfEmpty(sessionId, shelf!!)
+                        vm.ok("$shelf boş sayıldı" + next.take(3).joinToString("") { "\n${it.product.code} → ${it.otherMissing(shelf!!).joinToString(", ")} rafına da bakın" } + if (next.size > 3) "\n+${next.size - 3} ürün daha" else "")
+                        shelf = null
+                    },
                     "Sayımı bitir", finish, primaryEnabled = shelves.isNotEmpty(),
                 )
                 else -> PrimaryButton("Sayımı bitir", finish)
@@ -421,6 +440,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                 )
                 Text("Tamam, gördüm", color = C.Info, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.focusProperties { canFocus = false }.clickable { elsewhereNote = null }.padding(vertical = 4.dp))
             }
+            if (work) ShelfWork(shelf!!, shelfWork, lines.mapTo(HashSet()) { it.product.id })
             // Boş raf da sayılır (alttaki "Rafı boş say"): rafta sistemde görünen ürün varsa gönderilince 0'a çekilir.
             Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp)) {
                 Caption(if (arrange) "Bu rafta" else "Bu rafta sayılan")
@@ -438,7 +458,8 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                         QtyStepper(l.qty, { vm.repo.setCount(sessionId, shelf!!, l.product, it) }, small = true)
                     }
                 }
-                if (waiting.isNotEmpty()) {
+                // Ürün bazlı sayımda beklenen ürünler yukarıdaki "Bu rafta sayılacak" kartındadır.
+                if (waiting.isNotEmpty() && !work) {
                     Divider()
                     Caption(
                         if (arrange) "Sistemde bu rafta görünüyor, okutulmadı (${waiting.size}) · " + if (keep) "yerinde kalır" else "gönderince raftan çıkar"
@@ -771,17 +792,32 @@ private fun ShelflessCount(vm: AppVm, online: Boolean, version: Int, session: Co
 private class WorkItem(val product: Product, val counted: Boolean, val missing: List<String>, val shelves: List<String>) {
     /** Listedeki yeri: sıradaki sayılacak rafı, kalmadıysa ilk rafı. */
     val sortShelf: String? get() = missing.firstOrNull() ?: shelves.firstOrNull()
+
+    /** [shelf] dışında henüz bakılmamış raflar. */
+    fun otherMissing(shelf: String): List<String> = missing.filter { !it.equals(shelf, ignoreCase = true) }
+}
+
+/** Açık rafta sayılacak ürünler: rafta stoku ya da adresi görünenler + sunucunun bu rafta sayılmasını istedikleri ([given]). */
+private fun shelfWorkItems(vm: AppVm, session: CountSession, shelf: String, given: Map<String, List<String>>): List<WorkItem> {
+    val db = vm.repo.db
+    val ids = db.shelfContents(shelf, session.depot).map { it.product.id }.filter { session.covers(it) } +
+        given.filter { (id, l) -> session.covers(id) && l.any { it.equals(shelf, ignoreCase = true) } }.keys
+    val done = db.countLines(session.id).mapTo(HashSet()) { it.product.id }
+    return workItems(vm, session, done, db.countedShelves(session.id).toSet(), ids.toSet(), given).sortedBy { it.product.name }
 }
 
 /**
  * Sayılacak ürünler raf adresi sırasıyla (İsmail, 2026-12-31: "raf adresi sırası yapsa hızlı hızlı okuturlar"); rafı bilinmeyen sonda, ada
  * göre. Ürün başına sorgu atar, uzun listede saniye sürer: arka planda çağrılır.
  */
-private fun workItems(vm: AppVm, session: CountSession, doneIds: Set<String>, countedShelves: Set<String>): List<WorkItem> {
+private fun workItems(
+    vm: AppVm, session: CountSession, doneIds: Set<String>, countedShelves: Set<String>,
+    products: Set<String> = session.products,
+    given: Map<String, List<String>> = if (session.shelfless) emptyMap() else session.productShelves(),
+): List<WorkItem> {
     val db = vm.repo.db
-    val given = if (session.shelfless) emptyMap() else session.productShelves()
     // Raf → sıra: her karşılaştırmada raf kodu yeniden parçalanmasın.
-    val items = session.products.mapNotNull { db.productById(it, session.depot) }.map { p ->
+    val items = products.mapNotNull { db.productById(it, session.depot) }.map { p ->
         val shelves = if (session.shelfless) emptyList()
         else (db.locationsOf(p.id, session.depot).map { it.shelf } + given[p.id].orEmpty().filter { db.shelfAllowed(it) }).distinct().sortedWith(Kapsam.order)
         // Ürünün rafı okutulmadan gönderildiyse o raf 0 sayılır; yani ürün sayılmıştır.
@@ -797,7 +833,7 @@ private fun missingText(items: List<WorkItem>): String =
 
 /**
  * Ürün bazlı sayımda (yönetici "Yeniden say" ile ya da ürün listesiyle açtığında) sayılacak ürünler, iş emri gibi ve üç ayrı bölümde:
- * sayılmadı, rafı kaldı, sayıldı (soluk). Ürün bazlı değilse (products boş) hiçbir şey göstermez.
+ * rafı kaldı, sayılmadı, sayıldı (soluk). Ürün bazlı değilse (products boş) hiçbir şey göstermez.
  */
 @Composable
 private fun WorkProducts(vm: AppVm, session: CountSession, doneIds: Set<String>, countedShelves: Set<String>) {
@@ -815,10 +851,38 @@ private fun WorkProducts(vm: AppVm, session: CountSession, doneIds: Set<String>,
     val done = items.filter { it.counted && it.missing.isEmpty() }
     Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)) {
         Caption("Sayılacak ürünler (${done.size} / ${session.products.size} tamam)")
+        // Bir rafına bakılıp öteki rafı kalan ürün önce: yarım iş uzun listenin altında kaybolmasın (İsmail, 2027-01-02).
+        WorkSection("RAFI KALDI · BU RAFA DA BAKIN", partial, C.Warn)
         WorkSection("SAYILMADI", none, C.WarnText)
-        WorkSection("EKSİK · RAFI KALDI", partial, C.Warn)
         WorkSection("SAYILDI", done, C.Ok, Modifier.alpha(0.45f))
         if (items.size < session.products.size) Hint("${session.products.size - items.size} ürün bu cihazın ürün listesinde yok; ana veri eşitlenince görünür.", Modifier.padding(bottom = 10.dp))
+    }
+}
+
+/**
+ * Ürün bazlı sayımda açık rafta aranacak ürünler ve varsa bakılmamış öteki rafları. Okutulan ürün listeden düşer (alttaki "Bu rafta
+ * sayılan"a geçer). Sistem adedi yazmaz: kör sayım.
+ */
+@Composable
+private fun ShelfWork(shelf: String, items: List<WorkItem>?, scannedHere: Set<String>) {
+    if (items == null) {
+        Hint("$shelf rafında sayılacak ürünler hazırlanıyor…")
+        return
+    }
+    val left = items.filter { it.product.id !in scannedHere }
+    Card(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)) {
+        Caption("Bu rafta sayılacak (${items.size - left.size} / ${items.size} okutuldu)")
+        if (items.isEmpty()) Hint("Bu rafta sayılacak ürün yok. Listedeki bir ürünü burada bulursanız okutun.")
+        LimitedList(left, { "s" + it.product.id }, limit = LIST_FIRST) { w ->
+            Divider()
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Text(w.product.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                MonoText(w.product.code, size = 12, weight = FontWeight.Medium, color = C.Muted)
+                val other = w.otherMissing(shelf)
+                if (other.isNotEmpty()) Text("Öteki rafı: ${other.joinToString(", ")} · ona da bakın", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.WarnText)
+            }
+        }
+        if (left.isNotEmpty()) Hint("Rafta olmayan ürünü okutmayın; bu rafta 0 sayılır.")
     }
 }
 

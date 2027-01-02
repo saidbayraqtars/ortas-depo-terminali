@@ -157,6 +157,32 @@ const yilBasi = (yil) => new Date(yil, 0, 1);
 /** Yeni yılın açılış (devir) satırı: yılbaşından eski tarihli stok giriş/çıkış fişi. Eski tarihli alış faturası (20) gerçek maldır, açılış değildir. */
 const ACILIS = (a = '') => `(ISNULL(${a}BELGETIPI,0) IN (32,33) AND ${a}TARIH < @yb)`;
 
+/** Devirle gelen her satır: açılış fişinin yanında seri numarası (90) ve devir giriş/çıkış (103/104) satırları da. Hiçbiri mal hareketi değildir. */
+const DEVIR_SATIRI = `(ISNULL(BELGETIPI,0) IN (32,33,90,103,104) AND TARIH < @yb)`;
+
+/** Ürün başına yıl devri: Map(stokno → [{ depo, eski, acilis, acilisAdet, ocak1 }]) (bkz. donem.eskiHareketSayilir). */
+async function devirBilgisi(p, plan, F, depoIn, stoknolar) {
+  const urun = stoknolar.join(',');
+  const yeni = await p.request().input('yb', sql.DateTime, yilBasi(plan.aktif.yil)).query(`
+    SELECT DEPO, STOKNO, SUM(CASE WHEN ${ACILIS()} THEN 1 ELSE 0 END) AS ADET, SUM(CASE WHEN ${DEVIR_SATIRI} THEN ENVANTER ELSE 0 END) AS ACILIS,
+           SUM(CASE WHEN ISNULL(BELGETIPI,0) IN (32,33) AND TARIH >= @yb AND TARIH < DATEADD(day, 1, @yb) THEN ENVANTER ELSE 0 END) AS OCAK1
+    FROM [${F}${dk(plan.aktif.ind)}TBLDEPOENVANTER] WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67 AND STOKNO IN (${urun}) GROUP BY DEPO, STOKNO`);
+  const eski = await p.request().query(`
+    SELECT DEPO, STOKNO, SUM(ENVANTER) AS KALAN FROM [${F}${dk(plan.onceki.ind)}TBLDEPOENVANTER]
+    WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67 AND STOKNO IN (${urun}) GROUP BY DEPO, STOKNO`);
+  const out = new Map();
+  const satir = (stokno, depo) => {
+    const s = String(stokno);
+    if (!out.has(s)) out.set(s, []);
+    let x = out.get(s).find((y) => y.depo === Number(depo));
+    if (!x) out.get(s).push((x = { depo: Number(depo), eski: 0, acilis: 0, acilisAdet: 0, ocak1: 0 }));
+    return x;
+  };
+  for (const r of eski.recordset) satir(r.STOKNO, r.DEPO).eski = Number(r.KALAN) || 0;
+  for (const r of yeni.recordset) Object.assign(satir(r.STOKNO, r.DEPO), { acilis: Number(r.ACILIS) || 0, acilisAdet: Number(r.ADET) || 0, ocak1: Number(r.OCAK1) || 0 });
+  return out;
+}
+
 /** Eski bakiye + yeni yıl, depo ve ürün bazında (donem.birlestir). `ust`: yeni yılda okunacak son IND; `stoknolar`: yalnız bu ürünler. */
 async function birlesikStok(p, plan, F, depolar, { ust = null, stoknolar = null, req = null } = {}) {
   const depoIn = [].concat(depolar).map(Number).filter(Number.isInteger).join(',') || '0';
@@ -545,13 +571,7 @@ function devirDurumu(plan, birlesik, depoAd) {
 
 // ---- Tanı: Vega stoku neden terminalde yok ----------------------------------------------------
 
-// Depo envanterindeki belge türleri (BELGETIPI; stok hareketlerinde aynı sayı IZAHAT). Bilinmeyenler numarasıyla gösterilir.
-const BELGE_TURU = {
-  20: 'Alış faturası', 21: 'Satış faturası', 22: 'Satış iade faturası', 23: 'Alış iade faturası', 26: 'Alış irsaliyesi',
-  27: 'Satış irsaliyesi', 28: 'İade irsaliyesi', 32: 'Stok giriş fişi', 33: 'Stok çıkış fişi', 37: 'Depolar arası transfer',
-  93: 'Sayım giriş fişi', 94: 'Sayım çıkış fişi', 101: 'Perakende satış', 102: 'Perakende satış iadesi', 103: 'Devir girişi',
-  104: 'Devir çıkışı', 128: 'Depo gönderimi', 129: 'Gönderim kabulü',
-};
+const { BELGE_TURU } = require('./belgeturu');
 // Depo hareket fişinden (TBLDEPOHARBASLIK) gelen türler; ayarda "D37" gibi seçilir.
 const DEPO_BELGE = new Set([37, 128, 129]);
 // Stok hareketi türlerinin başlık tabloları (IND = hareketin BELGENO'su, BELGENO = belge numarası).
@@ -712,8 +732,9 @@ async function anlikStok(cfg, stoknolar, depo, req) {
 
 /**
  * Canlı sayım: verilen kartların `altInd` < sıra <= `ustInd` aralığındaki depo envanteri kayıtları (sayım sırasında ve sonrasında
- * Vega'da olan satış, giriş, fiş). Sınırlar filigrandır (donem.siraNo); aralık yılbaşını aşıyorsa iki dönem de okunur, devir açılış fişi
- * mal hareketi olmadığından alınmaz. `depo` tek depo ya da liste. Dönen: [{ stokno, ind, tip, miktar }] (`ind` sıra numarası).
+ * Vega'da olan satış, giriş, fiş). Sınırlar filigrandır (donem.siraNo); aralık yılbaşını aşıyorsa iki dönem de okunur. Yıl devri
+ * mal hareketi değildir, alınmaz; devredilen stokta olmayan eski yıl kaydı da alınmaz (donem.eskiHareketSayilir).
+ * `depo` tek depo ya da liste. Dönen: [{ stokno, ind, tip, miktar }] (`ind` sıra numarası).
  */
 async function sayimHareketleri(cfg, { depo, stoknolar, altInd, ustInd }) {
   const { p, plan, F } = await baglam(cfg.vega);
@@ -724,12 +745,22 @@ async function sayimHareketleri(cfg, { depo, stoknolar, altInd, ustInd }) {
   for (let i = 0; i < stoknolar.length; i += 500) {
     const parca = stoknolar.slice(i, i + 500).map(Number).filter(Number.isInteger);
     if (!parca.length) continue;
+    const devir = plan.onceki ? await devirBilgisi(p, plan, F, depoIn, parca) : null;
     for (const a of aralik) {
+      const yeniYil = a.donem.yil > donem.ESKI_YIL;
+      const eskiDonem = Boolean(devir) && a.donem.ind === plan.onceki.ind;
       const r = await p.request().input('a', sql.Int, a.alt).input('u', sql.Int, a.ust ?? 2147483647).input('yb', sql.DateTime, yilBasi(a.donem.yil || 2000)).query(`
-        SELECT STOKNO, IND, ISNULL(BELGETIPI,0) AS TIP, ENVANTER FROM [${F}${dk(a.donem.ind)}TBLDEPOENVANTER]
+        SELECT STOKNO, DEPO, IND, ISNULL(BELGETIPI,0) AS TIP, ENVANTER,
+               CASE WHEN ISNULL(BELGETIPI,0) IN (32,33) AND TARIH >= @yb AND TARIH < DATEADD(day, 1, @yb) THEN 1 ELSE 0 END AS OCAK1
+        FROM [${F}${dk(a.donem.ind)}TBLDEPOENVANTER]
         WHERE DEPO IN (${depoIn}) AND ISNULL(BELGETIPI,0)<>67 AND IND > @a AND IND <= @u AND STOKNO IN (${parca.join(',')})
-          ${a.donem.yil > donem.ESKI_YIL ? `AND NOT ${ACILIS()}` : ''}`);
-      for (const x of r.recordset) out.push({ stokno: String(x.STOKNO), ind: donem.siraNo(a.donem.yil, x.IND), tip: Number(x.TIP), miktar: Number(x.ENVANTER) || 0 });
+          ${yeniYil ? `AND NOT ${DEVIR_SATIRI}` : ''}`);
+      for (const x of r.recordset) {
+        const d = devir?.get(String(x.STOKNO)) || [];
+        if (eskiDonem && !donem.eskiHareketSayilir(d, plan.birlesik)) continue;
+        if (yeniYil && x.OCAK1 && d.some((y) => y.depo === Number(x.DEPO) && donem.ocak1Acilis(y))) continue;
+        out.push({ stokno: String(x.STOKNO), ind: donem.siraNo(a.donem.yil, x.IND), tip: Number(x.TIP), miktar: Number(x.ENVANTER) || 0 });
+      }
     }
   }
   return out;
