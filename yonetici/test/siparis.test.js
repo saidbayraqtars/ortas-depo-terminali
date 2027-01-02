@@ -13,7 +13,7 @@ const depo = require('../server/depo');
 const siparis = require('../server/siparis');
 
 config.init(path.join(dir, 'config.json'));
-config.update({ vega: { depo: 1 }, siparis: { aktif: true } });
+config.update({ vega: { depo: 1 }, siparis: { aktif: true, secimli: false } });
 db.open(path.join(dir, 'depo.db'), { varsayilanDepo: 1 });
 
 depo._goruntuKur({
@@ -221,4 +221,35 @@ test('çalışan raporu sipariş toplamayı sayar; silinmiş kartlı satır yön
   siparis.esitle([kaynakSiparis(1401, [[31, '999', 1]])]);
   const d = siparis.detay(yerel(1401).id);
   assert.strictEqual(d.satirlar[0].kartYok, true);
+});
+
+test('seçimli çalışma: yalnız yöneticinin gönderdiği sipariş terminale gider, başlanmadıysa geri çekilir', () => {
+  config.update({ siparis: { aktif: true, secimli: true } });
+  siparis.esitle([kaynakSiparis(9001, [[901, '301', 1]]), kaynakSiparis(9002, [[902, '302', 1]])], { tamListe: false });
+  const a = yerel(9001), b = yerel(9002);
+  depo.degisti();
+  assert.strictEqual(terminalSiparis(a.id), undefined, 'gönderilmeden gitmez');
+  assert.strictEqual(siparis.detay(a.id).terminalde, false);
+
+  assert.strictEqual(siparis.terminale(a.id, true).terminalde, true);
+  assert.strictEqual(terminalSiparis(a.id).no, 'BYS-26-009001');
+  assert.strictEqual(terminalSiparis(b.id), undefined, 'öteki sipariş yöneticide kalır');
+  // Vega yeniden okununca gönderim kaybolmaz.
+  siparis.esitle([kaynakSiparis(9001, [[901, '301', 1]])], { tamListe: false });
+  depo.degisti();
+  assert.ok(terminalSiparis(a.id));
+
+  siparis.terminale(a.id, false);
+  assert.strictEqual(terminalSiparis(a.id), undefined);
+
+  siparis.terminale(a.id, true);
+  depo.miktarEkle(1, '301', 'B-03-01', 5, { ts: Date.now(), kind: 'TEST', user: 't' });
+  const r = depo.islemler('TRM-01', 'furkan', [op({ orderId: a.id, depot: 1, picks: [{ line: 1, productId: '301', shelf: 'B-03-01', qty: 1 }] })], { sentAt: Date.now() });
+  assert.ok(JSON.stringify(r).includes('sip-op'));
+  assert.strictEqual(yerel(9001).durum, 'hazir');
+  assert.throws(() => siparis.terminale(a.id, false), /toplanmaya başlanmış/);
+  assert.throws(() => siparis.terminale(a.id, true), /zaten hazırlanmış/);
+  config.update({ siparis: { aktif: true, secimli: false } });
+  depo.degisti();
+  assert.ok(terminalSiparis(b.id), 'ayar kapalıyken hepsi kendiliğinden gider');
 });

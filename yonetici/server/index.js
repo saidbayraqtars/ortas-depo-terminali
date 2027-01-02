@@ -498,7 +498,8 @@ function yoneticiApi() {
           onayBekleyen: db.get("SELECT COUNT(*) AS n FROM count_session WHERE status='CLOSED'").n,
           kullanici: db.get('SELECT COUNT(*) AS n FROM app_user WHERE active=1').n,
           hataliIslem: db.get('SELECT COUNT(*) AS n FROM op WHERE ok=0 AND received_at >= ?', bugun.getTime()).n,
-          siparisBekleyen: db.get("SELECT COUNT(*) AS n FROM siparis WHERE durum='bekliyor'").n,
+          // Seçimli çalışmada yalnız terminale gönderilenler hazırlanacak iştir; ötekiler Vega'da zaten faturalanıp kapanır.
+          siparisBekleyen: db.get(`SELECT COUNT(*) AS n FROM siparis WHERE durum='bekliyor'${siparis.ayar(cfg).secimli ? ' AND terminale_at IS NOT NULL' : ''}`).n,
           siparisHazirlanan: db.get("SELECT COUNT(*) AS n FROM siparis WHERE durum='hazirlaniyor'").n,
           siparisHazir: db.get("SELECT COUNT(*) AS n FROM siparis WHERE durum='hazir'").n,
           rafUyari: db.get('SELECT COUNT(*) AS n FROM raf_uyari WHERE cozum_at IS NULL').n,
@@ -592,6 +593,7 @@ function yoneticiApi() {
         const t = yeni.siparis || (yeni.siparis = {});
         if ('aktif' in b.siparis) t.aktif = Boolean(b.siparis.aktif);
         if ('kismiDahil' in b.siparis) t.kismiDahil = Boolean(b.siparis.kismiDahil);
+        if ('secimli' in b.siparis) t.secimli = Boolean(b.siparis.secimli);
         if ('gun' in b.siparis) t.gun = Math.max(1, Math.min(365, Number(b.siparis.gun) || 30));
         if ('onekler' in b.siparis) {
           const l = (Array.isArray(b.siparis.onekler) ? b.siparis.onekler : String(b.siparis.onekler || '').split(','))
@@ -785,6 +787,8 @@ function yoneticiApi() {
   r.get('/siparisler', sar((req) => siparis.liste({ durum: String(req.query.durum || '') })));
   r.post('/siparisler/yenile', sar(async () => siparis.yenile('elle')));
   r.get('/siparis/:id', sar((req) => siparis.detay(req.params.id)));
+  r.post('/siparis/:id/terminale', sar((req) => siparis.terminale(req.params.id, true)));
+  r.post('/siparis/:id/terminalden-cek', sar((req) => siparis.terminale(req.params.id, false)));
   r.post('/siparis/:id/eksikle-kapat', sar((req) => siparis.eksikKarar(req.params.id, 'kapat')));
   r.post('/siparis/:id/beklet', sar((req) => siparis.eksikKarar(req.params.id, 'beklet')));
   r.post('/siparis/:id/yeniden-ac', sar((req) => siparis.yenidenAc(req.params.id)));

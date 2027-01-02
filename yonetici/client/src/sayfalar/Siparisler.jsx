@@ -30,12 +30,17 @@ export default function Siparisler({ secili = '' }) {
   const { depo: dSuz, cok } = useDepo();
   const [filtre, setFiltre] = useState('acik');
   const [yenileniyor, setYenileniyor] = useState(false);
+  const [ara, setAra] = useState('');
   const tumu = (veri?.siparisler || []).filter((s) => !dSuz || String(s.depo) === String(dSuz));
   const say = (d) => tumu.filter((s) => s.durum === d).length;
+  const secimli = Boolean(veri?.durum?.secimli);
+  const aranan = ara.trim().toLocaleUpperCase('tr-TR');
   // "Açık": hazırlanacak ya da hazırlanan; "Hepsi" son 7 günde kapananları da gösterir. En eski sipariş üstte.
   const liste = tumu
-    .filter((s) => (filtre === 'acik' ? s.durum === 'bekliyor' || s.durum === 'hazirlaniyor' : filtre === 'hepsi' ? true : s.durum === filtre))
-    .sort((a, b) => (filtre === 'hepsi' ? (b.tarih || 0) - (a.tarih || 0) : (a.tarih || 0) - (b.tarih || 0)));
+    .filter((s) => (filtre === 'acik' ? s.durum === 'bekliyor' || s.durum === 'hazirlaniyor' : filtre === 'terminalde' ? s.terminalde : filtre === 'hepsi' ? true : s.durum === filtre))
+    .filter((s) => !aranan || `${s.no} ${s.cari}`.toLocaleUpperCase('tr-TR').includes(aranan))
+    // Seçimli çalışmada aranan, B2B'den az önce onaylanan sipariştir: en yeni üstte.
+    .sort((a, b) => (filtre === 'hepsi' || (secimli && filtre === 'acik') ? (b.tarih || 0) - (a.tarih || 0) : (a.tarih || 0) - (b.tarih || 0)));
   const aktifId = secili && tumu.some((s) => String(s.id) === String(secili)) ? String(secili) : liste[0] ? String(liste[0].id) : '';
   const durum = veri?.durum;
   const vegadanOku = async () => {
@@ -67,17 +72,19 @@ export default function Siparisler({ secili = '' }) {
               degis={setFiltre}
               secenekler={[
                 ['acik', `Bekleyen ${say('bekliyor') + say('hazirlaniyor')}`],
+                ...(secimli ? [['terminalde', `Terminalde ${tumu.filter((s) => s.terminalde).length}`]] : []),
                 ['hazirlaniyor', `Hazırlanan ${say('hazirlaniyor')}`],
                 ['hazir', `Hazır ${say('hazir')}`],
                 ['hepsi', 'Hepsi'],
               ]}
             />
+            <input className="inp" style={{ width: '100%' }} value={ara} onChange={(e) => setAra(e.target.value)} placeholder="Sipariş no ya da cari ara" />
           </div>
           <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && (filtre === 'acik' ? 'Hazırlanacak sipariş yok.' : 'Bu listede sipariş yok.')}>
             <div className="bolme-kaydir">
               {liste.map((s) => (
                 <a key={s.id} href={`#/siparis/${s.id}`} className={`liste-oge ${String(s.id) === aktifId ? 'on' : ''}`}>
-                  <div className="u"><b className="mono">{s.no}</b>{s.durum === 'bekliyor' ? <YasRozeti ts={s.tarih} /> : <Rozet tur={SIPARIS_DURUM[s.durum]?.[1]}>{SIPARIS_DURUM[s.durum]?.[0]}</Rozet>}</div>
+                  <div className="u"><b className="mono">{s.no}</b>{secimli && s.terminalde && s.durum === 'bekliyor' && <Rozet tur="b-acc">Terminalde</Rozet>}{s.durum === 'bekliyor' ? <YasRozeti ts={s.tarih} /> : <Rozet tur={SIPARIS_DURUM[s.durum]?.[1]}>{SIPARIS_DURUM[s.durum]?.[0]}</Rozet>}</div>
                   <div className="kirp">{s.cari || '—'}</div>
                   <div className="alt">
                     {s.kalem} kalem · {miktar(s.toplanan)} / {miktar(s.istenen)}
@@ -157,7 +164,10 @@ function SiparisDetay({ id, yenileListe }) {
           </div>
         </div>
         <div className="eylem no-print">
-          <Btn kind="primary" icon="upload" kisayol="V" disabled title={d.vegayaIsle?.neden}>Vega'ya işle</Btn>
+          {d.secimli && d.durum === 'bekliyor' && !d.kaynakKapandi && (d.terminalde
+            ? <Btn icon="undo" busy={mesgul === 'terminalden-cek'} onClick={() => isle('terminalden-cek', 'Sipariş terminalden çekildi')}>Terminalden çek</Btn>
+            : <Btn kind="primary" icon="mobile" kisayol="T" busy={mesgul === 'terminale'} onClick={() => isle('terminale', 'Sipariş terminale gönderildi')}>Terminale gönder</Btn>)}
+          <Btn kind={d.secimli && d.durum === 'bekliyor' ? undefined : 'primary'} icon="upload" kisayol="V" disabled title={d.vegayaIsle?.neden}>Vega'ya işle</Btn>
           <Btn icon="printer" kisayol="P" onClick={() => window.print()}>Hazırlama fişi</Btn>
           <Btn
             kisayol="E" busy={mesgul === 'eksikle-kapat'} disabled={kapali || acikSatir.length === 0}

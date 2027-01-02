@@ -623,6 +623,11 @@ function migrate() {
     skip_device TEXT NOT NULL DEFAULT '',
     skip_reason TEXT NOT NULL DEFAULT ''
   )`);
+  // Siparişi terminale yönetici gönderir (ayar siparis.secimli, 2027-01-02 Ortaş): dolu = bu an terminale gönderildi. Şema sürümüne
+  // bağlı değil (tek_raf ile aynı gerekçe).
+  if (!db.prepare('PRAGMA table_info(siparis)').all().some((c) => c.name === 'terminale_at')) {
+    db.exec('ALTER TABLE siparis ADD COLUMN terminale_at INTEGER');
+  }
   // Ürün bazlı sayım (2026-12-20): sayım yalnız bu ürünleri kapsar; satır yoksa sayım bütün ürünleri kapsar. Şema sürümüne bağlı
   // değil (tek_raf ile aynı gerekçe).
   db.exec(`CREATE TABLE IF NOT EXISTS count_product(

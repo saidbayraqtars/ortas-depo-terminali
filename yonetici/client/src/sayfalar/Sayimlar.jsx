@@ -345,7 +345,8 @@ function UrunDurumKarti({ d, acik, yenidenSay }) {
     <div className="card" style={{ marginBottom: 14, padding: 16 }}>
       <div className="row" style={{ marginBottom: 8 }}>
         <b>Sayılacak ürünler</b>
-        <span className="muted">· {tamam} / {d.length} tamamen sayıldı (%{yuzde})</span>
+        {/* Üç sayı birlikte yazılır: yalnız "8 / 130" yazınca sayılmayan 119 ile toplam tutmuyor sanılıyordu (Ortaş, 2027-01-02). */}
+        <span className="muted">· {d.length} ürün: <b>{tamam}</b> tamam (%{yuzde}){bolumler[1][1].length > 0 && <> · <b>{bolumler[1][1].length}</b> sayıldı ama rafı kaldı</>} · <b>{bolumler[0][1].length}</b> sayılmadı</span>
         <div className="grow" />
         {/* Sayım açıkken kalan ürünler terminalde zaten duruyor: ikinci sayım açılırsa aynı ürün iki işte birden görünür. */}
         {acik && bolumler[0][1].length > 0 && <span className="muted">Kalanları ayrı sayım yapmak için önce sayımı kapatın</span>}

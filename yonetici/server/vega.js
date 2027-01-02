@@ -1394,16 +1394,27 @@ function siparisSorgusu({ FD, onekAdet = 0, depoIds = [], kismiDahil = false, in
   return `
     WITH G AS (SELECT SIPARISNO, SIPARISLINE, SUM(GIDEN) AS GIDEN FROM [${tL}] GROUP BY SIPARISNO, SIPARISLINE)
     SELECT B.IND, B.BELGENO, B.TARIH, B.FIRMANO, B.FIRMAADI, ISNULL(B.CONVERTED,0) AS CONVERTED,
-           ${ops('ALTNOT', 'B.ALTNOT')} AS ALTNOT, ${ops('TESLIMTARIHI', 'B.TESLIMTARIHI')} AS TESLIMTARIHI,
+           ${ops('ALTNOT', 'B.ALTNOT')} AS ALTNOT, ${ops('EKACIKLAMA', 'B.EKACIKLAMA')} AS EKACIKLAMA, ${ops('TESLIMTARIHI', 'B.TESLIMTARIHI')} AS TESLIMTARIHI,
            H.IND AS SATIR, H.STOKNO, H.MALINCINSI, H.STOKKODU, H.MIKTAR, H.BIRIM, ${depoIfade} AS DEPO, ISNULL(G.GIDEN,0) AS GIDEN
     FROM [${tB}] B
     JOIN [${tH}] H ON H.EVRAKNO = B.IND
     LEFT JOIN G ON G.SIPARISNO = B.IND AND G.SIPARISLINE = H.IND
     WHERE ${sart.join('\n      AND ')}
-    ORDER BY B.TARIH, B.IND, ${ops('SATIRNO', 'H.SATIRNO', 'H.IND')}, H.IND`;
+    ORDER BY B.TARIH, B.IND, H.IND`;
 }
 
 const yuvarla4 = (x) => Math.round(Number(x) * 10000) / 10000;
+
+/**
+ * Sipariş notu: EKACIKLAMA (elle yazılan not) + sevk adresi. ALTNOT not değildir, "sevk kodu|adres|…" biçimindedir ve Ortaş'ta
+ * siparişlerin çoğunda yalnız "||" yazar (2026-12-21); olduğu gibi gösterilirse terminalde çöp görünür.
+ */
+function siparisNotu(ekAciklama, altNot) {
+  const duz = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+  const alt = duz(altNot);
+  const adres = alt.includes('|') ? duz(alt.split('|')[1]) : '';
+  return [duz(ekAciklama), alt.includes('|') ? adres && `Sevk adresi: ${adres}` : alt].filter(Boolean).join(' · ').slice(0, 400);
+}
 
 /** Sorgu satırlarını (sipariş, depo) bazında siparişe toplar. */
 function siparisGrupla(FD, satirlar) {
@@ -1421,7 +1432,7 @@ function siparisGrupla(FD, satirlar) {
         cari: String(r.FIRMAADI || '').trim(),
         cariNo: r.FIRMANO === null || r.FIRMANO === undefined ? null : String(r.FIRMANO),
         depo,
-        aciklama: String(r.ALTNOT || '').trim(),
+        aciklama: siparisNotu(r.EKACIKLAMA, r.ALTNOT),
         teslim: r.TESLIMTARIHI instanceof Date ? r.TESLIMTARIHI.getTime() : null,
         kismi: Number(r.CONVERTED) === 1,
         satirlar: [],

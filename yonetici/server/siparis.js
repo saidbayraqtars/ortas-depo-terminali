@@ -31,6 +31,9 @@ function ayar(cfg = config.load()) {
     onekler: Array.isArray(s.onekler) ? s.onekler : ['BYS-'],
     gun: Number(s.gun) || 30,
     kismiDahil: Boolean(s.kismiDahil),
+    // Yalnız yöneticinin gönderdiği siparişler terminale gider. Ortaş'ta günde ~150 B2B siparişi düşüyor ve çoğunun malı o an zaten
+    // hazır, birkaç dakikada faturalanıyor (2027-01-02); hepsi gitse terminal listesi hazırlanmayacak siparişle dolar.
+    secimli: s.secimli !== false,
   };
 }
 
@@ -237,12 +240,16 @@ function terminalGorunumu(cfg = config.load()) {
   return Object.keys(awaiting).length ? { ...g, awaiting } : g;
 }
 
+/** Sipariş terminale gider mi: seçimli çalışmada yönetici göndermiş ya da toplamasına başlanmış olmalı. */
+const terminaldeMi = (s, secimli) => !secimli || Boolean(s.terminale_at) || s.durum === 'hazirlaniyor';
+
 function terminalListesi(cfg) {
   if (!acikMi(cfg)) return { on: false };
+  const { secimli } = ayar(cfg);
   const depolar = new Set(depo().depolar().map((d) => Number(d.ind)));
   const siparisler = db.all(
     "SELECT * FROM siparis WHERE durum IN ('bekliyor','hazirlaniyor') AND kaynak_kapandi_at IS NULL ORDER BY COALESCE(tarih, olusma_at), id",
-  ).filter((s) => depolar.has(Number(s.depo)));
+  ).filter((s) => depolar.has(Number(s.depo)) && terminaldeMi(s, secimli));
   if (!siparisler.length) return { on: true, list: [] };
   const satirlar = new Map();
   for (const l of db.all(
@@ -341,7 +348,7 @@ function uygula(op, p, h, { Ret, bilinen, yetkiDenetle }) {
 
 // ---- Yönetici ------------------------------------------------------------------------------
 
-function ozetSatiri(s, l) {
+function ozetSatiri(s, l, secimli = ayar().secimli) {
   const kalem = l.length;
   const istenen = l.reduce((a, x) => a + x.kalan, 0);
   const toplanan = l.reduce((a, x) => a + Math.min(x.toplanan, Math.max(x.kalan, x.toplanan)), 0);
@@ -356,6 +363,7 @@ function ozetSatiri(s, l) {
     durum: s.durum,
     hazirlayan: s.hazirlayan || '',
     kaynakKapandi: Boolean(s.kaynak_kapandi_at),
+    terminalde: ['bekliyor', 'hazirlaniyor'].includes(s.durum) && !s.kaynak_kapandi_at && terminaldeMi(s, secimli),
     kalem,
     istenen: yuvarla(istenen),
     toplanan: yuvarla(toplanan),
@@ -377,11 +385,12 @@ function liste({ durum: suz = '' } = {}) {
     if (!satirlar.has(l.siparis_id)) satirlar.set(l.siparis_id, []);
     satirlar.get(l.siparis_id).push(l);
   }
-  const hepsi = siparisler.map((s) => ozetSatiri(s, satirlar.get(s.id) || []));
+  const { secimli } = ayar();
+  const hepsi = siparisler.map((s) => ozetSatiri(s, satirlar.get(s.id) || [], secimli));
   const sayilar = { bekliyor: 0, hazirlaniyor: 0, hazir: 0 };
   for (const x of hepsi) if (x.durum in sayilar) sayilar[x.durum]++;
   return {
-    durum: { ...durum, acik: acikMi() },
+    durum: { ...durum, acik: acikMi(), secimli },
     sayilar,
     siparisler: suz ? hepsi.filter((x) => x.durum === suz) : hepsi,
   };
@@ -424,6 +433,7 @@ function detay(id) {
   return {
     ...ozetSatiri(s, l),
     aciklama: s.aciklama,
+    secimli: ayar().secimli,
     kaynakRef: s.kaynak_ref,
     kilit: kilit ? { user: kilit.user, device: kilit.device, at: kilit.since } : null,
     basladi: toplama.length ? toplama[0].ts : null,
@@ -438,6 +448,24 @@ function bul(id) {
   if (!s) throw Object.assign(new Error('Sipariş bulunamadı'), { status: 404 });
   if (!ACIK.includes(s.durum)) throw Object.assign(new Error(`Sipariş ${s.durum === 'islendi' ? "Vega'ya işlenmiş" : 'kapanmış'}; değiştirilemez`), { status: 409 });
   return s;
+}
+
+/** Siparişi terminale gönderir ya da (toplanmasına başlanmadıysa) geri çeker. Yalnız seçimli çalışmada anlamlıdır. */
+function terminale(id, gonder, kim = 'yönetici') {
+  const s = bul(id);
+  const hata = (m) => Object.assign(new Error(m), { status: 409 });
+  if (gonder) {
+    if (s.kaynak_kapandi_at) throw hata(`${s.no} Vega'da kapanmış; terminale gönderilemez.`);
+    if (s.durum === 'hazir') throw hata(`${s.no} zaten hazırlanmış.`);
+  } else {
+    if (s.durum !== 'bekliyor') throw hata(`${s.no} toplanmaya başlanmış; terminalden çekilemez.`);
+    const k = require('./kilit').liste().find((x) => x.id === `SIP-${s.id}`);
+    if (k) throw hata(`${s.no} şu an terminalde açık (${k.user || k.device}); önce oradan çıkılmalı.`);
+  }
+  db.run('UPDATE siparis SET terminale_at=?, guncelleme_at=? WHERE id=?', gonder ? now() : null, now(), s.id);
+  log.bilgi(`Sipariş ${s.no} ${gonder ? 'terminale gönderildi' : 'terminalden çekildi'} · ${kim}`);
+  depo().degisti();
+  return detay(s.id);
 }
 
 /** Toplanmamış kalan her satıra karar yazar. kapat: sipariş hazır olur; beklet: açık kalır. */
@@ -518,7 +546,7 @@ function fisVerisi(id) {
 }
 
 module.exports = { sevkBekleyen, sonSevk, sonSevkler,
-  ayar, acikMi, esitle, yenile, terminalGorunumu, uygula, liste, detay, eksikKarar, yenidenAc, toplamaGeriAl, uyariCoz, rafUyarilari, fisVerisi,
+  ayar, acikMi, esitle, yenile, terminalGorunumu, uygula, liste, detay, eksikKarar, yenidenAc, terminale, toplamaGeriAl, uyariCoz, rafUyarilari, fisVerisi,
   durum: () => durum,
   _durumHesapla: durumHesapla,
 };

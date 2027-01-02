@@ -163,6 +163,12 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
             if (work && s != null && g != null) value = withContext(Dispatchers.IO) { shelfWorkItems(vm, session!!, s, g) }
         }
     }
+    // Bu rafta işi olan ürünlerin henüz bakılmamış öteki rafları. Ürün okutulunca "sayılacak" listesinden düşer; öteki rafı okutulan satırda da
+    // yazılmazsa çalışan oraya gitmeyi unutur (İsmail, 2027-01-02: "okuttuktan sonra diğer rafı kayboluyor").
+    val goOn = remember(shelfWork, shelf) {
+        val s = shelf
+        if (s == null) emptyMap() else shelfWork.orEmpty().associate { it.product.id to it.otherMissing(s) }.filterValues { it.isNotEmpty() }
+    }
     // Canlı sayım: rafın açıldığı andaki içerik; sonradan konan ürün "beklenen" listesinde ayrıca belirtilir.
     val snap = remember(version, shelf) { if (arrange) null else shelf?.let { db.shelfSnapshot(sessionId, it) } }
     // Raf Düzenle: satırın altında rafta daha önce kaç adet olduğu yazar (okutulan, üstüne eklenir).
@@ -408,7 +414,11 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                 onProduct = { p ->
                     // Ürün bazlı sayım: listedeki ürünler dışında okutulan mal sayıma girmez, rafta olduğu gibi kalır.
                     if (session?.covers(p.id) == false) vm.error("${p.code} bu sayımda değil; yalnız ${session.products.size} ürün sayılır")
-                    else { vm.repo.addCount(sessionId, shelf!!, p, 1.0); markScan(shelf!!, p); vm.feedback.ok(); 
+                    else {
+                        // İlk okutmada öteki rafı söylenir; adet artarken mesaj yinelenmez.
+                        val next = goOn[p.id]?.takeIf { lines.none { l -> l.product.id == p.id } }
+                        vm.repo.addCount(sessionId, shelf!!, p, 1.0); markScan(shelf!!, p)
+                        if (next != null) vm.ok("${p.code} → ${next.joinToString(", ")} rafına da bakın") else vm.feedback.ok()
                         val at = shelf!!
                         if (!arrange && online && "$at|${p.id}" !in claimed) claimScope.launch { claimProduct(at, p.id, 1.0, p) }
                     }
@@ -452,6 +462,7 @@ fun CountScreen(vm: AppVm, online: Boolean, version: Int, sessionId: String) {
                         Column(Modifier.weight(1f)) {
                             Text(l.product.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             MonoText(l.product.code, size = 12, weight = FontWeight.Medium, color = C.Muted)
+                            goOn[l.product.id]?.let { Text("Öteki rafı: ${it.joinToString(", ")} · ona da bakın", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.WarnText) }
                             if (!arrange) totalText(shelf!!, l.product, l.qty)?.let { Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = C.WarnText) }
                             if (arrange) onShelf[l.product.id]?.let { Text("Rafta vardı ${fmt(it)}", fontSize = 12.sp, color = C.Muted) }
                         }
@@ -797,11 +808,13 @@ private class WorkItem(val product: Product, val counted: Boolean, val missing: 
     fun otherMissing(shelf: String): List<String> = missing.filter { !it.equals(shelf, ignoreCase = true) }
 }
 
-/** Açık rafta sayılacak ürünler: rafta stoku ya da adresi görünenler + sunucunun bu rafta sayılmasını istedikleri ([given]). */
+/** Açık rafta sayılacak ürünler: rafta stoku ya da adresi görünenler + sunucunun bu rafta sayılmasını istedikleri ([given]) + burada okutulanlar. */
 private fun shelfWorkItems(vm: AppVm, session: CountSession, shelf: String, given: Map<String, List<String>>): List<WorkItem> {
     val db = vm.repo.db
     val ids = db.shelfContents(shelf, session.depot).map { it.product.id }.filter { session.covers(it) } +
-        given.filter { (id, l) -> session.covers(id) && l.any { it.equals(shelf, ignoreCase = true) } }.keys
+        given.filter { (id, l) -> session.covers(id) && l.any { it.equals(shelf, ignoreCase = true) } }.keys +
+        // Beklenmediği hâlde bu rafta bulunan ürünün kendi rafına da bakılmalı.
+        db.countLines(session.id, shelf).map { it.product.id }.filter { session.covers(it) }
     val done = db.countLines(session.id).mapTo(HashSet()) { it.product.id }
     return workItems(vm, session, done, db.countedShelves(session.id).toSet(), ids.toSet(), given).sortedBy { it.product.name }
 }

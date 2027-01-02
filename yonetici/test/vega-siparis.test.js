@@ -22,9 +22,23 @@ test('IND ile sorguda tarih ve önek süzgeci yok; eski Vega sütunu yoksa NULL 
   assert.doesNotMatch(q, /@bas/);
   assert.doesNotMatch(q, /LIKE/);
   assert.match(q, /NULL AS ALTNOT/);
-  const t = vega.siparisSorgusu({ FD: 'F0101D0020', kolon: new Set(['ALTNOT', 'TESLIMTARIHI', 'SATIRNO']) });
+  const t = vega.siparisSorgusu({ FD: 'F0101D0020', kolon: new Set(['ALTNOT', 'TESLIMTARIHI', 'EKACIKLAMA']) });
   assert.match(t, /B\.ALTNOT AS ALTNOT/);
-  assert.match(t, /H\.SATIRNO, H\.IND/);
+  assert.match(t, /B\.EKACIKLAMA AS EKACIKLAMA/);
+  // SQL Server sıralamada aynı sütunu iki kez kabul etmez; 3.9.1'e kadar "H.IND, H.IND" yazılıyordu ve sipariş hiç okunmuyordu.
+  for (const s of [q, t]) {
+    const sira = s.slice(s.lastIndexOf('ORDER BY') + 8).split(',').map((x) => x.trim());
+    assert.strictEqual(new Set(sira).size, sira.length, sira.join(', '));
+  }
+});
+
+test('sipariş notu: EKACIKLAMA not, ALTNOT sevk adresi; boş "||" gösterilmez', () => {
+  const not = (EKACIKLAMA, ALTNOT) => vega.siparisGrupla('F', [{ IND: 1, DEPO: 1, SATIR: 1, STOKNO: 301, MIKTAR: 1, GIDEN: 0, EKACIKLAMA, ALTNOT }])[0].aciklama;
+  assert.strictEqual(not(null, '||'), '');
+  assert.strictEqual(not(' Acil ', '||'), 'Acil');
+  assert.strictEqual(not('', 'M12|Sanayi Sitesi|'), 'Sevk adresi: Sanayi Sitesi');
+  assert.strictEqual(not('Acil', '|Sanayi Sitesi'), 'Acil · Sevk adresi: Sanayi Sitesi');
+  assert.strictEqual(not(null, 'Kapıda ödeme'), 'Kapıda ödeme');
 });
 
 test('önek LIKE kaçışı: % _ [ harf olarak aranır', () => {

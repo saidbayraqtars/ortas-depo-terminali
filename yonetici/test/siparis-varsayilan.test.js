@@ -19,4 +19,5 @@ test('sipariş hazırlama varsayılan kapalı; açıkça açılınca açılır',
   assert.strictEqual(siparis.acikMi(), false);
   assert.deepStrictEqual(siparis.terminalGorunumu(), { on: false });
   assert.strictEqual(siparis.ayar({ siparis: { aktif: true } }).aktif, true);
+  assert.strictEqual(siparis.ayar({ siparis: { aktif: true } }).secimli, true, 'açılınca siparişler kendiliğinden terminale yığılmaz');
 });

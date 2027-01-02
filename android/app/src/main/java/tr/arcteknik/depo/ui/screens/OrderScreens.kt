@@ -301,7 +301,9 @@ fun OrderPickScreen(vm: AppVm, online: Boolean, version: Int, orderId: Long) {
         if (lines.all { left(it) <= 1e-9 }) return vm.error("${p.name}: siparişteki adedin hepsi toplandı")
         val at = shelf ?: suggest(p.id)
         if (at.isEmpty()) { elsewhere = p.id to null; return vm.error("${p.name} bu depoda hiçbir rafta görünmüyor; aldığınız rafı okutun") }
-        if (!db.isSpecialShelf(at) && db.qtyAt(p.id, at, dep) - draft.qtyOf(p.id, at) <= 1e-9) {
+        // Rafta kayıtlı stok yok: mal başka rafta görünüyorsa oraya yönlendirilir. Hiçbir rafta görünmüyorsa elde olan mal geçerlidir ve
+        // toplanır (raf stoku sunucuda sıfırın altına inmez): Ortaş'ta açık siparişlerdeki ürünlerin yarısı böyle (2027-01-02).
+        if (!db.isSpecialShelf(at) && db.qtyAt(p.id, at, dep) - draft.qtyOf(p.id, at) <= 1e-9 && otherShelves(p.id, at).isNotEmpty()) {
             elsewhere = p.id to at
             return vm.error("${p.name} $at rafında görünmüyor")
         }
