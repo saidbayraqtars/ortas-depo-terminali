@@ -24,6 +24,7 @@ const calisan = require('./calisan');
 const sayimSonuc = require('./sayimsonuc');
 const sayimBirlestir = require('./sayimbirlestir');
 const sayimDonem = require('./sayimdonem');
+const sayimSil = require('./sayimsil');
 const kapsam = require('./kapsam');
 const transfer = require('./transfer');
 const siparis = require('./siparis');
@@ -117,7 +118,8 @@ function yedekAl(etiket = 'otomatik') {
   db.backup(hedef);
   // Yeni yedek alındıktan sonra en eskiler silinir; yalnız programın kendi yedekleri, klasördeki başka dosyaya dokunulmaz.
   const sinir = Math.max(1, Number(config.load().yedek?.adet) || 5);
-  for (const f of yedekListe(klasor).slice(sinir)) fs.unlinkSync(path.join(klasor, f.ad));
+  // Sayımlar silinmeden önce alınan yedek kalır: silinen sayımların tek kopyasıdır.
+  for (const f of yedekListe(klasor).filter((x) => !x.ad.endsWith('-sayim-silme.db')).slice(sinir)) fs.unlinkSync(path.join(klasor, f.ad));
   db.set('sonYedek', Date.now());
   log.bilgi(`Yedek alındı: ${ad}`);
   return ad;
@@ -1006,11 +1008,12 @@ function yoneticiApi() {
     // Genel sayım bütün depoyu sayar; kapsam yalnız raf sayımında. Ürün sayımında kapsam, ürünlerin bulunduğu raflardır
     // (tam raf kodları; önek sınırı uygulanmaz).
     let onekler;
-    // `yalnizUrun`: ürün bazlı sayım; yalnız yapıştırılan ürünler sayılır, raftaki öteki ürünlere dokunulmaz. Rafı olmayanlar da girer
-    // (yanında açılan rafsız sayım). Kapalıysa eski davranış (ürünlerin bulunduğu raflar tümüyle sayılır).
+    // `yalnizUrun`: ürün bazlı sayım; yapıştırılan ürünlerin hepsi tek sayımda, raf okutularak sayılır, raftaki öteki ürünlere dokunulmaz.
+    // Kapalıysa eski davranış (ürünlerin bulunduğu raflar tümüyle sayılır).
     if (kind === 'RAF' && b.urunler && b.yalnizUrun) {
       const u = depo.urunRaflari(d, b.urunler);
-      return depo.urunSayimiAc(d, { urunler: [...u.bulunan.map((x) => x.id), ...u.rafsizUrun], title: b.title || 'Ürün sayımı', blind: b.blind, note: b.note, personel: b.personel });
+      const r = depo.urunSayimiAc(d, { urunler: [...u.bulunan.map((x) => x.id), ...u.rafsizUrun], title: b.title || 'Ürün sayımı', blind: b.blind, note: b.note, personel: b.personel });
+      return { ...r, bulunamayan: u.bulunamayan };
     }
     if (kind === 'RAF' && b.urunler) {
       const u = depo.urunRaflari(d, b.urunler);
@@ -1139,6 +1142,24 @@ function yoneticiApi() {
   r.post('/sayim-donemi/:id/bitir', sar((req) => sayimDonem.bitir(req.params.id)));
   r.post('/sayim-donemi/:id/ac', sar((req) => sayimDonem.yenidenAc(req.params.id)));
   r.delete('/sayim-donemi/:id', sar((req) => sayimDonem.sil(req.params.id)));
+  // Sayım kayıtlarını silme (sayimsil.js). Raf stoku ve Vega'daki fişler kalır; önce kalıcı yedek alınır.
+  // Depo açıkça yazılmalı: eksik ya da bozuk değer "bütün depolar" sayılmaz.
+  const silSecimi = (b) => {
+    const d = depo.depoSuzgec(b.depo);
+    if (d === null && b.depo !== 'hepsi') throw Object.assign(new Error('Depo seçin'), { status: 400 });
+    return { depo: d, surenKalsin: b.surenKalsin === true || b.surenKalsin === '1' };
+  };
+  r.get('/sayim-sil', sar((req) => sayimSil.onizle(silSecimi(req.query))));
+  r.post('/sayim-sil', sar((req) => {
+    const b = req.body || {};
+    const secim = { ...silSecimi(b), beklenen: b.beklenen };
+    sayimSil.denetle(secim);
+    // Aynı dakikadaki ikinci silme (öteki depo) ilk yedeğin üzerine yazmasın: adında saniye de var.
+    const ad = yedekAl(`${String(new Date().getSeconds()).padStart(2, '0')}-sayim-silme`);
+    const sonuc = sayimSil.sil(secim);
+    yedegeVegaEkle(ad).catch((e) => log.hata('Yedeğe Vega kayıtları eklenemedi', e));
+    return { ok: true, yedek: ad, ...sonuc };
+  }));
   r.post('/sayim/:id/geri-al', sar(async (req) => {
     await depo.sayimGeriAl(req.params.id);
     return { ok: true };

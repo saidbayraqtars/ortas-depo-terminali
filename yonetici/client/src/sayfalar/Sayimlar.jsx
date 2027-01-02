@@ -4,6 +4,7 @@ import { personelMetni, PersonelSecici } from '../personel.jsx';
 import { Alan, api, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useGecikmeli, useOnay, useVeri } from '../lib.jsx';
 import { SayimSecici, Sonuc } from './SayimBirlestir.jsx';
 import { DonemDetay, SayimListesi, YeniDonem } from './SayimDonemi.jsx';
+import { SayimSil } from './SayimSil.jsx';
 
 // Depodaki raflar bölge (KAT, KO, KUTU…) ve grup (KAT-1, KAT-B…) olarak; tıklanan önek kapsama eklenir ya da çıkar.
 function RafSecici({ depo, kapsam, degis }) {
@@ -31,13 +32,13 @@ function RafSecici({ depo, kapsam, degis }) {
   );
 }
 
-// Ürüne göre sayım: stok kodları yapıştırılır ya da aranıp eklenir; sayım yalnız bu ürünleri kapsar (raftaki öteki ürünlere dokunulmaz).
+// Ürüne göre sayım: stok kodları yapıştırılır ya da aranıp eklenir; hepsi tek sayımdadır (raftaki öteki ürünlere dokunulmaz).
 function UrunSecici({ depo, kodlar, degis, onizleme }) {
   return (
     <>
       <div className="notice info">
         <Icon name="info" />
-        <p>Yalnız aşağıdaki ürünler sayılır. Terminal, bu ürünlerin bulunduğu rafları sayar; raftaki başka ürünleri okutmaya izin vermez ve onlara dokunmaz.</p>
+        <p>Yalnız aşağıdaki ürünler sayılır, hepsi tek sayımda. Terminalde raf okutulup ürün okutulur; raftaki başka ürünlere izin verilmez ve dokunulmaz. Rafı olmayan ürün, okutulduğu rafa kaydedilir.</p>
       </div>
       <KodKutusu depo={depo} kodlar={kodlar} degis={degis} etiket="Sayılacak ürünler (stok kodu)" />
       {onizleme && (
@@ -45,8 +46,7 @@ function UrunSecici({ depo, kodlar, degis, onizleme }) {
           <Icon name="info" />
           <div>
             <p style={{ margin: 0 }}>
-              <b>{onizleme.bulunan.length + onizleme.rafsiz.length} ürün</b> sayılacak{onizleme.raflar.length > 0 && <>, <b>{onizleme.raflar.length} raf</b></>}.
-              {onizleme.rafsiz.length > 0 && <> Bu depoda rafı olmayan {onizleme.rafsiz.length} ürün ayrı bir rafsız sayımda terminale gider: <span className="mono">{onizleme.rafsiz.slice(0, 20).join(', ')}{onizleme.rafsiz.length > 20 ? ' …' : ''}</span>.</>}
+              <b>{onizleme.bulunan.length + onizleme.rafsiz.length} ürün</b> sayılacak.{onizleme.rafsiz.length > 0 && <> {onizleme.rafsiz.length} ürünün bu depoda rafı yok; terminalde listenin sonunda durur, bulunduğu raf okutulunca o rafa kaydedilir.</>}
             </p>
             {onizleme.bulunamayan.length > 0 && (
               <div style={{ marginTop: 6 }}>
@@ -106,7 +106,7 @@ function YeniSayim({ kapat, tamam }) {
   const ac = async () => {
     try {
       const r = await api('/sayimlar', { method: 'POST', body: { title: title || varsayilanBaslik, kind, blind, note, depo, scope: kind === 'RAF' && !urunlu ? kapsam : '', urunler: urunlu ? kodlar : undefined, yalnizUrun: urunlu ? true : undefined, personel } });
-      toast(`${r.no} açıldı${r.rafsiz ? `; rafı olmayan ${r.rafsiz.urun} ürün ${r.rafsiz.no} rafsız sayımında` : ''}; ${personel.length ? 'seçilen kişilerin terminalinde' : 'terminallerde'} bir dakika içinde görünür`);
+      toast(`${r.no} açıldı${urunlu ? `: ${r.urun} ürün${r.bulunamayan.length ? `, ${r.bulunamayan.length} satır bulunamadı` : ''}` : ''}; ${personel.length ? 'seçilen kişilerin terminalinde' : 'terminallerde'} bir dakika içinde görünür`);
       tamam(r.id);
     } catch (e) {
       toast(e.message, true);
@@ -228,6 +228,7 @@ export default function Sayimlar({ secili = '', birlikte = null, donem = '' }) {
   const { veri: hamDonem, yukle: yukleDonem } = useVeri('/sayim-donemleri');
   const donemler = (hamDonem || []).filter((d) => !dSuz || String(d.depo) === String(dSuz));
   const [yeniDonem, setYeniDonem] = useState(false);
+  const [silme, setSilme] = useState(false);
   const [yeni, setYeni] = useState(false);
   const [topluOnay, setTopluOnay] = useState(null);
   const [surum, setSurum] = useState(0);
@@ -251,6 +252,7 @@ export default function Sayimlar({ secili = '', birlikte = null, donem = '' }) {
   return (
     <>
       <SayfaBaslik baslik="Sayımlar" alt="Vega ile karşılaştırma">
+        {(tumu.length > 0 || donemler.length > 0) && <Btn icon="trash" title="Eski sayım kayıtlarını tamamen sil" onClick={() => setSilme(true)}>Sayımları sil</Btn>}
         <Btn icon="layers" title="Parça parça yapılan sayımları tek listede değerlendir, stoğu oradan düzelt" onClick={() => (window.location.hash = '/sayim-birlestir')}>Birleştir</Btn>
         <Btn icon="folder" onClick={() => (window.location.hash = '/raporlar/sayim-sonucu')}>Toplam sonuç</Btn>
         <Btn icon="calendar" title="Sıfırdan sayıma başla: eski sayımlar Onaylandı'ya taşınır, yeni sayımlar ayrı tarihli dönemde toplanır" onClick={() => setYeniDonem(true)}>Yeni sayım dönemi</Btn>
@@ -290,6 +292,7 @@ export default function Sayimlar({ secili = '', birlikte = null, donem = '' }) {
         </div>
       </div>
       {topluOnay && <TopluOnay sayimlar={topluOnay} kapat={() => setTopluOnay(null)} tamam={() => { yukle(); setSurum((x) => x + 1); }} />}
+      {silme && <SayimSil kapat={() => setSilme(false)} tamam={() => { setSilme(false); window.location.hash = '/sayimlar'; yenile(); setSurum((x) => x + 1); }} />}
       {yeniDonem && <YeniDonem kapat={() => { setYeniDonem(false); yenile(); }} tamam={(id) => { setYeniDonem(false); yenile(); setSurum((x) => x + 1); window.location.hash = `/sayim-donemi/${id}`; }} />}
       {yeni && <YeniSayim kapat={() => setYeni(false)} tamam={(id) => { setYeni(false); yukle(); window.location.hash = `/sayim/${id}`; }} />}
     </>
@@ -313,7 +316,7 @@ function KapsamKarti({ k }) {
           <p className="muted small" style={{ margin: '0 0 6px' }}>Sayılmayan {k.kalanAdet} raf:</p>
           <div className="chip-list">
             {goster.map((r) => <span key={r} className="chip">{r}</span>)}
-            {k.kalan.length > goster.length && <Btn size="sm" onClick={() => setHepsi(true)}>+{k.kalan.length - goster.length} daha</Btn>}
+            {k.kalan.length > goster.length && <Btn size="sm" onClick={() => setHepsi(true)}>Hepsini göster (+{k.kalan.length - goster.length})</Btn>}
             {k.kalanAdet > k.kalan.length && <span className="muted small">(ilk {k.kalan.length} gösteriliyor)</span>}
           </div>
         </>
@@ -368,7 +371,7 @@ function UrunBolumu({ ad, liste, tur }) {
           {x.kalanRaf > 0 && <b className="bolum-raf">Sayılmayan raf: {rafListe(x.raflar)}</b>}
         </a>
       ))}
-      {liste.length > goster.length && <Btn size="sm" onClick={() => setHepsi(true)}>+{liste.length - goster.length} daha</Btn>}
+      {liste.length > goster.length && <Btn size="sm" onClick={() => setHepsi(true)}>Hepsini göster (+{liste.length - goster.length})</Btn>}
     </div>
   );
 }
@@ -462,8 +465,7 @@ export function YenidenSayPenceresi({ ozet, birlesik, urunler, kapat, tamam }) {
     setMesgul(true);
     try {
       const r = await api(birlesik ? '/sayim-birlestir/yeniden-say' : `/sayim/${s.id}/yeniden-say`, { method: 'POST', body: { sayimlar: birlesik?.sayimlar.map((x) => x.id), urunler: urunler.map((u) => u.productId), title: title.trim() || undefined, blind, note, personel } });
-      const ek = r.rafsiz ? ` Rafı olmayan ${r.rafsiz.urun} ürün ${r.rafsiz.no} rafsız sayımında.` : '';
-      toast(`${r.no} açıldı (${s.depoAd}): ${r.urun} ürün${r.raf ? `, ${r.raf} raf` : ''}; terminallerde bir dakika içinde görünür.${ek}`);
+      toast(`${r.no} açıldı (${s.depoAd}): ${r.urun} ürün${r.raf ? `, ${r.raf} raf` : ''}; terminallerde bir dakika içinde görünür.`);
       tamam(r.id);
     } catch (e) {
       toast(e.message, true);
@@ -479,7 +481,7 @@ export function YenidenSayPenceresi({ ozet, birlesik, urunler, kapat, tamam }) {
           {urunler.length} ürün{birlesik ? ' tek' : <>, <b>{s.no}</b> sayımından ayrılıp</>} yeni bir sayım olarak terminallere verilir.{' '}
           {rafsiz
             ? 'Terminalde raf okutulmadan yalnız bu ürünler okutulur; başka ürün sayıma girmez. Terminal 3.1.0 gerekir.'
-            : 'Terminal, ürünlerin sayıldığı rafları sayar; yalnız bu ürünleri okutmaya izin verir, raftaki başka ürünlere dokunulmaz. Rafı hiç bilinmeyen ürün varsa atlanmaz, yanında açılan rafsız sayıma girer.'}{' '}
+            : 'Terminal, ürünlerin sayıldığı rafları sayar; yalnız bu ürünleri okutmaya izin verir, raftaki başka ürünlere dokunulmaz. Rafı olmayan ürün de aynı sayımdadır, okutulduğu rafa kaydedilir.'}{' '}
           {birlesik
             ? 'Seçili sayımlar olduğu gibi kalır. Yeni sayım gelince soldan onu da işaretleyin: bu ürünlerde yeni sayılan geçerli olur.'
             : `${s.no} olduğu gibi kalır; bu ürünlerin farkı onayında varsayılan seçilmez.`} Yeni sayım <b>{s.depoAd}</b> deposunda açılır, başka depoya düşmez.

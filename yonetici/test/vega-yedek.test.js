@@ -15,6 +15,7 @@ const sunucu = require('../server/index');
 const donem = require('../server/donem');
 
 const T = Date.parse('2026-12-20T10:00:00');
+let port;
 let ind = 1000;
 let v;
 const sifirla = () => {
@@ -57,7 +58,7 @@ test.before(async () => {
     for (const x of v.satir) alici.satir('vy_satir', x);
     for (const x of v.hareket) alici.satir('vy_hareket', x);
   };
-  await sunucu.baslat({ veriKlasoru: dir, port: 0, host: '127.0.0.1', arayuz: dir });
+  port = await sunucu.baslat({ veriKlasoru: dir, port: 0, host: '127.0.0.1', arayuz: dir });
   config.update({ yedek: { klasor, adet: 50 } });
 });
 test.beforeEach(sifirla);
@@ -122,6 +123,14 @@ test('programda kaydı olmayan sayım fişi ve eksik transfer satırı bulunur',
   const { r } = await yedekle();
   assert.deepStrictEqual(r.satirlar.map((x) => [x.belge_no, x.durum]).sort(), [['T0900', 'PROGRAMDA_YOK'], ['Y2', 'TRANSFER_DEGISMIS'], ['Y3', 'FIS_YOK']]);
   assert.strictEqual(r.transfer, 3);
+});
+
+test('sayımı programdan silinen fiş sorun sayılmaz', async () => {
+  h(1, 5, 20); duzelt(1, 5, 2); duzelt(1, 7, -1);
+  const c = await fetch(`http://127.0.0.1:${port}/yonetim/api/sayim-sil`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ depo: 108, beklenen: 2 }) });
+  assert.deepStrictEqual([c.status, (await c.json()).fis], [200, 2]);
+  const { r } = await yedekle();
+  assert.deepStrictEqual([r.satir, r.sorun, r.bak], [0, 0, 0]);
 });
 
 test("Vega'ya ulaşılamazsa program yedeği sağlam kalır, neden yazılır", async () => {

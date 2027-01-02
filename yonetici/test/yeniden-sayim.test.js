@@ -58,7 +58,7 @@ test('seçilen ürünler yeni ürün bazlı sayım olur; kapsam ürünlerin say�
   const r = depo.yenidenSayimAc('K1', { urunler: ['101', '102'] });
   assert.strictEqual(r.urun, 2);
   assert.strictEqual(r.raf, 2);
-  assert.strictEqual(r.rafsiz, null);
+  assert.strictEqual(r.rafsiz, false);
   const y = db.get('SELECT * FROM count_session WHERE id=?', r.id);
   assert.strictEqual(y.kind, 'RAF');
   assert.strictEqual(y.status, 'OPEN');
@@ -90,16 +90,16 @@ test('sıfır sayılan ve şimdi rafta olmayan ürünün kaynak sayımdaki rafı
   assert.strictEqual(y.note, 'Depocu bir daha baksın');
 });
 
-test('rafı hiç bilinmeyen ürün atlanmaz: yanında açılan rafsız sayıma girer; hepsi rafsızsa tek rafsız sayım', () => {
+test('rafı hiç bilinmeyen ürün atlanmaz ve ayrı sayıma bölünmez; hepsi öyleyse de raf okutulur', () => {
+  const once = db.get('SELECT COUNT(*) n FROM count_session').n;
   const r = depo.yenidenSayimAc('K1', { urunler: ['101', '104'] });
-  assert.strictEqual(r.urun, 1);
-  assert.strictEqual(r.rafsiz.urun, 1);
-  assert.deepStrictEqual(db.all('SELECT product_id FROM count_product WHERE session_id=?', r.rafsiz.id).map((x) => x.product_id), ['104']);
-  const ek = db.get('SELECT * FROM count_session WHERE id=?', r.rafsiz.id);
-  assert.deepStrictEqual([ek.kind, ek.title, ek.kaynak, ek.scope], ['RAFSIZ', 'SAY-K1 yeniden sayım · rafı olmayanlar', 'K1', '']);
-  assert.deepStrictEqual(db.all('SELECT product_id FROM count_product WHERE session_id=?', r.id).map((x) => x.product_id), ['101']);
+  assert.deepStrictEqual([r.urun, r.raf, r.rafsiz, r.rafiYok], [2, 2, false, 1]);
+  assert.strictEqual(db.get('SELECT COUNT(*) n FROM count_session').n, once + 1);
+  const y = db.get('SELECT * FROM count_session WHERE id=?', r.id);
+  assert.deepStrictEqual([y.kind, y.title, y.kaynak, y.scope], ['RAF', 'SAY-K1 yeniden sayım', 'K1', '']);
+  assert.deepStrictEqual(db.all('SELECT product_id FROM count_product WHERE session_id=? ORDER BY product_id', r.id).map((x) => x.product_id), ['101', '104']);
   const z = depo.yenidenSayimAc('K1', { urunler: ['104'] });
-  assert.deepStrictEqual([db.get('SELECT kind FROM count_session WHERE id=?', z.id).kind, z.urun, z.raf, z.rafsiz], ['RAFSIZ', 1, 0, null]);
+  assert.deepStrictEqual([db.get('SELECT kind FROM count_session WHERE id=?', z.id).kind, z.urun, z.raf, z.rafiYok], ['RAF', 1, 0, 1]);
 });
 
 test('geçersiz istekler reddedilir: ürün yok, Vega\'da olmayan ürün, çok ürün, iptal sayım, olmayan sayım', () => {
@@ -251,7 +251,7 @@ test('terminale ürünün sayılacağı raflar gider: sıfır sayılmış raf da
 test('yeniden sayımda hiç okutulmayan ürün bir daha verilince önceki sayımın rafları korunur', () => {
   const y1 = depo.yenidenSayimAc('P1', { urunler: ['103'] });
   const y2 = depo.yenidenSayimAc(y1.id, { urunler: ['103'] });
-  assert.deepStrictEqual([y2.raf, y2.rafsiz], [1, null]);
+  assert.deepStrictEqual([y2.raf, y2.rafsiz], [1, false]);
   assert.strictEqual(db.get('SELECT shelves FROM count_product WHERE session_id=?', y2.id).shelves, 'A-03');
 });
 
@@ -263,7 +263,7 @@ test('raf listesi olmayan yeniden sayımın kalanları: raf daha eski kaynak say
   db.run("UPDATE count_session SET status='CLOSED' WHERE id=?", y1.id);
   assert.strictEqual(depo.sayimOzet(y1.id).urunDurum[0].yeniden, undefined);
   const y2 = depo.yenidenSayimAc(y1.id, { urunler: ['103'] });
-  assert.deepStrictEqual([y2.urun, y2.raf, y2.rafsiz], [1, 1, null]);
+  assert.deepStrictEqual([y2.urun, y2.raf, y2.rafsiz], [1, 1, false]);
   assert.strictEqual(db.get('SELECT shelves FROM count_product WHERE session_id=?', y2.id).shelves, 'A-03');
   // Artık açık bir sayımda: "Sayılmayanları yeniden say" onu ikinci kez vermez.
   assert.strictEqual(depo.sayimOzet(y1.id).urunDurum[0].yeniden, y2.no);

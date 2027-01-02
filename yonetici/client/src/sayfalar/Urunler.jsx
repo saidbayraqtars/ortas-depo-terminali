@@ -204,7 +204,7 @@ export default function Urunler({ secili = '' }) {
 function SayimEmriPenceresi({ urunler, depo, depoAd, secili, emirde, kesik, kapat, tamam }) {
   const { toast } = useApp();
   const rafli = urunler.filter((u) => u.rafSayisi > 0).length;
-  const [rafsiz, setRafsiz] = useState(rafli === 0);
+  const [rafsiz, setRafsiz] = useState(false);
   const [baslik, setBaslik] = useState(`${depoAd} ${secili ? 'ürün sayımı' : 'sayılmamış ürünler'}`);
   const [kor, setKor] = useState(true);
   const [personel, setPersonel] = useState([]);
@@ -213,7 +213,7 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, secili, emirde, kesik, kapa
     setMesgul(true);
     try {
       const r = await api('/sayim-emri', { method: 'POST', body: { depo, urunler: urunler.map((u) => u.id), rafsiz, title: baslik, blind: kor, personel } });
-      toast(`${r.no} terminale verildi: ${r.urun} ürün${r.rafsiz ? `; rafı olmayan ${r.rafsiz.urun} ürün ${r.rafsiz.no} rafsız sayımında` : ''}`);
+      toast(`${r.no} terminale verildi: ${r.urun} ürün`);
       tamam();
     } catch (e) {
       toast(e.message, true);
@@ -232,11 +232,11 @@ function SayimEmriPenceresi({ urunler, depo, depoAd, secili, emirde, kesik, kapa
       </div>
       <Alan etiket="Sayım türü">
         <select className="inp" value={rafsiz ? 'rafsiz' : 'rafli'} onChange={(e) => setRafsiz(e.target.value === 'rafsiz')}>
-          <option value="rafli" disabled={!rafli}>Raflı: raf okutularak ({rafli} ürünün rafı var)</option>
+          <option value="rafli">Raflı: raf okutularak ({rafli} ürünün rafı var)</option>
           <option value="rafsiz">Rafsız: yalnız ürün okutulur ({urunler.length} ürün)</option>
         </select>
       </Alan>
-      {!rafsiz && rafli < urunler.length && <div className="notice info"><Icon name="info" /><p>{urunler.length - rafli} ürünün rafı yok; atlanmaz, aynı anda açılan ayrı bir rafsız sayımla terminale gider.</p></div>}
+      {!rafsiz && rafli < urunler.length && <div className="notice info"><Icon name="info" /><p>{urunler.length - rafli} ürünün rafı yok; aynı sayımdadır, okutulduğu rafa kaydedilir.</p></div>}
       <Alan etiket="Başlık"><input className="inp" value={baslik} onChange={(e) => setBaslik(e.target.value)} /></Alan>
       <PersonelSecici depo={depo} secili={personel} degis={setPersonel} />
       <label className="check"><input type="checkbox" checked={kor} onChange={(e) => setKor(e.target.checked)} /><span><b>Kör sayım</b></span></label>

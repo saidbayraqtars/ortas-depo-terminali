@@ -700,6 +700,17 @@ function migrate() {
     UPDATE count_session SET donem=COALESCE((SELECT id FROM sayim_donem WHERE depo=NEW.depo AND bas<=NEW.created_at AND (bit IS NULL OR bit>NEW.created_at) ORDER BY bas DESC LIMIT 1), '')
     WHERE id=NEW.id;
   END`);
+  // Silinen sayımlardan kalan iz (sayimsil.js): Vega'da duran fişleri ve terminalde bekleyen gönderimi için sayım numarası.
+  db.exec(`CREATE TABLE IF NOT EXISTS silinen_fis(
+    firma_donem TEXT NOT NULL,
+    tip INTEGER NOT NULL,
+    ind INTEGER NOT NULL,
+    belge_no TEXT NOT NULL DEFAULT '',
+    kaynak TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL,
+    PRIMARY KEY(firma_donem, tip, ind)
+  )`);
+  db.exec('CREATE TABLE IF NOT EXISTS silinen_sayim(id TEXT PRIMARY KEY, no TEXT NOT NULL, at INTEGER NOT NULL)');
   const kararSutunlar = new Set(db.prepare('PRAGMA table_info(count_karar)').all().map((c) => c.name));
   if (!kararSutunlar.has('birlesim')) db.exec("ALTER TABLE count_karar ADD COLUMN birlesim TEXT NOT NULL DEFAULT ''");
   // "Tekilleştirilemiyor" sütunları tablonun ilk halinde yoktu (geliştirme sırasında açılmış veritabanları için eklenir).

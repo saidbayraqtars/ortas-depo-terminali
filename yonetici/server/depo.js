@@ -1197,7 +1197,10 @@ function islemUygula(op, cihaz, kullanici, { saatFarki = null } = {}) {
     case 'COUNT_FINISH': {
       // Personel bazlı sayımda sayacak bir şeyi kalmayan kişi, sayım göndermeden bitirir.
       const s = db.get('SELECT * FROM count_session WHERE id=?', String(p.sessionId || ''));
-      if (!s) throw new Ret('Sayım sunucuda bulunamadı');
+      if (!s) {
+        sayimSilinmisse(String(p.sessionId || ''));
+        throw new Ret('Sayım sunucuda bulunamadı');
+      }
       yetkiDenetle(null, s.depo);
       sayimPersonelDenetle(s, user);
       sayimPersonelBitti(s.id, user);
@@ -1289,11 +1292,18 @@ function gecGelenSayim(s, h, op, p) {
   return db.get('SELECT * FROM count_session WHERE id=?', id);
 }
 
+/** Silinmiş sayıma gelen gönderim işlenmez; terminalin Kuyruk'unda nedeniyle durur, okutulanlar orada görünür. */
+function sayimSilinmisse(sid) {
+  const x = db.get('SELECT no FROM silinen_sayim WHERE id=?', sid);
+  if (x) throw new Ret(`${x.no} yönetici programında silindi`);
+}
+
 function sayimKaydet(op, p, h, olusturma, yetkiDenetle = () => {}) {
   let sid = String(p.sessionId || '');
   if (!sid) throw new Ret('Sayım kimliği yok');
   let s = db.get('SELECT * FROM count_session WHERE id=?', sid);
   if (!s) {
+    sayimSilinmisse(sid);
     if (!sid.startsWith('LOCAL-')) throw new Ret('Sayım sunucuda bulunamadı');
     // Terminalde başlatılmış serbest sayım: yönetici incelesin diye kapalı olarak açılır.
     db.run(
@@ -1668,6 +1678,15 @@ function sayimIzle({ sessionId, shelf, productId, depot, qty, user = '', device 
 // 49 burada = 79; sistemde 80, 1 eksik"), öteki kişinin sayımını göndermesi beklenmez. Adet 0 ise iz silinir (okuttuğunu sildi).
 const urunIzleri = new Map(); // "depo|ürün" → Map("sayım|raf|cihaz|kişi" → { sid, raf, device, user, at, adet })
 let urunIzTemizlik = 0;
+
+/** Silinen sayımların "şu an sayılıyor" izleri de kalkar; yeni sayımda eski okutma başka rafta sayılmış gibi görünmesin. */
+function sayimIzTemizle(idler) {
+  for (const id of idler) sayimIzleri.delete(id);
+  for (const [k, m] of urunIzleri) {
+    for (const [a, x] of m) if (idler.has(x.sid)) m.delete(a);
+    if (!m.size) urunIzleri.delete(k);
+  }
+}
 
 /**
  * Ürünün aynı depoda bitmemiş (açık ya da onay bekleyen) raf sayımlarında sayıldığı öteki raflar:
@@ -3094,7 +3113,7 @@ function isEmrindekiUrunler(depo = null) {
 
 /**
  * Ürünler ekranından sayım iş emri: seçilen ürünler ürün bazlı sayım olarak deponun terminallerine verilir.
- * Raflı: kapsam ürünlerin stoklu rafları ve bu depodaki öteki raf adresleridir; stoklu rafı olmayan ürünler yanında açılan rafsız sayıma girer (bkz. sayimEmriYaz).
+ * Raflı: ürünler stoklu oldukları ve bu depodaki öteki adresli raflar okutularak sayılır; rafı bilinmeyen ürün de aynı sayımdadır (bkz. sayimEmriYaz).
  * Rafsız: raf okutulmaz, toplam Vega stokuyla karşılaştırılır.
  */
 function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind, note, personel } = {}) {
@@ -3112,7 +3131,7 @@ function urunSayimiAc(depoNo, { urunler, rafsiz = false, title, blind, note, per
     }
     adresleriEkle(depoNo, urunRafi);
   }
-  const r = sayimEmriYaz({ depoNo, baslik: String(title || 'Sayılmamış ürünler').trim() || 'Sayılmamış ürünler', blind, note, urunler: ids, urunRafi, kisiler });
+  const r = sayimEmriYaz({ depoNo, baslik: String(title || 'Sayılmamış ürünler').trim() || 'Sayılmamış ürünler', blind, note, urunler: ids, urunRafi, rafsiz, kisiler });
   log.bilgi(`Sayım iş emri: ${emirMetni(r)}`);
   return r;
 }
@@ -3703,12 +3722,12 @@ function sayimAtalari(id) {
  * Yeniden sayım (Said, 2026-12-21): biten (ya da süren) bir sayımdan seçilen ürünler yeni bir ürün bazlı sayım olarak terminale verilir
  * ("iş emri"); komple sayımı geri çevirmek gerekmez. Kaynak sayıma dokunulmaz.
  *  - Raflı/genel kaynak: yeni sayım RAF türündedir; kapsamı, ürünlerin kaynak sayımda sayıldığı raflar (sıfır sayılan raf dahil) ile
- *    şimdi stoklu olduğu raflar ve bu depodaki öteki raf adresleridir (bkz. adresBulucu); sayıldığı ya da stoklu raf bulunamazsa daha eski kaynak sayımlardaki rafı, o da yoksa raf adresi. Hiç rafı olmayan ürünler
- *    yanında açılan rafsız sayıma girer (bkz. sayimEmriYaz).
+ *    şimdi stoklu olduğu raflar ve bu depodaki öteki raf adresleridir (bkz. adresBulucu); sayıldığı ya da stoklu raf bulunamazsa daha eski kaynak sayımlardaki rafı, o da yoksa raf adresi. Hiç rafı olmayan ürün
+ *    de aynı sayıma girer, bulunduğu raf okutularak sayılır (bkz. sayimEmriYaz).
  *  - Rafsız kaynak: yeni sayım RAFSIZ türündedir (raf yok), yalnız seçilen ürünler sayılır.
  * `kaynakId` dizi olabilir (Birleştir, İsmail 2026-12-25): seçilen ürünlerin sayıldığı bütün raflar tek yeni sayımda toplanır. Sayımlar aynı
  * depoda ve aynı türde olmalıdır (sayimbirlestir.js denetler).
- * Dönen: { id, no, urun, raf, rafsiz: null | { id, no, urun } }.
+ * Dönen: { id, no, urun, raf, rafsiz, rafiYok } (bkz. sayimEmriYaz).
  */
 function yenidenSayimAc(kaynakId, { urunler, title, blind, note, personel } = {}) {
   const hata = (m, status = 400) => Object.assign(new Error(m), { status });
@@ -3755,7 +3774,7 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note, personel } = {}
       }
       kalan = kalan.filter((pid) => !urunRafi.has(pid));
     }
-    // Excel'den gelen adres kullanılmaz: liste her depoya kopyalanmıştı, ürün o depoda o rafta olmayabilir (rafsız sayılır).
+    // Excel'den gelen adres kullanılmaz: liste her depoya kopyalanmıştı, ürün o depoda o rafta olmayabilir (rafı bilinmiyor sayılır).
     for (const pid of kalan) {
       const r = uygun(db.all("SELECT shelf FROM product_home WHERE depo=? AND product_id=? AND source<>'IMPORT'", k.depo, pid).map((x) => x.shelf));
       if (r.length) urunRafi.set(pid, r);
@@ -3763,43 +3782,40 @@ function yenidenSayimAc(kaynakId, { urunler, title, blind, note, personel } = {}
     adresleriEkle(k.depo, urunRafi);
   }
   const baslik = kaynaklar.length > 1 ? 'Birleşik yeniden sayım' : `${k.no} yeniden sayım`;
-  const r = sayimEmriYaz({ depoNo: k.depo, baslik: String(title || baslik).trim() || baslik, blind, note, urunler: ids, urunRafi, kisiler, kaynaklar });
+  const r = sayimEmriYaz({ depoNo: k.depo, baslik: String(title || baslik).trim() || baslik, blind, note, urunler: ids, urunRafi, rafsiz, kisiler, kaynaklar });
   log.bilgi(`Yeniden sayım açıldı: ${emirMetni(r)} (${kaynaklar.map((x) => x.no).join(', ')})`);
   return r;
 }
 
 /**
- * Ürün bazlı sayımı yazar. Seçilen her ürün bir sayıma girer: rafı bilinenler raflı sayıma, rafı hiç bilinmeyenler (`urunRafi`da
- * olmayan) aynı anda açılan rafsız sayıma. Eskiden rafsız ürünler atlanıyor, seçilen sayı ile sayılacak sayı tutmuyordu.
- * Dönen: { id, no, urun, raf, rafsiz: null | { id, no, urun } }; hiçbirinin rafı yoksa asıl sayım rafsızdır.
+ * Ürün bazlı sayımı yazar: seçilen bütün ürünler tek sayımdadır ve raf okutularak sayılır. Eskiden rafı bilinmeyenler yanında açılan
+ * ikinci (rafsız) sayıma giriyordu: liste bölününce "ürünler eksik" görünüyor, o ürünler rafa da yazılmıyordu (İsmail, 2027-01-02).
+ * Rafı bilinmeyen ürün (`urunRafi`da yok) bulunduğu raf okutularak sayılır; o raf ürünün rafı ve adresi olur. Böyle ürün varsa kapsam boş
+ * kalır, yoksa terminal o rafı kabul etmezdi; ürün sınırı raftaki öteki mala zaten dokunmaz.
+ * `rafsiz` istenmişse ya da depoda hiç raf tanımlı değilse raf okutulmaz.
+ * Dönen: { id, no, urun, raf, rafsiz, rafiYok }: `raf` bilinen raf sayısı, `rafiYok` rafı bilinmeyen ürün sayısı.
  */
-function sayimEmriYaz({ depoNo, baslik, blind, note = '', urunler, urunRafi, kisiler, kaynaklar = [] }) {
-  const rafli = urunler.filter((pid) => urunRafi.has(pid));
-  const raflar = [...new Set(rafli.flatMap((pid) => urunRafi.get(pid)))].map((x) => x.toLocaleUpperCase('tr-TR')).sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }));
-  const yaz = (kind, ad, liste, scope) => {
+function sayimEmriYaz({ depoNo, baslik, blind, note = '', urunler, urunRafi, rafsiz = false, kisiler, kaynaklar = [] }) {
+  const rafOkutulmaz = rafsiz || !db.all('SELECT code FROM shelf WHERE depo=?', depoNo).some((r) => !ozelRafMi(r.code));
+  const rafiYok = rafOkutulmaz ? 0 : urunler.filter((pid) => !urunRafi.has(pid)).length;
+  const raflar = rafOkutulmaz ? [] : [...new Set([...urunRafi.values()].flat())].map((x) => x.toLocaleUpperCase('tr-TR')).sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }));
+  const r = db.tx(() => {
     const id = 'C' + crypto.randomBytes(5).toString('hex');
     const no = sayimNo();
     db.run(
       'INSERT INTO count_session(id, no, title, blind, kind, status, source, note, created_at, depo, scope, kaynak) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-      id, no, ad, blind === false ? 0 : 1, kind, 'OPEN', 'ADMIN', String(note || '').slice(0, 300), now(), depoNo, scope, kaynaklar[0]?.id || '',
+      id, no, baslik.slice(0, 60), blind === false ? 0 : 1, rafOkutulmaz ? 'RAFSIZ' : 'RAF', 'OPEN', 'ADMIN', String(note || '').slice(0, 300), now(), depoNo, rafiYok ? '' : raflar.join(','), kaynaklar[0]?.id || '',
     );
-    sayimUrunYaz(id, liste, kind === 'RAF' ? urunRafi : undefined);
+    sayimUrunYaz(id, urunler, rafOkutulmaz ? undefined : urunRafi);
     if (kaynaklar.length > 1) for (const ks of kaynaklar) db.run('INSERT OR IGNORE INTO count_kaynak(session_id, kaynak) VALUES(?,?)', id, ks.id);
     sayimPersonelYaz(id, kisiler);
-    return { id, no, urun: liste.length };
-  };
-  const rafsizlar = urunler.filter((pid) => !urunRafi.has(pid));
-  const r = db.tx(() => {
-    if (!rafli.length) return { ...yaz('RAFSIZ', baslik.slice(0, 60), rafsizlar, ''), raf: 0, rafsiz: null };
-    const asil = yaz('RAF', baslik.slice(0, 60), rafli, raflar.join(','));
-    const ek = ' · rafı olmayanlar';
-    return { ...asil, raf: raflar.length, rafsiz: rafsizlar.length ? yaz('RAFSIZ', baslik.slice(0, 60 - ek.length) + ek, rafsizlar, '') : null };
+    return { id, no, urun: urunler.length, raf: raflar.length, rafsiz: rafOkutulmaz, rafiYok };
   });
   degisti();
   return r;
 }
 
-const emirMetni = (r) => `${r.no}, ${r.urun} ürün${r.rafsiz ? `; rafı olmayan ${r.rafsiz.urun} ürün ${r.rafsiz.no}` : ''}`;
+const emirMetni = (r) => `${r.no}, ${r.urun} ürün${r.rafsiz ? ', raf okutulmaz' : `, ${r.raf} raf`}${r.rafiYok ? ` (${r.rafiYok} ürünün rafı bilinmiyor)` : ''}`;
 
 /**
  * Aynı deponun birçok sayımı birlikte özetlenince (sayimbirlestir.js) depo bazındaki bilgiler bir kez okunur; yoksa her sayımda bütün
@@ -4483,6 +4499,7 @@ module.exports = {
   devirFarklariniTazele,
   sayimTopluOnayla,
   sayimParcaliDenetle: parcaliDenetle,
+  sayimIzTemizle,
   sayimMesgul: (id) => mesgul(`sayim:${id}`),
   _goruntuKur: (g) => goruntuKur(g, true),
   yenidenKur,

@@ -65,18 +65,43 @@ test('bütün depolarda: stoku olan bir depo sayılmadıysa eksik', () => {
   assert.strictEqual(durum('101', { depo: null }), 'eksik');
 });
 
-test('iş emri: raflı sayımda rafı olmayan ürün yanında açılan rafsız sayıma girer, hiçbiri atlanmaz; üründe "İş emrinde" görünür', () => {
+// İsmail 2027-01-02: 717 kodluk liste iki sayıma bölününce "ürünler eksik" göründü; rafı olmayan ürün de raf okutularak sayılıp rafa yazılsın.
+test('iş emri: rafı olmayan ürün de aynı sayımda, ikinci sayım açılmaz; üründe "İş emrinde" görünür', () => {
+  const once = db.get('SELECT COUNT(*) n FROM count_session').n;
   const r = depo.urunSayimiAc(1, { urunler: ['102', '103'] });
-  assert.deepStrictEqual([r.urun, r.raf, r.rafsiz.urun], [1, 1, 1]);
-  assert.strictEqual(db.get('SELECT kind FROM count_session WHERE id=?', r.rafsiz.id).kind, 'RAFSIZ');
-  assert.deepStrictEqual(db.all('SELECT product_id FROM count_product WHERE session_id=?', r.rafsiz.id).map((x) => x.product_id), ['103']);
-  assert.strictEqual(db.get('SELECT kind, scope FROM count_session WHERE id=?', r.id).scope, 'A-01');
+  assert.strictEqual(db.get('SELECT COUNT(*) n FROM count_session').n, once + 1);
+  assert.deepStrictEqual([r.urun, r.raf, r.rafsiz, r.rafiYok], [2, 1, false, 1]);
+  const s = db.get('SELECT kind, scope FROM count_session WHERE id=?', r.id);
+  assert.deepStrictEqual([s.kind, s.scope], ['RAF', ''], 'rafı bilinmeyen ürün hangi rafta bulunursa orada sayılır: raf sınırı yok');
+  assert.deepStrictEqual(db.all('SELECT product_id, shelves FROM count_product WHERE session_id=? ORDER BY product_id', r.id).map((x) => [x.product_id, x.shelves || '']), [['102', 'A-01'], ['103', '']]);
+  assert.strictEqual(liste().liste.find((u) => u.id === '103').isEmri, true);
+  const hepsiRafli = depo.urunSayimiAc(1, { urunler: ['102'] });
+  assert.strictEqual(db.get('SELECT scope FROM count_session WHERE id=?', hepsiRafli.id).scope, 'A-01');
+  const hepsiRafsiz = depo.urunSayimiAc(1, { urunler: ['103'] });
+  assert.deepStrictEqual([db.get('SELECT kind FROM count_session WHERE id=?', hepsiRafsiz.id).kind, hepsiRafsiz.urun, hepsiRafsiz.rafiYok], ['RAF', 1, 1]);
   const z = depo.urunSayimiAc(1, { urunler: ['103'], rafsiz: true });
   assert.strictEqual(db.get('SELECT kind FROM count_session WHERE id=?', z.id).kind, 'RAFSIZ');
-  assert.strictEqual(liste().liste.find((u) => u.id === '103').isEmri, true);
-  const y = depo.urunSayimiAc(1, { urunler: ['103'] });
-  assert.deepStrictEqual([db.get('SELECT kind FROM count_session WHERE id=?', y.id).kind, y.urun, y.rafsiz], ['RAFSIZ', 1, null]);
   assert.throws(() => depo.urunSayimiAc(1, { urunler: [] }), /seçilmedi/);
+});
+
+test('depoda hiç raf tanımlı değilse ürün sayımı rafsız açılır', () => {
+  const r = depo.urunSayimiAc(2, { urunler: ['101', '103'] });
+  assert.deepStrictEqual([db.get('SELECT kind FROM count_session WHERE id=?', r.id).kind, r.urun, r.raf, r.rafsiz], ['RAFSIZ', 2, 0, true]);
+});
+
+test('rafı olmayan ürün okutulduğu rafa kaydedilir: raf stoğu ve adresi oluşur; okutulmayan sayılmış sayılmaz', () => {
+  const r = depo.urunSayimiAc(1, { urunler: ['103', '104'] });
+  const t = Date.now();
+  const c = depo.islemler('TRM-01', 'sefa', [{ id: 'op-rafsiz-1', type: 'COUNT_SUBMIT', createdAt: t, payload: {
+    user: 'sefa', device: 'TRM-01', sessionId: r.id, depot: 1, shelves: [{ shelf: 'A-02', start: t - 5000, end: t }],
+    lines: [{ shelf: 'A-02', productId: '103', system: 0, counted: 7, at: t - 1000 }],
+  } }], { sentAt: t });
+  assert.ok(c[0].ok, c[0].error);
+  assert.strictEqual(db.get("SELECT qty FROM location WHERE depo=1 AND product_id='103' AND shelf='A-02'")?.qty, 7);
+  assert.ok(db.get("SELECT 1 FROM product_home WHERE depo=1 AND product_id='103' AND shelf='A-02'"), 'raf, ürünün adresi olur');
+  assert.strictEqual(db.get("SELECT qty FROM location WHERE depo=1 AND product_id='101' AND shelf='A-02'").qty, 4, 'raftaki öteki ürüne dokunulmaz');
+  const oz = depo.sayimOzet(r.id);
+  assert.deepStrictEqual(oz.urunler.map((u) => [u.productId, u.sayilan]), [['103', 7]], 'okutulmayan ürün 0 sayılmış görünmez');
 });
 
 // İsmail 2026-12-31: "hiç sayılmamış, rafa da konmamış ürünleri nasıl bulacağım".

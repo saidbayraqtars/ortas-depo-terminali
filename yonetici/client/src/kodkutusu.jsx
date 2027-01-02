@@ -3,7 +3,7 @@ import { Alan, api } from './lib.jsx';
 
 /**
  * Stok kodu girişi (Sayım › Ürüne göre ve Tek rafa düşür aynı kutuyu kullanır): kodlar satır satır yapıştırılır (Excel sütunu
- * olduğu gibi) ya da ürün adı/koduyla aranıp tıklanarak eklenir. `depo` verilirse arama o depoda rafta stoğu olanlarla sınırlıdır.
+ * olduğu gibi) ya da ürün adı/koduyla aranıp tıklanarak eklenir. `depo` verilirse arama o depoya göredir.
  */
 export function KodKutusu({ depo = '', kodlar, degis, etiket = 'Stok kodları', ipucu = 'Her satıra bir kod (barkod da olur). Excel sütununu kopyalayıp yapıştırabilirsiniz.', satir = 6 }) {
   const [q, setQ] = useState('');
@@ -12,7 +12,7 @@ export function KodKutusu({ depo = '', kodlar, degis, etiket = 'Stok kodları', 
     if (q.trim().length < 2) return setSonuc([]);
     let iptal = false;
     const t = setTimeout(() => {
-      api(`/urunler?q=${encodeURIComponent(q)}${depo ? `&filtre=rafta&depo=${encodeURIComponent(depo)}` : ''}&limit=6`).then((d) => !iptal && setSonuc(d.liste || [])).catch(() => {});
+      api(`/urunler?q=${encodeURIComponent(q)}${depo ? `&depo=${encodeURIComponent(depo)}` : ''}&limit=6`).then((d) => !iptal && setSonuc(d.liste || [])).catch(() => {});
     }, 250);
     return () => { iptal = true; clearTimeout(t); };
   }, [q, depo]);

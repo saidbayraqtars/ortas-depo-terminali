@@ -121,6 +121,8 @@ function denetle(d, { grup = (x) => [x] } = {}) {
     if (!urunler.has(k)) urunler.set(k, []);
     urunler.get(k).push(y);
   }
+  // Sayımı programdan silinmiş fiş (sayimsil.js) bilerek Vega'da bırakılmıştır, sorun değildir.
+  for (const f of d.prepare('SELECT firma_donem, tip, ind FROM silinen_fis').all()) bilinen.add(`${fisDonemi(f.firma_donem)}|${f.tip}|${f.ind}`);
 
   for (const liste of urunler.values()) {
     const { stokno, depo } = liste[0];
