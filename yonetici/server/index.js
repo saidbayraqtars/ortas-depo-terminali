@@ -30,6 +30,7 @@ const kilit = require('./kilit');
 const yetki = require('./yetki');
 const bekleme = require('./bekleme');
 const tekraf = require('./tekraf');
+const vegayedek = require('./vegayedek');
 
 const SURUM = require('../package.json').version;
 let yedekYedekKlasor = null; // ayardaki klasör kullanılamazsa
@@ -121,6 +122,33 @@ function yedekAl(etiket = 'otomatik') {
   return ad;
 }
 
+let vegaYedekSira = Promise.resolve();
+
+/**
+ * Alınmış yedeğe Vega'nın o anki kayıtlarını ekler ve programın yazdığı fişleri karşılaştırır (vegayedek.js). Yedek bundan önce
+ * tamamlanmıştır: Vega kapalıysa ya da okuma yarıda kalırsa program verisi yine yedektedir, neden `hata`da döner. Yedekler sırayla işlenir.
+ */
+function yedegeVegaEkle(ad) {
+  const is = vegaYedekSira.then(async () => {
+    const cfg = config.load();
+    if (!veriKaynagi.hazirMi(cfg.vega)) return null;
+    const bas = Date.now();
+    const sonuc = { ad, at: bas };
+    try {
+      const r = await vegayedek.ekle(path.join(yedekKlasoru(), ad), (alici) => veriKaynagi.yedekOku(cfg, alici), { grup: (d) => bekleme.grupDepolari(d) });
+      Object.assign(sonuc, r, { satirlar: r.satirlar.slice(0, 500), fazla: Math.max(0, r.satirlar.length - 500) });
+      log.bilgi(`Yedeğe Vega kayıtları eklendi (${r.kayit} satır, ${Date.now() - bas} ms): ${r.satir} fiş satırı ve ${r.transfer} transfer karşılaştırıldı, ${r.sorun} sorun, ${r.bak} bakılacak`);
+    } catch (e) {
+      sonuc.hata = e.message;
+      log.uyari(`Yedeğe Vega kayıtları eklenemedi (${ad}): ${e.message}`);
+    }
+    db.set('yedekVega', JSON.stringify(sonuc));
+    return sonuc;
+  });
+  vegaYedekSira = is.catch(() => {});
+  return is;
+}
+
 /** Programın yedekleri, en yeni önce. Aynı dakikada alınanlar da sırasını şaşırmasın diye dosya zamanına göre. */
 function yedekListe(klasor) {
   if (!fs.existsSync(klasor)) return [];
@@ -139,7 +167,7 @@ function yedekZamanla() {
     const son = Number(db.meta('sonYedek', 0));
     if (Date.now() - son > 20 * 3600 * 1000) {
       try {
-        yedekAl();
+        yedegeVegaEkle(yedekAl()).catch((e) => log.hata('Yedeğe Vega kayıtları eklenemedi', e));
       } catch (e) {
         log.hata('Otomatik yedek alınamadı', e);
       }
@@ -789,7 +817,7 @@ function yoneticiApi() {
     const b = req.body || {};
     const o = bekleme.onizle(b);
     if (o.engeller.length) throw Object.assign(new Error(o.engeller[0]), { status: 400 });
-    yedekAl('bekleme');
+    yedegeVegaEkle(yedekAl('bekleme')).catch((e) => log.hata('Yedeğe Vega kayıtları eklenemedi', e));
     return bekleme.ac({ depolar: b.depolar, hedef: b.hedef, kim: 'yönetici' });
   }));
   r.post('/bekleme/kapat', sar(() => bekleme.kapat('yönetici')));
@@ -1378,7 +1406,11 @@ function yoneticiApi() {
   }));
 
   // Yedek ve klasörler
-  r.post('/yedek', sar(() => ({ ad: yedekAl('elle') })));
+  r.post('/yedek', sar(async () => {
+    const ad = yedekAl('elle');
+    return { ad, vega: await yedegeVegaEkle(ad) };
+  }));
+  r.get('/yedek-vega', sar(() => ({ son: JSON.parse(db.meta('yedekVega', 'null')) })));
   r.get('/yedekler', sar(() => yedekListe(yedekKlasoru())));
   r.post('/klasor', sar(async (req) => {
     if (!yerelMi(req) || !masaustu.klasorAc) throw Object.assign(new Error('Yalnız sunucu bilgisayarında'), { status: 400 });
@@ -1491,7 +1523,7 @@ async function durdur() {
   db.close();
 }
 
-module.exports = { baslat, durdur, masaustuBagla, adresler, yedekAl };
+module.exports = { baslat, durdur, masaustuBagla, adresler, yedekAl, yedegeVegaEkle };
 
 if (require.main === module) {
   // Geliştirme: node server/index.js  → veri ./veri klasöründe

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alan, api, Btn, GomuluCtx, Icon, Rozet, SayfaBaslik, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
+import { Alan, api, Btn, GomuluCtx, Icon, miktar, Rozet, SayfaBaslik, tarihSaat, useApp, useOnay, useVeri } from '../lib.jsx';
 import Bekleme from './Bekleme.jsx';
 import VegaDurum from './VegaDurum.jsx';
 
@@ -33,6 +33,47 @@ function Bolum({ ikon, baslik, aciklama, children, alt }) {
 
 
 const bosDepo = (x) => (x === null || x === undefined ? '' : String(x));
+
+const SORUNLU = ['FIS_YOK', 'SATIR_FARKLI', 'STOK_TUTMUYOR', 'PROGRAMDA_YOK'];
+
+/** Son yedek alınırken yapılan karşılaştırma: programın yazdığı fişler ile Vega'nın o anki kayıtları. */
+function VegaKarsilastirma({ son }) {
+  if (!son) return null;
+  const say = (x) => (x === null || x === undefined ? '' : miktar(x));
+  return (
+    <Bolum ikon="database" baslik="Vega ile karşılaştırma"
+      aciklama="Yedek alınırken programın Vega'ya yazdığı her satır yeniden kontrol edilir: fiş duruyor mu, miktarı aynı mı, sonraki satış ve girişlerle birlikte bugünkü stok tutuyor mu.">
+      {son.hata ? (
+        <div><Rozet tur="b-err">Yapılamadı</Rozet> {tarihSaat(son.at)} · {son.hata}. Program verisi yedekte duruyor; Vega'ya ulaşılınca yeniden yedek alın.</div>
+      ) : (
+        <>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {son.sorun > 0 ? <Rozet tur="b-err">{son.sorun} sorun</Rozet> : <Rozet tur="b-ok">Sorun yok</Rozet>}
+            {son.bak > 0 && <Rozet tur="b-warn">{son.bak} satıra bakın</Rozet>}
+            <span className="small muted">{tarihSaat(son.at)} · {miktar(son.satir)} fiş satırı, {miktar(son.urun)} ürün, {miktar(son.transfer)} transfer fişi</span>
+          </div>
+          {son.satirlar.length > 0 && (
+            <div className="tbl-scroll" style={{ maxHeight: 360, border: '1px solid var(--line-soft)', borderRadius: 8 }}>
+              <table className="tbl dar">
+                <thead><tr><th>Ürün</th><th>Sonuç</th><th className="num">Sayılan</th><th className="num">Yazılan</th><th className="num">Beklenen</th><th className="num">Vega</th></tr></thead>
+                <tbody>
+                  {son.satirlar.map((x, i) => (
+                    <tr key={i}>
+                      <td style={{ whiteSpace: 'nowrap' }}><div className="mono small">{x.kod || '—'}</div><div className="small muted">{x.kaynak} · {x.belge_no}</div></td>
+                      <td style={{ whiteSpace: 'normal' }}><Rozet tur={SORUNLU.includes(x.durum) ? 'b-err' : 'b-warn'}>{x.durumAd}</Rozet><div className="small muted">{x.aciklama}</div></td>
+                      <td className="num">{say(x.sayilan)}</td><td className="num">{say(x.hedef)}</td><td className="num">{say(x.beklenen)}</td><td className="num">{say(x.vega)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {son.fazla > 0 && <div className="small muted">{son.fazla} satır daha var; hepsi yedek dosyasındaki vy_denetim tablosunda.</div>}
+        </>
+      )}
+    </Bolum>
+  );
+}
 
 /** Depolar arası transfer: terminalden Vega'ya depo gönderim (128) ve kabul (129) fişi yazma. */
 function TransferAyari({ a, kaydet }) {
@@ -293,6 +334,7 @@ export default function Ayarlar({ kategori = '' }) {
   const { toast, durum, yenile } = useApp();
   const { veri: a, yukle } = useVeri('/ayarlar');
   const yedekler = useVeri('/yedekler');
+  const yedekVega = useVeri('/yedek-vega');
   const [taslak, setTaslak] = useState(null);
   const [parola, setParola] = useState('');
   const [fis, setFis] = useState(null);
@@ -342,8 +384,9 @@ export default function Ayarlar({ kategori = '' }) {
     setMesgul('yedek');
     try {
       const r = await api('/yedek', { method: 'POST' });
-      toast(`Yedek alındı: ${r.ad}`);
+      toast(r.vega?.hata ? `Yedek alındı, Vega kayıtları eklenemedi: ${r.vega.hata}` : `Yedek alındı: ${r.ad}`, Boolean(r.vega?.hata));
       yedekler.yukle();
+      yedekVega.yukle();
     } catch (e) {
       toast(e.message, true);
     } finally {
@@ -535,7 +578,7 @@ export default function Ayarlar({ kategori = '' }) {
           )}
           {kat === 'yedek' && (
             <>
-          <Bolum ikon="folder" baslik="Yedek ve dosyalar" aciklama={`Program verisi (raflar, raf stoku, sayımlar, kullanıcılar) her gün kendiliğinden yedeklenir; son ${a.yedek?.adet || 5} yedek kalır, eskisi silinir. Vega yedeklenmez.`}
+          <Bolum ikon="folder" baslik="Yedek ve dosyalar" aciklama={`Program verisi (raflar, raf stoku, sayımlar, kullanıcılar) her gün kendiliğinden yedeklenir; son ${a.yedek?.adet || 5} yedek kalır, eskisi silinir. Yedeğe Vega'nın stok hareketleri ile sayım ve transfer fişleri de eklenir, programın yazdıkları bunlarla karşılaştırılır. Bu, Vega'nın kendi yedeğinin yerini tutmaz.`}
             alt={<Btn kind="primary" onClick={async () => { if (await kaydet({ yedek: { klasor: t.yedek.klasor, adet: Number(t.yedek.adet) } })) yedekler.yukle(); }}>Kaydet</Btn>}>
             <div className="stack" style={{ gap: 10 }}>
               <Alan etiket="Yedek klasörü" ipucu="Yazılamazsa program kendi veri klasörüne yedekler"><input className="inp mono" value={t.yedek.klasor || ''} onChange={(e) => setT('yedek.klasor', e.target.value)} /></Alan>
@@ -559,6 +602,7 @@ export default function Ayarlar({ kategori = '' }) {
               </div>
             )}
           </Bolum>
+          <VegaKarsilastirma son={yedekVega.veri?.son} />
             </>
           )}
           {kat === 'genel' && (

@@ -766,6 +766,64 @@ async function sayimHareketleri(cfg, { depo, stoknolar, altInd, ustInd }) {
   return out;
 }
 
+// ---- Yedek için okuma ---------------------------------------------------------------------
+
+/** Sorgunun satırlarını belleğe toplamadan tek tek verir (Ortaş'ta bir yılın depo envanteri 500 binden çok satır). */
+function akit(p, sorgu, satirda) {
+  return new Promise((coz, at) => {
+    const r = p.request();
+    r.stream = true;
+    let hata = null;
+    r.on('row', (x) => {
+      if (hata) return;
+      try { satirda(x); } catch (e) { hata = e; r.cancel(); }
+    });
+    r.on('error', (e) => { hata = hata || e; });
+    r.on('done', () => (hata ? at(hata) : coz()));
+    r.query(sorgu);
+  });
+}
+
+/**
+ * Yedeğin Vega bölümü (vegayedek.js): kullanılan dönem ile bir önceki yılın bütün depo envanteri, sayım ve depo hareket fişleri, kartlar.
+ * Yalnız SELECT. `alici.satir(tablo, satir)`, `alici.bilgi(ad, deger)`. Firma adı, fiyat ve tutar okunmaz.
+ */
+async function yedekOku(cfg, alici) {
+  const { p, plan, F } = await baglam(cfg.vega);
+  const donemler = [{ ...plan.aktif, rol: 'aktif' }];
+  const onceki = plan.onceki || plan.liste.filter((x) => x.yil < plan.aktif.yil).sort((a, b) => b.yil - a.yil)[0];
+  if (onceki && plan.aktif.yil > donem.ESKI_YIL) donemler.push({ ...onceki, rol: 'onceki' });
+  alici.bilgi('firma', F);
+  alici.bilgi('birlesik', plan.birlesik ? 1 : 0);
+  for (const d of await depolar(cfg.vega, cfg.vega.firma)) alici.satir('vy_depo', d);
+
+  const { rafIfade, durumIfade } = await kartKosulu(p, cfg, F);
+  const stokKol = await kolonlar(p, `${F}TBLSTOKLAR`);
+  await akit(p, `SELECT S.IND, S.STOKKODU, ${durumIfade} AS DURUM, CAST(ISNULL(S.DELETED,0) AS int) AS SILINMIS,
+    ${stokKol.has('STOKTIPI') ? 'ISNULL(S.STOKTIPI,0)' : '0'} AS TIP, ${rafIfade || "''"} AS RAF FROM [${F}TBLSTOKLAR] S`,
+  (x) => alici.satir('vy_kart', { ind: x.IND, kod: String(x.STOKKODU ?? '').trim(), durum: Number(x.DURUM), silinmis: x.SILINMIS, tip: Number(x.TIP), raf: x.RAF }));
+
+  for (const d of donemler) {
+    const FD = F + dk(d.ind);
+    alici.satir('vy_donem', d);
+    // Önce fişler, sonra stok kayıtları: arada yazılan fişin kaydı fazla görünür, eksik görünmez.
+    for (const [tip, ad] of [[93, 'SAYIMGIRIS'], [94, 'SAYIMCIKIS']]) {
+      const b = `${FD}TBL${ad}BASLIK`, h = `${FD}TBL${ad}HAREKET`;
+      if (!(await tabloVar(p, b)) || !(await tabloVar(p, h))) continue;
+      await akit(p, `SELECT IND, BELGENO, CONVERT(varchar(10),TARIH,120) AS TARIH, DEPO, ALTNOT, CONVERT(varchar(19),CREDATE,120) AS KAYIT FROM [${b}]`,
+        (x) => alici.satir('vy_belge', { donem: d.ind, tip, ind: x.IND, belge_no: x.BELGENO, tarih: x.TARIH, depo: x.DEPO, aciklama: x.ALTNOT, kayit: x.KAYIT }));
+      await akit(p, `SELECT EVRAKNO, STOKNO, MIKTAR FROM [${h}]`,
+        (x) => alici.satir('vy_satir', { donem: d.ind, tip, belge_ind: x.EVRAKNO, stokno: x.STOKNO, miktar: Number(x.MIKTAR) || 0 }));
+    }
+    if (await tabloVar(p, `${FD}TBLDEPOHARBASLIK`)) {
+      await akit(p, `SELECT IND, BELGENO, BELGETIPI, CONVERT(varchar(10),TARIH,120) AS TARIH, DEPO, HAREKETDEPOSU, CONVERT(varchar(19),CREDATE,120) AS KAYIT FROM [${FD}TBLDEPOHARBASLIK]`,
+        (x) => alici.satir('vy_belge', { donem: d.ind, tip: x.BELGETIPI, ind: x.IND, belge_no: x.BELGENO, tarih: x.TARIH, depo: x.DEPO, karsi_depo: x.HAREKETDEPOSU, kayit: x.KAYIT }));
+    }
+    await akit(p, `SELECT IND, STOKNO, DEPO, ENVANTER, ISNULL(BELGETIPI,0) AS TIP, BELGEIND, CONVERT(varchar(10),TARIH,120) AS TARIH, CONVERT(varchar(19),SIRALAMATARIHI,120) AS ZAMAN FROM [${FD}TBLDEPOENVANTER]`,
+      (x) => alici.satir('vy_hareket', { donem: d.ind, ind: x.IND, stokno: x.STOKNO, depo: x.DEPO, miktar: Number(x.ENVANTER) || 0, tip: Number(x.TIP), belge_ind: x.BELGEIND, tarih: x.TARIH, zaman: x.ZAMAN }));
+  }
+}
+
 // ---- Sayım fişi yazma ---------------------------------------------------------------------
 
 function gk() {
@@ -1417,5 +1475,5 @@ async function siparisSatirlari(cfg, { indler = [], kismiDahil = true } = {}) {
   return siparisGrupla(FD, r.recordset);
 }
 
-module.exports = { siparisler, siparisSatirlari, siparisSorgusu, siparisGrupla, likeOnek, sayimHareketleri, transferYaz, transferGeriAl, transferOku, kullanilanDepolar, dene, firmalar, donemler, depolar, donemPlani, hazirMi, goruntu, stokTani, BELGE_TURU, anlikStok, sayimYaz, sayimGeriAl, fisVarsayilanlari, PASIF_AD, kartAlanUzunluk, kartAlanYaz, kapat, oleTarih, rafIzi,
+module.exports = { yedekOku, siparisler, siparisSatirlari, siparisSorgusu, siparisGrupla, likeOnek, sayimHareketleri, transferYaz, transferGeriAl, transferOku, kullanilanDepolar, dene, firmalar, donemler, depolar, donemPlani, hazirMi, goruntu, stokTani, BELGE_TURU, anlikStok, sayimYaz, sayimGeriAl, fisVarsayilanlari, PASIF_AD, kartAlanUzunluk, kartAlanYaz, kapat, oleTarih, rafIzi,
   _saat: (f) => { saat = f || (() => new Date()); donemBellek = null; } };

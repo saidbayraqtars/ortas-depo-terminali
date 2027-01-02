@@ -14,7 +14,7 @@ const AYARLI = ['hazirMi', 'dene', 'firmalar', 'donemler', 'depolar'];
 /** İlk argümanı `config` olan işler. Okuma ve yazma birlikte; sipariş işleri Aşama 5'te dolar. */
 const CFGLI = [
   // okuma
-  'goruntu', 'stokTani', 'anlikStok', 'sayimHareketleri', 'transferOku', 'rafIzi', 'kartAlanUzunluk', 'fisVarsayilanlari',
+  'goruntu', 'stokTani', 'anlikStok', 'sayimHareketleri', 'transferOku', 'rafIzi', 'kartAlanUzunluk', 'fisVarsayilanlari', 'yedekOku',
   // yazma
   'kartAlanYaz', 'sayimYaz', 'sayimGeriAl', 'transferYaz', 'transferGeriAl',
   // sipariş hazırlama

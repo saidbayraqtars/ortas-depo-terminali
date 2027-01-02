@@ -31,6 +31,7 @@ module.exports = dogrula({
   rafIzi: aktar('rafIzi'),
   kartAlanUzunluk: aktar('kartAlanUzunluk'),
   fisVarsayilanlari: aktar('fisVarsayilanlari'),
+  yedekOku: aktar('yedekOku'),
   // yazma
   kartAlanYaz: aktar('kartAlanYaz'),
   sayimYaz: aktar('sayimYaz'),
