@@ -108,7 +108,7 @@ test('eski terminal (zaman bilgisi yok): raf okutulana eşitlenir, dondurma zama
   assert.strictEqual(db.get("SELECT ref_ts FROM count_line WHERE session_id='K3'").ref_ts, null);
 });
 
-test('Vega farkı sayım anında dondurulur: sayımdan sonraki satış farka girmez, belirsiz ara hareket işaretlenir', async () => {
+test('Vega farkı sayım anında dondurulur: sayımdan sonraki satış farka girmez, sayım sırasındaki satış farkı açıklar', async () => {
   yeniDilim();
   db.run("DELETE FROM count_session WHERE id IN ('K1','K2','K3')");
   db.run("DELETE FROM count_urun");
@@ -165,11 +165,11 @@ test('Vega farkı sayım anında dondurulur: sayımdan sonraki satış farka gir
   assert.strictEqual(u101.fark, 0);
   assert.strictEqual(u101.kontrol, false);
   const u104 = o.urunler.find((u) => u.productId === '104');
-  // 104: raf 20, Vega 17 → q +3; 3 adet A-02 ile B-01 sayımı arasında satıldı: hangi raftan bilinmiyor → elle bak.
-  assert.strictEqual(u104.fark, 3);
-  assert.strictEqual(u104.belirsiz, -3);
-  assert.strictEqual(u104.kontrol, true);
-  assert.strictEqual(o.toplam.kontrol, 1);
+  // 104: raf 20, Vega 17; 3 adet A-02 ile B-01 sayımı arasında satıldı. Mal sayılmış raftan çıktıysa sayım Vega'yı tam doğruluyor: fark yok.
+  assert.strictEqual(u104.fark, 0);
+  assert.strictEqual(u104.aciklandi, true);
+  assert.strictEqual(u104.kontrol, false);
+  assert.strictEqual(o.toplam.kontrol, 0);
 
   // Onay: dondurulmuş fark yazılır; sonradan Vega'da yeni satış olsa da fişe girmez.
   goruntu({ 101: 1, 104: 10 }, 700);
@@ -184,7 +184,7 @@ test('Vega farkı sayım anında dondurulur: sayımdan sonraki satış farka gir
   } finally {
     vega.sayimYaz = eskiYaz;
   }
-  assert.deepStrictEqual(kalemler.sort((a, b) => a.stokno - b.stokno), [{ stokno: 101, fark: 0 }, { stokno: 104, fark: 3 }]);
+  assert.deepStrictEqual(kalemler.sort((a, b) => a.stokno - b.stokno), [{ stokno: 101, fark: 0 }, { stokno: 104, fark: 0 }]);
 });
 
 test('sayım raftan alma ile eşleşen satışı düzeltmez; gönderimden önceki Vega okuması dondurmaz', async () => {

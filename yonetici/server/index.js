@@ -23,6 +23,7 @@ const rapor = require('./rapor');
 const calisan = require('./calisan');
 const sayimSonuc = require('./sayimsonuc');
 const sayimBirlestir = require('./sayimbirlestir');
+const sayimDonem = require('./sayimdonem');
 const kapsam = require('./kapsam');
 const transfer = require('./transfer');
 const siparis = require('./siparis');
@@ -967,7 +968,7 @@ function yoneticiApi() {
     const satir = new Map(db.all('SELECT session_id, COUNT(*) AS n, SUM(CASE WHEN ABS(counted-server_before)>0.000001 THEN 1 ELSE 0 END) AS fark FROM count_line GROUP BY session_id').map((x) => [x.session_id, x]));
     const raf = new Map(db.all('SELECT session_id, COUNT(*) AS n FROM count_shelf GROUP BY session_id').map((x) => [x.session_id, x.n]));
     const urunSay = new Map(db.all('SELECT session_id, COUNT(*) AS n FROM count_product GROUP BY session_id').map((x) => [x.session_id, x.n]));
-    const tumu = db.all('SELECT * FROM count_session ORDER BY created_at DESC LIMIT 500');
+    const tumu = db.all('SELECT * FROM count_session ORDER BY created_at DESC LIMIT 2000');
     const noBul = new Map(tumu.map((x) => [x.id, x.no]));
     return tumu.map((s) => ({
       ...s,
@@ -1117,6 +1118,27 @@ function yoneticiApi() {
   }));
   // Terminalden başlatılan kör sayımlar topluca, Vega'ya yazmadan.
   r.post('/sayimlar/toplu-onayla', sar((req) => depo.sayimTopluOnayla((req.body || {}).sayimlar)));
+  // Sayım dönemleri (sayimdonem.js). Yeni dönem: önce yedek, sonra depodaki bitmemiş sayımlar Vega'ya yazılmadan Onaylandı'ya, sonra dönem.
+  r.get('/sayim-donemleri', sar(() => sayimDonem.liste()));
+  r.get('/sayim-donemi/:id', sar((req) => sayimDonem.detay(req.params.id)));
+  r.get('/sayim-donemi-bekleyen', sar((req) => sayimDonem.bekleyenler(depo.depoCoz(req.query.depo))));
+  r.post('/sayim-donemleri', sar(async (req) => {
+    const b = req.body || {};
+    const d = depo.depoCoz(b.depo);
+    if (!String(b.ad || '').trim()) throw Object.assign(new Error('Döneme bir ad yazın'), { status: 400 });
+    const bekleyen = sayimDonem.bekleyenler(d);
+    // Ekranda görülenden başka bitmemiş sayım varsa sessizce onaylanmaz.
+    if (bekleyen.length !== Number(b.bekleyen || 0)) throw Object.assign(new Error(`Bitmemiş sayım sayısı değişti (şimdi ${bekleyen.length}); listeye yeniden bakın`), { status: 409 });
+    const ad = yedekAl('sayim');
+    yedegeVegaEkle(ad).catch((e) => log.hata('Yedeğe Vega kayıtları eklenemedi', e));
+    const onay = bekleyen.length ? await depo.sayimTopluOnayla(bekleyen.map((x) => x.id), { hepsi: true }) : { onaylanan: 0, hatalar: [] };
+    if (onay.hatalar.length) return { ok: false, yedek: ad, ...onay };
+    return { ok: true, yedek: ad, ...onay, donem: sayimDonem.ac({ depo: d, ad: b.ad }) };
+  }));
+  r.put('/sayim-donemi/:id', sar((req) => sayimDonem.adlandir(req.params.id, (req.body || {}).ad)));
+  r.post('/sayim-donemi/:id/bitir', sar((req) => sayimDonem.bitir(req.params.id)));
+  r.post('/sayim-donemi/:id/ac', sar((req) => sayimDonem.yenidenAc(req.params.id)));
+  r.delete('/sayim-donemi/:id', sar((req) => sayimDonem.sil(req.params.id)));
   r.post('/sayim/:id/geri-al', sar(async (req) => {
     await depo.sayimGeriAl(req.params.id);
     return { ok: true };
@@ -1137,21 +1159,28 @@ function yoneticiApi() {
 
   // Birleştir (İsmail, 2026-12-25): parça parça yapılan sayımlar seçilir, ürün başına tek fark; stok oradan tek fişle düzeltilir.
   const idListe = (x) => String(x || '').split(',').map((v) => v.trim()).filter(Boolean);
-  r.get('/sayim-birlestir', sar((req) => sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1', parcali: true, goster: true })));
+  // `donem`: bir sayım döneminin bütün raflı (rafsiz=1: rafsız) sayımları; tek sayım da olabilir.
+  const birlesikIstek = (q) => (q.donem
+    ? [sayimDonem.sayimIdleri(q.donem, q.rafsiz === '1'), { dahil: q.dahil === '1', goster: true, tek: true }]
+    : [idListe(q.sayimlar), { dahil: q.dahil === '1', goster: true }]);
+  r.get('/sayim-birlestir', sar((req) => {
+    const [ids, s] = birlesikIstek(req.query);
+    return sayimBirlestir.hesapla(ids, { ...s, parcali: true });
+  }));
   r.get('/sayim-birlestir/gecmis', sar(() => sayimBirlestir.gecmis()));
   r.get('/sayim-birlestir.xlsx', sar(async (req, res) => {
-    const buf = await sayimBirlestir.excel(await sayimBirlestir.hesapla(idListe(req.query.sayimlar), { dahil: req.query.dahil === '1', goster: true }));
+    const buf = await sayimBirlestir.excel(await sayimBirlestir.hesapla(...birlesikIstek(req.query)));
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent('birlesik-sayim.xlsx')}`);
     res.send(buf);
   }));
   r.post('/sayim-birlestir/duzelt', sar(async (req) => {
     const b = req.body || {};
-    return sayimBirlestir.duzelt({ sayimlar: b.sayimlar, urunler: b.urunler, dahil: Boolean(b.dahil) });
+    return sayimBirlestir.duzelt({ sayimlar: b.sayimlar, urunler: b.urunler, dahil: Boolean(b.dahil), tek: Boolean(b.donem) });
   }));
   r.post('/sayim-birlestir/yeniden-say', sar((req) => {
     const b = req.body || {};
-    return sayimBirlestir.yenidenSay({ sayimlar: b.sayimlar, urunler: b.urunler, title: b.title, blind: b.blind, note: b.note, personel: b.personel });
+    return sayimBirlestir.yenidenSay({ sayimlar: b.sayimlar, tek: Boolean(b.donem), urunler: b.urunler, title: b.title, blind: b.blind, note: b.note, personel: b.personel });
   }));
   r.post('/sayim-birlestir/:id/geri-al', sar(async (req) => sayimBirlestir.geriAl(req.params.id)));
 
@@ -1237,7 +1266,7 @@ function yoneticiApi() {
     res.send(Buffer.from(buf));
   }));
   // Bütün sayımların toplam sonucu: Vega'ya yazılan farklar ürün başına (yoktu var oldu / vardı eksik). Excel: /sayim-sonucu.xlsx
-  const sonucSuzgec = (q) => ({ bas: q.bas || '', bit: q.bit || '', depo: q.depo, kisi: q.kisi || '', sayimlar: String(q.sayimlar || '').split(',').filter(Boolean) });
+  const sonucSuzgec = (q) => ({ bas: q.bas || '', bit: q.bit || '', depo: q.depo, kisi: q.kisi || '', sayimlar: q.donem ? [...sayimDonem.sayimIdleri(q.donem), ...sayimDonem.sayimIdleri(q.donem, true), '-'] : String(q.sayimlar || '').split(',').filter(Boolean) });
   // Bütün sayım satırları okunur; hiçbir şey değişmediyse açık ekranların yenilemesi hesabı tekrarlamaz.
   let sonucBellek = null;
   r.get('/sayim-sonucu', sar((req) => {

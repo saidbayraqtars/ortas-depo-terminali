@@ -462,7 +462,7 @@ test('"sayılmayan ürünleri ekle": hiç sayılmamış ürün bir kez gelir, ba
 test('Vega hareketi ürün ürün saklanır: yeni sayım gelince yalnız değişen ürün sorulur', async () => {
   const [a, b, c] = [oturum(), oturum(), oturum()];
   const an = T0 + 3600 * 1000;
-  for (const p of ['133', '134']) { stok[1][p] = 10; rafta(p, 'KAT-3', 5); rafta(p, 'KAT-2', 5); }
+  for (const p of ['133', '134']) { stok[1][p] = p === '133' ? 13 : 10; rafta(p, 'KAT-3', 5); rafta(p, 'KAT-2', 5); }
   say(a, 'sefa', 'KAT-3', [['133', 5], ['134', 5]], { an }); hareket(1, '133', -1, 21);
   say(b, 'batuhan', 'KAT-2', [['133', 5], ['134', 5]], { an: an + 60000 }); await oku();
   const sorulan = [];
@@ -472,10 +472,10 @@ test('Vega hareketi ürün ürün saklanır: yeni sayım gelince yalnız değiş
     assert.match((await urun([a, b, c], '133')).nedenler.join(), /−1 hareket/);
     assert.strictEqual((await urun([a, b, c], '134')).kesin, true);
     assert.deepStrictEqual(sorulan, [['133', '134']], 'ikinci hesap Vega\'ya sormadı');
-    rafta('134', 'KAT-1', 1); hareket(1, '134', -2, 21);
+    rafta('134', 'KAT-1', 1); hareket(1, '134', -2, 21); hareket(1, '134', -3, 128);
     say(c, 'hamza', 'KAT-1', [['134', 1]], { an: an + 120000 });
     vega.sayimHareketleri = asil; await oku(); vega.sayimHareketleri = (cfg, x) => { sorulan.push(x.stoknolar.map(String).sort()); return asil(cfg, x); };
-    assert.match((await urun([a, b, c], '134')).nedenler.join(), /−2 hareket/);
+    assert.match((await urun([a, b, c], '134')).nedenler.join(), /−5 hareket/);
     assert.deepStrictEqual(sorulan.slice(1), [['134']]);
   } finally {
     vega.sayimHareketleri = asil;
@@ -490,8 +490,9 @@ test('Excel: toplam ve ürün sayfası', async () => {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(await birlestir.excel(await birlestir.hesapla([a, b])));
   assert.deepStrictEqual(wb.worksheets.map((w) => w.name), ['Toplam', 'Ürünler']);
-  assert.deepStrictEqual(wb.getWorksheet('Ürünler').getRow(2).values.slice(1, 10), ['K-128', 'Ürün 128', 'Adet', `${raf0('KAT-2')}: 49, ${raf0('KAT-3')}: 30`, 'batuhan, sefa', 79, 1, 80, -1]);
-  assert.strictEqual(wb.getWorksheet('Ürünler').getRow(2).getCell(10).value, '1 eksik: hiçbir rafta kaydı yok');
+  assert.deepStrictEqual(wb.getWorksheet('Ürünler').getRow(2).values.slice(1, 10), ['K-128', 'Ürün 128', 'Adet', `${raf0('KAT-2')}: 49, ${raf0('KAT-3')}: 30`, 'batuhan, sefa', 79, 1, 80, 80]);
+  assert.strictEqual(wb.getWorksheet('Ürünler').getRow(2).getCell(10).value, -1);
+  assert.strictEqual(wb.getWorksheet('Ürünler').getRow(2).getCell(11).value, '1 eksik: hiçbir rafta kaydı yok');
 });
 
 // İsmail 2026-12-30: "2 sayıldıysa 3 eksik göstersin, hangi raflarda olduğunu açıklamasında belirtsin"; rafa kaldırılmayan var sayılamaz.
@@ -501,13 +502,20 @@ const rafaKaldir = (pid, rafAd, q) => {
   assert.ok(r[0].ok, r[0].error);
 };
 
-test('sayılmayan raftaki kayıt var sayılmaz: 2 sayıldı, 3 eksik ve rafı yazılır; Vega farkı sayılana göredir', async () => {
+// Said 2027-01-02: raf kaydı ham stok değildir, Vega'nın bildiği ham stoktur. Vega 2 derken sayılmayan raftaki 3 eksik sayılmaz, rafı söylenir.
+test('eksik Vega\'ya göredir: sayılmayan raftaki kayıt Vega\'da yoksa eksik değildir, varsa rafı yazılır', async () => {
   const [a, b] = [oturum(), oturum()];
   stok[1]['140'] = 2; rafta('140', 'KAT-9', 3);
   say(a, 'sefa', 'KAT-1', [['140', 2]]); say(b, 'batuhan', 'KAT-2', []); await oku();
   let u = await urun([a, b], '140');
-  assert.deepStrictEqual([u.sayilan, u.eksik, u.vegaStock, u.fark, u.kesin], [2, 3, 2, 0, false]);
-  assert.deepStrictEqual(u.aciklama, [`3 eksik: ${raf0('KAT-9')} rafında görünüyor, o raf sayılmadı`]);
+  assert.deepStrictEqual([u.sayilan, u.eksik, u.vegaStock, u.fark, u.kesin], [2, 0, 2, 0, false]);
+  assert.deepStrictEqual(u.aciklama, [`${raf0('KAT-9')} rafı sayılmadı; orada 3 görünüyor ama Vega stokunda karşılığı yok`]);
+  stok[1]['140'] = 4; await oku();
+  db.run("UPDATE count_urun SET durum='BEKLIYOR' WHERE product_id='140'"); await depo.sayimDondur();
+  u = await urun([a, b], '140');
+  assert.deepStrictEqual([u.eksik, u.fark, u.aciklama], [2, -2, [`2 eksik: ${raf0('KAT-9')} rafında görünüyor, o raf sayılmadı`]]);
+  stok[1]['140'] = 2; await oku();
+  db.run("UPDATE count_urun SET durum='BEKLIYOR' WHERE product_id='140'"); await depo.sayimDondur();
   // Raf boş sayılınca eksik kapanır.
   const c = oturum();
   say(c, 'sefa', 'KAT-9', []); await oku();

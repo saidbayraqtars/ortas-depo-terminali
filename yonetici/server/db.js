@@ -684,6 +684,22 @@ function migrate() {
     kullanici TEXT NOT NULL DEFAULT '',
     geri_at INTEGER
   )`);
+  // Sayım dönemi (2027-01-02, Ortaş): bkz. sayimdonem.js. `bit` boş = açık dönem. Sayım hangi yoldan açılırsa açılsın (yönetici, terminal,
+  // geç gelen) döneme tarihiyle girer; bu yüzden ekleyen yerlerde değil tetikleyicidedir.
+  db.exec(`CREATE TABLE IF NOT EXISTS sayim_donem(
+    id TEXT PRIMARY KEY,
+    ad TEXT NOT NULL,
+    depo INTEGER NOT NULL,
+    bas INTEGER NOT NULL,
+    bit INTEGER,
+    at INTEGER NOT NULL,
+    kullanici TEXT NOT NULL DEFAULT ''
+  )`);
+  if (!sayimSutunlar.has('donem')) db.exec("ALTER TABLE count_session ADD COLUMN donem TEXT NOT NULL DEFAULT ''");
+  db.exec(`CREATE TRIGGER IF NOT EXISTS count_session_donem AFTER INSERT ON count_session WHEN NEW.donem='' BEGIN
+    UPDATE count_session SET donem=COALESCE((SELECT id FROM sayim_donem WHERE depo=NEW.depo AND bas<=NEW.created_at AND (bit IS NULL OR bit>NEW.created_at) ORDER BY bas DESC LIMIT 1), '')
+    WHERE id=NEW.id;
+  END`);
   const kararSutunlar = new Set(db.prepare('PRAGMA table_info(count_karar)').all().map((c) => c.name));
   if (!kararSutunlar.has('birlesim')) db.exec("ALTER TABLE count_karar ADD COLUMN birlesim TEXT NOT NULL DEFAULT ''");
   // "Tekilleştirilemiyor" sütunları tablonun ilk halinde yoktu (geliştirme sırasında açılmış veritabanları için eklenir).

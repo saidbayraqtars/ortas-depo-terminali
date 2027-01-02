@@ -46,6 +46,7 @@ const ESLE = {
   '/sayim': '/sayimlar',
   '/sayim-birlestir': '/sayimlar',
   '/sayimlar-birlikte': '/sayimlar',
+  '/sayim-donemi': '/sayimlar',
   '/cihazlar': '/kullanicilar',
   '/bekleme': '/ayarlar',
   '/hareketler': '/raporlar',
@@ -80,6 +81,8 @@ function Sayfa({ yol }) {
     case 'sayimlar':
     case 'sayim':
       return <Sayimlar secili={kok === 'sayim' ? p : ''} />;
+    case 'sayim-donemi':
+      return <Sayimlar donem={p || ''} />;
     case 'sayimlar-birlikte':
       return <Sayimlar birlikte={p || ''} />;
     case 'sayim-birlestir':

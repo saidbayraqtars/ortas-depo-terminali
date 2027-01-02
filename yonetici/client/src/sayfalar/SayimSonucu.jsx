@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Ara, Btn, Durum, Icon, indir, miktar, Rozet, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useVeri } from '../lib.jsx';
+import { donemAraligi } from './SayimDonemi.jsx';
 import { donem } from './Raporlar.jsx';
 
 const YOL = { BIRLESIK: 'Birleşik düzeltme', ONAY: 'Sayım onayı', DUZELTME: 'Stoğu düzelt', KABUL: 'Kabul edildi' };
@@ -158,12 +159,15 @@ export default function SayimSonucu({ secim = '' }) {
   const [kisi, setKisi] = useState('');
   const [sekme, setSekme] = useState('sayilan');
   // Yalnız seçilen sayımların sonucu: seçim adreste durur (#/raporlar/sayim-sonucu/<kimlik,kimlik>).
-  const secilen = useMemo(() => secim.split(',').filter(Boolean), [secim]);
+  const donemSecim = secim.startsWith('donem:') ? secim.slice(6) : '';
+  const secilen = useMemo(() => (donemSecim ? [] : secim.split(',').filter(Boolean)), [secim, donemSecim]);
+  const { veri: donemler } = useVeri('/sayim-donemleri');
+  const donemKaydi = (donemler || []).find((d) => d.id === donemSecim);
   const [isaretli, setIsaretli] = useState(() => new Set());
   const cevir = (id) => setIsaretli((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const sayimSec = (l) => { setIsaretli(new Set()); setSekme('sayilan'); window.location.hash = `/raporlar/sayim-sonucu${l.length ? `/${l.map(encodeURIComponent).join(',')}` : ''}`; };
   const [q, setQ] = useState('');
-  const qs = new URLSearchParams(Object.entries({ bas, bit, depo, kisi, sayimlar: secilen.join(',') }).filter(([, v]) => v)).toString();
+  const qs = new URLSearchParams(Object.entries({ bas, bit, depo, kisi, sayimlar: secilen.join(','), donem: donemSecim }).filter(([, v]) => v)).toString();
   const { veri, hata, yukleniyor } = useVeri(`/sayim-sonucu?${qs}`, [qs], { enAz: 10000 });
   const secDonem = (d) => { const [a, b] = d === 'tum' ? ['', ''] : donem(d); setBas(a); setBit(b); };
   const suz = useMemo(() => {
@@ -192,6 +196,12 @@ export default function SayimSonucu({ secim = '' }) {
           <input type="date" className="inp" style={{ width: 150 }} value={bas} onChange={(e) => setBas(e.target.value)} aria-label="Başlangıç" />
           <span className="muted">–</span>
           <input type="date" className="inp" style={{ width: 150 }} value={bit} onChange={(e) => setBit(e.target.value)} aria-label="Bitiş" />
+          {donemler?.length > 0 && (
+            <select className="inp" style={{ width: 230 }} value={donemSecim} onChange={(e) => { setIsaretli(new Set()); window.location.hash = `/raporlar/sayim-sonucu${e.target.value ? `/${encodeURIComponent(`donem:${e.target.value}`)}` : ''}`; }} aria-label="Sayım dönemi">
+              <option value="">Sayım dönemi: hepsi</option>
+              {donemler.map((d) => <option key={d.id} value={d.id}>{d.ad} · {d.depoAd}</option>)}
+            </select>
+          )}
           <select className="inp" style={{ width: 170 }} value={kisi} onChange={(e) => setKisi(e.target.value)} aria-label="Sayan">
             <option value="">Sayan: herkes</option>
             {[...new Set([...(veri?.kisiler || []), ...(kisi ? [kisi] : [])])].map((k) => <option key={k} value={k}>{k}</option>)}
@@ -200,7 +210,7 @@ export default function SayimSonucu({ secim = '' }) {
       </div>
       {secilen.length > 0 && <div className="notice info" style={{ marginBottom: 14 }}><Icon name="info" /><p><b>Yalnız seçilen {secilen.length} sayımın sonucu.</b> <a href="#/raporlar/sayim-sonucu">Bütün sayımları göster</a></p></div>}
       <div className="print-only" style={{ paddingBottom: 12 }}>
-        <b>Sayım sonucu</b> · {bas || bit ? `${bas || '…'} / ${bit || '…'}` : 'bütün sayımlar'} · {depo ? ad(depo) : 'bütün depolar'}{kisi ? ` · sayan: ${kisi}` : ''} · {sekmeler.find(([k]) => k === aktif)[1]}
+        <b>Sayım sonucu</b>{donemKaydi ? ` · ${donemKaydi.ad} (${donemAraligi(donemKaydi)})` : ''} · {bas || bit ? `${bas || '…'} / ${bit || '…'}` : 'bütün sayımlar'} · {depo ? ad(depo) : 'bütün depolar'}{kisi ? ` · sayan: ${kisi}` : ''} · {sekmeler.find(([k]) => k === aktif)[1]}
       </div>
       <Durum yukleniyor={yukleniyor && !veri} hata={hata}>
         {veri && (

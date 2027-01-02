@@ -3,6 +3,7 @@ import { KodKutusu } from '../kodkutusu.jsx';
 import { personelMetni, PersonelSecici } from '../personel.jsx';
 import { Alan, api, Btn, Durum, GomuluCtx, Icon, indir, miktar, Modal, Rozet, SAYIM_DURUM, SayfaBaslik, Secim, tarihSaat, useApp, useDepo, useGecikmeli, useOnay, useVeri } from '../lib.jsx';
 import { SayimSecici, Sonuc } from './SayimBirlestir.jsx';
+import { DonemDetay, SayimListesi, YeniDonem } from './SayimDonemi.jsx';
 
 // Depodaki raflar bölge (KAT, KO, KUTU…) ve grup (KAT-1, KAT-B…) olarak; tıklanan önek kapsama eklenir ya da çıkar.
 function RafSecici({ depo, kapsam, degis }) {
@@ -175,7 +176,6 @@ const iptalFisMetni = (urunler) => {
 };
 
 const SAYIM_GRUP = (s) => (s.status === 'CLOSED' ? 'onay' : s.status === 'OPEN' ? 'sayiliyor' : 'biten');
-const SAYIM_TUR = { GENEL: ['Genel', 'b-acc'], RAFSIZ: ['Rafsız', 'b-info'], RAF: ['Raflı', 'b-mute'] };
 const kisaTarih = (ts) => new Date(ts).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' });
 
 /** Terminalden başlatılan kör sayımlar topluca, Vega'ya yazmadan onaylanır. */
@@ -221,20 +221,21 @@ function TopluOnay({ sayimlar, kapat, tamam }) {
 }
 
 /** Sayımlar: solda sayım listesi, sağda seçilenin ayrıntısı ve onayı. Seçim adreste durur (#/sayim/<no>). */
-export default function Sayimlar({ secili = '', birlikte = null }) {
+export default function Sayimlar({ secili = '', birlikte = null, donem = '' }) {
   const { veri: hamVeri, hata, yukleniyor, yukle } = useVeri('/sayimlar');
   const { depo: dSuz, cok } = useDepo();
   const veri = hamVeri && (dSuz ? hamVeri.filter((s) => String(s.depo) === String(dSuz)) : hamVeri);
+  const { veri: hamDonem, yukle: yukleDonem } = useVeri('/sayim-donemleri');
+  const donemler = (hamDonem || []).filter((d) => !dSuz || String(d.depo) === String(dSuz));
+  const [yeniDonem, setYeniDonem] = useState(false);
   const [yeni, setYeni] = useState(false);
   const [topluOnay, setTopluOnay] = useState(null);
   const [surum, setSurum] = useState(0);
   const [filtre, setFiltre] = useState(null);
-  // Süzgeç seçilmediyse: seçili sayımın grubu, yoksa onay bekleyen, yoksa süren, yoksa biten.
+  // Hepsi: iptal edilenler yalnız "Biten"de (ya da seçiliyse) görünür; benzerler kapalı kümelerde durduğu için liste uzamaz.
   const tumu = veri || [];
-  const aktifGrup = filtre
-    || (secili && tumu.find((s) => String(s.id) === String(secili)) ? SAYIM_GRUP(tumu.find((s) => String(s.id) === String(secili))) : null)
-    || (tumu.some((s) => s.status === 'CLOSED') ? 'onay' : tumu.some((s) => s.status === 'OPEN') ? 'sayiliyor' : 'biten');
-  const liste = tumu.filter((s) => SAYIM_GRUP(s) === aktifGrup);
+  const aktifGrup = filtre || 'hepsi';
+  const liste = tumu.filter((s) => (aktifGrup === 'hepsi' ? s.status !== 'CANCELLED' || s.id === secili : SAYIM_GRUP(s) === aktifGrup));
   const korler = tumu.filter(korBekleyen);
   // Birlikte göster: listeden işaretlenen sayımların eksiği ve fazlası sağda tek listede. Seçim adreste durur (#/sayimlar-birlikte/<no,no>).
   const coklu = birlikte !== null;
@@ -242,31 +243,30 @@ export default function Sayimlar({ secili = '', birlikte = null }) {
   const birlikteSec = (l) => { window.location.hash = `/sayimlar-birlikte${l.length ? `/${l.map(encodeURIComponent).join(',')}` : ''}`; };
   const birlikteSecim = useGecikmeli(birliktekiler.join(), 400);
   const gosterilen = birliktekiler.length > 1 ? birlikteSecim.split(',').filter(Boolean) : [];
-  const aktifId = secili || (liste[0] ? String(liste[0].id) : '');
+  // Hiçbir şey seçilmediyse açık dönemin sonucu, yoksa ilk bekleyen sayım açılır.
+  const aktifDonem = donem || (!secili && !coklu ? donemler.find((d) => d.acik)?.id : '') || '';
+  const ilk = liste.find((s) => s.status === 'CLOSED') || liste.find((s) => s.status === 'OPEN') || liste[0];
+  const aktifId = secili || (!aktifDonem && ilk ? String(ilk.id) : '');
+  const yenile = () => { yukle(); yukleDonem(); };
   return (
     <>
       <SayfaBaslik baslik="Sayımlar" alt="Vega ile karşılaştırma">
         <Btn icon="layers" title="Parça parça yapılan sayımları tek listede değerlendir, stoğu oradan düzelt" onClick={() => (window.location.hash = '/sayim-birlestir')}>Birleştir</Btn>
         <Btn icon="folder" onClick={() => (window.location.hash = '/raporlar/sayim-sonucu')}>Toplam sonuç</Btn>
+        <Btn icon="calendar" title="Sıfırdan sayıma başla: eski sayımlar Onaylandı'ya taşınır, yeni sayımlar ayrı tarihli dönemde toplanır" onClick={() => setYeniDonem(true)}>Yeni sayım dönemi</Btn>
         <Btn kind="accent" icon="plus" kisayol="N" onClick={() => setYeni(true)}>Yeni sayım</Btn>
       </SayfaBaslik>
       <div className="bolme genis">
         <div className="card bolme-liste">
           <div className="toolbar">
-            <Secim deger={aktifGrup} degis={setFiltre} secenekler={[['onay', 'Onay bekleyen'], ['sayiliyor', 'Sayılıyor'], ['biten', 'Biten']]} />
-            {aktifGrup === 'onay' && korler.length > 1 && <Btn size="sm" icon="check" title="Terminalden başlatılan kör sayımları Vega'ya yazmadan onayla" onClick={() => setTopluOnay(korler)}>Kör sayımları topluca onayla ({korler.length})</Btn>}
+            <Secim deger={aktifGrup} degis={setFiltre} secenekler={[['hepsi', 'Hepsi'], ['onay', 'Onay bekleyen'], ['sayiliyor', 'Sayılıyor'], ['biten', 'Biten']]} />
+            {['onay', 'hepsi'].includes(aktifGrup) && korler.length > 1 && <Btn size="sm" icon="check" title="Terminalden başlatılan kör sayımları Vega'ya yazmadan onayla" onClick={() => setTopluOnay(korler)}>Kör sayımları topluca onayla ({korler.length})</Btn>}
             {coklu
               ? <Btn size="sm" icon="x" onClick={() => (window.location.hash = '/sayimlar')}>Seçimi bitir{birliktekiler.length ? ` (${birliktekiler.length})` : ''}</Btn>
               : liste.length > 0 && <Btn size="sm" icon="layers" title="Birden çok sayım işaretle; eksikleri ve fazlaları tek listede gör" onClick={() => birlikteSec([])}>Birlikte göster</Btn>}
           </div>
-          <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && 'Bu listede sayım yok.'}>
-            {coklu ? <SayimSecici liste={liste.filter((s) => s.status !== 'CANCELLED')} tumu={tumu} secili={birliktekiler} degis={birlikteSec} /> : liste.map((s) => (
-              <a key={s.id} href={`#/sayim/${s.id}`} className={`liste-oge ${String(s.id) === aktifId ? 'on' : ''}`}>
-                <div className="u"><b>{s.title}</b><Rozet tur={SAYIM_TUR[s.kind]?.[1] || 'b-mute'}>{s.kind === 'RAF' && s.urunSayisi ? `Ürün bazlı · ${s.urunSayisi}` : s.kind === 'RAFSIZ' && s.urunSayisi ? `Rafsız · ${s.urunSayisi} ürün` : SAYIM_TUR[s.kind]?.[0] || 'Raflı'}</Rozet></div>
-                <div className="alt">{kisaTarih(s.created_at)}{cok ? ` · ${s.depoAd}` : ''}{s.source === 'TERMINAL' ? ' · terminalde başlatıldı' : ''}{s.kaynakNo ? ` · ${s.kaynakNo}'den yeniden sayım` : ''}{s.personel?.length ? ` · ${personelMetni(s.personel)}` : ''}</div>
-                {s.status !== 'CLOSED' && s.status !== 'OPEN' && <div className="rozet"><Rozet tur={SAYIM_DURUM[s.status][1]}>{SAYIM_DURUM[s.status][0]}</Rozet></div>}
-              </a>
-            ))}
+          <Durum yukleniyor={yukleniyor && !veri} hata={hata} bos={liste.length === 0 && !donemler.some((d) => d.acik) && 'Bu listede sayım yok.'}>
+            {coklu ? <SayimSecici liste={liste.filter((s) => s.status !== 'CANCELLED')} tumu={tumu} secili={birliktekiler} degis={birlikteSec} /> : <SayimListesi liste={liste} donemler={donemler} aktifId={aktifId} aktifDonem={aktifDonem} cok={cok && !dSuz} />}
           </Durum>
         </div>
         <div className="card panel">
@@ -276,7 +276,11 @@ export default function Sayimlar({ secili = '', birlikte = null }) {
             </GomuluCtx.Provider>
           ) : birliktekiler.length > 1 ? <Durum yukleniyor /> : (
             <div className="bos-panel">Soldan en az iki sayım işaretleyin; eksikler ve fazlalar burada tek listede görünür. Onay bekleyen, sayılan ve biten sayımlar birlikte seçilebilir. Aynı deponun raflı sayımları kendi arasında, rafsız sayımları kendi arasında birleşir.</div>
-          )) : aktifId ? (
+          )) : aktifDonem ? (
+            <GomuluCtx.Provider value="panel">
+              <DonemDetay key={`${aktifDonem}:${surum}`} id={aktifDonem} yenileListe={yenile} />
+            </GomuluCtx.Provider>
+          ) : aktifId ? (
             <GomuluCtx.Provider value="panel">
               <SayimDetay key={`${aktifId}:${surum}`} id={aktifId} yenileListe={yukle} />
             </GomuluCtx.Provider>
@@ -286,6 +290,7 @@ export default function Sayimlar({ secili = '', birlikte = null }) {
         </div>
       </div>
       {topluOnay && <TopluOnay sayimlar={topluOnay} kapat={() => setTopluOnay(null)} tamam={() => { yukle(); setSurum((x) => x + 1); }} />}
+      {yeniDonem && <YeniDonem kapat={() => { setYeniDonem(false); yenile(); }} tamam={(id) => { setYeniDonem(false); yenile(); setSurum((x) => x + 1); window.location.hash = `/sayim-donemi/${id}`; }} />}
       {yeni && <YeniSayim kapat={() => setYeni(false)} tamam={(id) => { setYeni(false); yukle(); window.location.hash = `/sayim/${id}`; }} />}
     </>
   );
@@ -408,7 +413,7 @@ function CanliNot({ u, rafsiz = false }) {
       : rafsiz
         ? `Ürün terminallerde farklı saatlerde sayıldı; arada Vega'da ${isaret(u.belirsiz)} hareket (satış vb.) var, sayılmadan önce mi sonra mı çıktığı bilinmiyor. Ürünü yeniden saydırın ya da farkı bilerek yazın.`
         : `Ürünün rafları farklı saatlerde sayıldı; arada Vega'da raf kaydına işlemeyen ${isaret(u.belirsiz)} hareket (satış vb.) var, hangi raftan olduğu bilinmiyor. Ürünü yeniden saydırın ya da farkı bilerek yazın.`;
-    return <span title={neden}><Rozet tur="b-warn">Elle bak</Rozet>{u.belirsiz !== null && <span className="small muted"> arada {isaret(u.belirsiz)}</span>}</span>;
+    return <span title={neden}><Rozet tur="b-warn">Elle bak</Rozet>{u.belirsiz !== null && <span className="small muted"> arada {isaret(u.belirsiz)}{u.aralik ? `, gerçek fark ${isaret(u.aralik[0])} … ${isaret(u.aralik[1])}` : ''}</span>}</span>;
   }
   if (u.dondurma === 'BEKLIYOR') return <span title="Sayım gönderildikten sonraki ilk Vega okumasında sayım anındaki fark sabitlenir. O zamana kadar fark şu anki Vega stokuna göre gösterilir."><Rozet tur="b-mute">Vega bekleniyor</Rozet></span>;
   const notlar = [];
@@ -416,6 +421,7 @@ function CanliNot({ u, rafsiz = false }) {
     const neden = (u.duzeltmeNedeni || []).map((x) => `${x.ad} ${isaret(x.miktar)}`).join(', ');
     notlar.push(`sayımdan sonra ${isaret(u.duzeltme)} Vega hareketi düşüldü${neden ? ` (${neden})` : ''}`);
   }
+  if (u.aciklandi) notlar.push('sayım sırasında ya da hemen sonrasında hareket var, o hareketle Vega ile uyuşuyor');
   if (u.sevkBekleyen > 0) notlar.push(`${miktar(u.sevkBekleyen)} adet siparişe toplandı, sevk bekliyor`);
   for (const r of u.sonraSayilan || []) notlar.push(`${r.shelf} rafı sonra ${r.no} sayımında ${miktar(r.adet)} sayıldı, fark ona göre`);
   if (Math.abs(u.hareketSonra || 0) > 1e-9) notlar.push(`sayıldıktan sonra rafta ${isaret(u.hareketSonra)} (sayılana eklendi)`);

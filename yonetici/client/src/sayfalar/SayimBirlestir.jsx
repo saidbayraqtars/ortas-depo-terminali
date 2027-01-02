@@ -89,7 +89,7 @@ function DuzeltPenceresi({ o, urunler, dahil, kapat, tamam }) {
   const yaz = async () => {
     setMesgul(true);
     try {
-      const r = await api('/sayim-birlestir/duzelt', { method: 'POST', body: { sayimlar: o.sayimlar.map((s) => s.id), urunler: urunler.map((x) => ({ id: x.productId, fark: x.fark })), dahil } });
+      const r = await api('/sayim-birlestir/duzelt', { method: 'POST', body: { sayimlar: o.sayimlar.map((s) => s.id), urunler: urunler.map((x) => ({ id: x.productId, fark: x.fark })), dahil, donem: o.sayimlar.length === 1 } });
       toast(r.docs.length ? `${r.no}: ${r.urun} ürün Vega'ya yazıldı (${r.docs.map((d) => d.belgeNo).join(', ')})` : 'Vega ile fark kalmadı; fiş kesilmedi');
       tamam();
     } catch (e) {
@@ -116,6 +116,7 @@ function DuzeltPenceresi({ o, urunler, dahil, kapat, tamam }) {
   );
 }
 
+/** `donem:<kimlik>`: dönemin bütün sayımları (yüzlerce kimlik adrese sığmaz). */
 const sonucYolu = (ids) => `/raporlar/sayim-sonucu/${ids.map(encodeURIComponent).join(',')}`;
 
 function Gecmis({ yenile }) {
@@ -167,12 +168,15 @@ function Gecmis({ yenile }) {
   );
 }
 
-export function Sonuc({ ids, yenileListe }) {
+/** Seçilen sayımların (`ids`) ya da bir sayım döneminin (`donem`) tek sonucu. */
+export function Sonuc({ ids, donem = '', rafsiz = false, yenileListe }) {
   const { toast } = useApp();
   const [dahil, setDahil] = useState(false);
-  const qs = `sayimlar=${ids.map(encodeURIComponent).join(',')}${dahil ? '&dahil=1' : ''}`;
+  const qs = `${donem ? `donem=${encodeURIComponent(donem)}${rafsiz ? '&rafsiz=1' : ''}` : `sayimlar=${ids.map(encodeURIComponent).join(',')}`}${dahil ? '&dahil=1' : ''}`;
   // Terminaller çalışırken kendiliğinden yenilenir; sayım çoğaldıkça hesap uzar, yenileme de seyrekleşir (100 sayımda 20 sn).
-  const { veri: o, hata, yukleniyor, yukle } = useVeri(`/sayim-birlestir?${qs}`, [qs], { enAz: Math.max(4000, ids.length * 200) });
+  const [adet, setAdet] = useState(ids.length);
+  const { veri: o, hata, yukleniyor, yukle } = useVeri(`/sayim-birlestir?${qs}`, [qs], { enAz: Math.max(4000, adet * 200) });
+  useEffect(() => { if (o) setAdet(o.sayimlar.length); }, [o]);
   const [suzgec, setSuzgec] = useState('fark');
   const [q, setQ] = useState('');
   const [hepsi, setHepsi] = useState(false);
@@ -185,8 +189,8 @@ export function Sonuc({ ids, yenileListe }) {
       fark: l.filter((x) => x.farkli || x.eksik > 0),
       artan: l.filter((x) => x.farkli && x.fark > 0),
       eksilen: l.filter((x) => x.farkli && x.fark < 0),
-      eksik: l.filter((x) => x.eksik > 0),
       bak: l.filter((x) => !x.duzeltildi && !x.kesin),
+      hareket: l.filter((x) => !x.duzeltildi && (x.aciklandi || x.aralik)),
       duzeltildi: l.filter((x) => x.duzeltildi),
       hepsi: l,
     };
@@ -212,8 +216,8 @@ export function Sonuc({ ids, yenileListe }) {
     <Durum yukleniyor={yukleniyor && !o} hata={!o && hata}>
       {o && (
         <>
-          <SayfaBaslik baslik={`${o.sayimlar.length} sayım birlikte`} alt={`${o.depoAd} · ${o.rafsiz ? 'Rafsız' : 'Raflı'} · ${kisalt(o.sayimlar.map((s) => s.no), 'sayım')}`}>
-            <Btn icon="folder" title="Bu sayımlarda sayılan her ürün: Vega'da kaçtı, kaç oldu, ne yapıldı" onClick={() => (window.location.hash = sonucYolu(ids))}>Sonuç raporu</Btn>
+          <SayfaBaslik baslik={donem ? 'Dönemin sonucu' : `${o.sayimlar.length} sayım birlikte`} alt={`${o.depoAd} · ${o.rafsiz ? 'Rafsız' : 'Raflı'} · ${kisalt(o.sayimlar.map((s) => s.no), 'sayım')}`}>
+            <Btn icon="folder" title="Bu sayımlarda sayılan her ürün: Vega'da kaçtı, kaç oldu, ne yapıldı" onClick={() => (window.location.hash = sonucYolu(donem ? [`donem:${donem}`] : ids))}>Sonuç raporu</Btn>
             <Btn icon="export" kisayol="X" disabled={!o.urunler.length} onClick={() => indir(`/sayim-birlestir.xlsx?${qs}`, 'birlesik-sayim.xlsx').catch((e) => toast(e.message, true))}>Excel</Btn>
           </SayfaBaslik>
           {hata && <div className="notice err"><Icon name="alert" /><p>{hata}</p></div>}
@@ -231,8 +235,8 @@ export function Sonuc({ ids, yenileListe }) {
               ['fark', `Farklı · ${gruplar.fark.length}`],
               ['artan', `Yoktu, var oldu · ${gruplar.artan.length}`],
               ['eksilen', `Vardı, eksik · ${gruplar.eksilen.length}`],
-              ...(gruplar.eksik.length ? [['eksik', `Sayımda eksik · ${gruplar.eksik.length}`]] : []),
               ...(gruplar.bak.length ? [['bak', `Bakılacak · ${gruplar.bak.length}`]] : []),
+              ...(gruplar.hareket.length ? [['hareket', `Sayarken hareket gördü · ${gruplar.hareket.length}`]] : []),
               ...(gruplar.duzeltildi.length ? [['duzeltildi', `Düzeltildi · ${gruplar.duzeltildi.length}`]] : []),
               ['hepsi', `Hepsi · ${o.urunler.length}`],
             ]} />
@@ -250,7 +254,7 @@ export function Sonuc({ ids, yenileListe }) {
           {gorunen.length === 0 ? <div className="empty">{o.urunler.length ? 'Bu süzgece uyan ürün yok.' : 'Bu sayımlara henüz sayım gelmedi.'}</div> : (
             <div className="tbl-wrap tbl-scroll sayim-tablo birlestir-tablo">
               <table className="tbl">
-                <thead><tr><th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} disabled={!secilebilir.length} onChange={hepsiniCevir} title="Listedeki ürünlerin hepsini işaretle" /></th><th>Ürün</th><th>Nerede, kim saydı</th><th className="num">Sayılan</th>{!o.rafsiz && <th className="num" title="Sayımda bulunmayan: sayılmayan raftaki kayıt, rafa kaldırılacak mal ve hiçbir rafta kaydı olmayan">Eksik</th>}<th className="num">Vega</th><th className="num" title="Sayılan ile Vega stokunun farkı; stoğu düzeltince Vega'ya bu yazılır">Fark (Vega)</th><th>Açıklama</th></tr></thead>
+                <thead><tr><th style={{ width: 34 }}><input type="checkbox" checked={hepsiSecili} disabled={!secilebilir.length} onChange={hepsiniCevir} title="Listedeki ürünlerin hepsini işaretle" /></th><th>Ürün</th><th>Nerede, kim saydı</th><th className="num">Sayılan</th><th className="num" title="Sayım anındaki Vega stoku. Sonra satılan ya da gelen mal geri hesaplanmıştır; şimdiki stok farklıysa altında yazar.">Vega</th><th className="num" title="Sayılan ile sayım anındaki Vega stokunun farkı; stoğu düzeltince Vega'ya bu yazılır">Fark (Vega)</th><th>Açıklama</th></tr></thead>
                 <tbody>
                   {goster.map((x) => (
                     <tr key={x.productId} className={`click${x.sayilmayanRaflar.length ? ' eksik' : ''}`} onClick={() => (window.location.hash = `/urun/${x.productId}`)}>
@@ -258,9 +262,8 @@ export function Sonuc({ ids, yenileListe }) {
                       <td><div className="name">{x.name}</div><div className="code">{x.code}</div></td>
                       <td><Yerler x={x} /></td>
                       <td className="num"><b>{miktar(x.sayilan)}</b></td>
-                      {!o.rafsiz && <td className={`num ${x.eksik > 0 ? 'neg' : 'muted'}`}><b>{x.eksik > 0 ? miktar(x.eksik) : '—'}</b></td>}
-                      <td className="num">{miktar(x.vegaStock)}</td>
-                      <td className={`num ${x.fark > 0 ? 'pos' : x.fark < 0 ? 'neg' : 'muted'}`} title={x.donmus && Math.abs(x.hedef - x.vegaStock - x.fark) > 1e-6 ? 'Sayım anındaki fark; sayımdan sonraki satış karışmaz.' : ''}><b>{isaret(x.fark)}</b>{!x.duzeltildi && (x.sayilmayanRaflar.length > 0 || x.rafaKaldirilacak > 0) && <div><Rozet tur="b-err">Kesin değil</Rozet></div>}</td>
+                      <td className="num">{miktar(x.vegaSayimda ?? x.vegaStock)}{x.vegaSayimda !== null && Math.abs(x.vegaSayimda - x.vegaStock) > 1e-6 && <div className="small muted" style={{ whiteSpace: 'nowrap' }}>şimdi {miktar(x.vegaStock)}</div>}</td>
+                      <td className={`num ${x.fark > 0 ? 'pos' : x.fark < 0 ? 'neg' : 'muted'}`} title={x.donmus && Math.abs(x.hedef - x.vegaStock - x.fark) > 1e-6 ? 'Sayım anındaki fark; sayımdan sonraki satış karışmaz.' : ''}><b>{isaret(x.fark)}</b>{x.aralik && <div className="small muted" style={{ whiteSpace: 'nowrap' }}>{isaret(x.aralik[0])} … {isaret(x.aralik[1])}</div>}{!x.duzeltildi && (x.sayilmayanRaflar.length > 0 || x.rafaKaldirilacak > 0) && <div><Rozet tur="b-err">Kesin değil</Rozet></div>}</td>
                       <td onClick={(e) => e.stopPropagation()}>{x.farkli && !o.onayli && <Btn size="sm" onClick={() => setPencere([x])}>Stoğu düzelt</Btn>}<DurumHucresi x={x} /></td>
                     </tr>
                   ))}
@@ -270,7 +273,7 @@ export function Sonuc({ ids, yenileListe }) {
           )}
           {gorunen.length > goster.length && <div style={{ padding: 12 }}><Btn size="sm" onClick={() => setHepsi(true)}>+{gorunen.length - goster.length} ürün daha</Btn></div>}
           <div className="muted small" style={{ padding: '10px 18px 16px' }}>
-            {o.rafsiz ? 'Aynı ürünün sayımlardaki adetleri toplanır, Vega bir kez düşülür.' : 'Fark, sayılan ile Vega stokunun farkıdır. Sayılmayan raftaki ve rafa kaldırılmamış mal var sayılmaz, "Eksik" sütununda nedeniyle görünür. Aynı rafı iki sayım saydıysa son sayılan geçerlidir.'} Burada düzeltilen ürün, sayımlar sonra tek tek onaylanınca Vega'ya ikinci kez yazılmaz.
+            {o.rafsiz ? 'Aynı ürünün sayımlardaki adetleri toplanır, Vega bir kez düşülür.' : 'Fark, sayılan ile sayım anındaki Vega stokunun farkıdır; sonradan satılan mal karışmaz. Sayılmayan raftaki ve rafa kaldırılmamış mal var sayılmaz, nedeni Açıklama sütununda yazar. Aynı rafı iki sayım saydıysa son sayılan geçerlidir.'} Burada düzeltilen ürün, sayımlar sonra tek tek onaylanınca Vega'ya ikinci kez yazılmaz.
           </div>
           {yeniden && <YenidenSayPenceresi birlesik={o} urunler={yeniden} kapat={() => setYeniden(null)} tamam={() => { setYeniden(null); setSec(new Set()); yukle({ sessiz: true }); yenileListe(); }} />}
           {pencere && <DuzeltPenceresi o={o} urunler={pencere} dahil={dahil} kapat={(yeniden) => { setPencere(null); if (yeniden) yukle({ sessiz: true }); }} tamam={() => { setPencere(null); setSec(new Set()); yukle({ sessiz: true }); yenileListe(); }} />}

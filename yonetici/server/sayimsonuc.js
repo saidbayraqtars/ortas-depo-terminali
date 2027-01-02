@@ -88,12 +88,12 @@ function sayilanUrunler({ dp, sec, duzeltme }) {
   const sayilanRaf = new Set();
   for (const r of db.all('SELECT session_id, shelf FROM count_shelf')) if (oturumlar.has(r.session_id)) sayilanRaf.add(`${oturumlar.get(r.session_id).depo}|${r.shelf}`);
   const kalanRaf = new Map();
-  for (const r of db.all('SELECT depo, product_id, shelf FROM location WHERE qty>0')) {
+  for (const r of db.all('SELECT depo, product_id, shelf, qty FROM location WHERE qty>0')) {
     const k = `${r.depo}|${r.product_id}`;
     if (!m.has(k) || !r.shelf || r.shelf.startsWith('#') || sayilanRaf.has(`${r.depo}|${r.shelf}`) || depo.ozelRafMi(r.shelf)) continue;
-    kalanRaf.set(k, [...(kalanRaf.get(k) || []), r.shelf]);
+    kalanRaf.set(k, [...(kalanRaf.get(k) || []), r]);
   }
-  const donuk = new Map(db.all('SELECT session_id, product_id, durum, fark FROM count_urun').map((r) => [`${r.session_id}|${r.product_id}`, r]));
+  const donuk = new Map(db.all('SELECT session_id, product_id, durum, fark, detay FROM count_urun').map((r) => [`${r.session_id}|${r.product_id}`, r]));
   const atalar = new Map();
   const ata = (id) => {
     if (!atalar.has(id)) atalar.set(id, depo.sayimAtalari(id));
@@ -118,7 +118,9 @@ function sayilanUrunler({ dp, sec, duzeltme }) {
     for (const x of rafli) if (!raf.has(x.shelf) || an(raf.get(x.shelf)) <= an(x)) raf.set(x.shelf, x);
     const gecerli = rafli.length ? [...raf.values()] : l;
     u.sayilan = topla(gecerli, (x) => Number(x.counted) || 0);
-    u.kalanRaflar = rafli.length ? kalanRaf.get(k) || [] : [];
+    const kalan = rafli.length ? kalanRaf.get(k) || [] : [];
+    u.kalanRaflar = kalan.map((r) => r.shelf);
+    u.kalanAdet = topla(kalan, (r) => r.qty);
     // Son düzeltmeden sonra sayılmadıysa yazılacak bir şey kalmamıştır.
     const son = l.reduce((a, x) => (an(x) > an(a) ? x : a));
     if (u.zaman <= (duzeltme.get(k)?.at || 0)) u.bekleyen = 0;
@@ -126,7 +128,8 @@ function sayilanUrunler({ dp, sec, duzeltme }) {
       const d = donuk.get(`${son.s.id}|${u.productId}`);
       const donmus = d && d.durum === 'TAMAM' && d.fark !== null;
       const buSayimda = topla(l.filter((x) => x.s.id === son.s.id), (x) => Number(x.counted) || 0);
-      if (rafli.length) u.bekleyen = donmus ? yuvarla(d.fark) : null;
+      // Sayılmayan raftaki kayıt ve rafa bekleyen var sayılmaz: fark Vega'ya göredir (Birleştir ekranıyla aynı kural).
+      if (rafli.length) u.bekleyen = donmus ? yuvarla(d.fark - topla(kalan, (r) => r.qty) - (coz(d.detay)?.bekleyenSayilan || 0)) : null;
       else u.bekleyen = donmus ? yuvarla(d.fark + u.sayilan - buSayimda) : yuvarla(u.sayilan - depo.vegaStok(u.productId, u.depo));
     }
     delete u.satirlar;
@@ -306,6 +309,8 @@ function hesapla({ bas = '', bit = '', depo: depoNo = '', kisi = '', sayimlar: s
     const bekleyen = s ? s.bekleyen : 0;
     const yazilmadi = bekleyen === null || Math.abs(bekleyen) > EPS;
     const rafKaldi = Boolean(s?.kalanRaflar.length);
+    // Eksik, sayılmayan rafta görünen kadarsa önce o raf sayılmalı; "yazılmadı" demek fişi kestirirdi.
+    const rafaBagli = rafKaldi && bekleyen !== null && bekleyen < -EPS && -bekleyen <= s.kalanAdet + EPS;
     hepsi.push({
       depo: dNo,
       depoAd: depo.depoAdi(dNo),
@@ -318,7 +323,7 @@ function hesapla({ bas = '', bit = '', depo: depoNo = '', kisi = '', sayimlar: s
       sonra: d ? d.sonra : simdi,
       fark: d ? d.fark : 0,
       // Sıra: yazılmamış fark ve sayılmamış raf, bitmiş görünmesin.
-      sonuc: yazilmadi ? 'YAZILMADI' : d && d.fark > EPS ? 'EKLENDI' : d && d.fark < -EPS ? 'DUSULDU' : kapali && !dz.bizim ? 'BASKA' : rafKaldi && !kapali ? 'RAF_KALDI' : d ? 'DENGELI' : 'FARK_YOK',
+      sonuc: yazilmadi && !rafaBagli ? 'YAZILMADI' : d && d.fark > EPS ? 'EKLENDI' : d && d.fark < -EPS ? 'DUSULDU' : kapali && !dz.bizim ? 'BASKA' : rafKaldi && !kapali ? 'RAF_KALDI' : d ? 'DENGELI' : 'FARK_YOK',
       bekleyen,
       kalanRaflar: s && !kapali ? s.kalanRaflar : [],
       sayanlar: [...new Set([...(d?.sayanlar || []), ...(s?.sayanlar || [])])].sort((a, b) => a.localeCompare(b, 'tr')),
